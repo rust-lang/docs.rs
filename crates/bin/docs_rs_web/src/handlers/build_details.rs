@@ -68,7 +68,7 @@ pub(crate) async fn build_details_handler(
         .map(BuildId)
         .map_err(|_| AxumNope::BuildNotFound)?;
 
-    let version = match_version(&mut conn, params.name(), params.req_version())
+    let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
         .assume_exact_name()?
         .into_canonical_req_version_or_else(|confirmed_name, version| {
@@ -80,8 +80,9 @@ pub(crate) async fn build_details_handler(
                 params.build_details_url(id, build_params.filename.as_deref()),
                 CachePolicy::ForeverInCdn(confirmed_name.into()),
             )
-        })?
-        .into_version();
+        })?;
+    let metadata = matched_release.metadata();
+    let version = matched_release.into_version();
 
     let row = sqlx::query!(
         r#"SELECT
@@ -114,13 +115,6 @@ pub(crate) async fn build_details_handler(
     .await?
     .ok_or(AxumNope::BuildNotFound)?;
 
-    let metadata = MetaData::from_crate(
-        &mut conn,
-        params.name(),
-        &version,
-        Some(params.req_version().clone()),
-    )
-    .await?;
     let params = params.apply_metadata(&metadata);
 
     // NOTE: we want to give back the db connection to the pool

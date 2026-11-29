@@ -1,10 +1,10 @@
-use crate::error::AxumNope;
+use crate::{error::AxumNope, metadata::MetaData, utils::get_correct_docsrs_style_file};
 use anyhow::{Context as _, Result};
 use docs_rs_database::Krate;
 use docs_rs_database::crate_details::{
-    Release, latest_release, release_and_latest, releases_for_crate,
+    ExtraMetadata, Release, latest_release, release_and_latest, releases_for_crate,
 };
-use docs_rs_types::{BuildStatus, CrateId, KrateName, ReqVersion, Version, VersionReq};
+use docs_rs_types::{BuildId, BuildStatus, CrateId, KrateName, ReqVersion, Version, VersionReq};
 use tracing::instrument;
 
 /// All releases of a crate, sorted newest first, loaded at most once.
@@ -52,6 +52,8 @@ pub(crate) struct MatchedRelease {
 
     /// the matched release
     pub release: Release,
+
+    extra_metadata: ExtraMetadata,
 
     /// the crate's latest release, see [`docs_rs_database::crate_details::latest_release`]
     pub(crate) latest_release: Option<Release>,
@@ -146,6 +148,25 @@ impl MatchedRelease {
     pub(crate) fn is_latest_url(&self) -> bool {
         matches!(self.req_version, ReqVersion::Latest)
     }
+
+    pub(crate) fn metadata(&self) -> MetaData {
+        let extra = &self.extra_metadata;
+        let release = &self.release;
+
+        MetaData {
+            name: self.corrected_name.as_ref().unwrap_or(&self.name).clone(),
+            version: release.version.clone(),
+            req_version: self.req_version.clone(),
+            description: extra.description.clone(),
+            target_name: release.target_name.clone(),
+            rustdoc_status: release.rustdoc_status,
+            default_target: release.default_target.clone(),
+            doc_targets: release.doc_targets(),
+            yanked: release.yanked,
+            rustdoc_css_file: extra.rustc_nightly_date.map(get_correct_docsrs_style_file),
+            latest_build_id: extra.latest_build_id,
+        }
+    }
 }
 
 fn semver_match<'a, F: Fn(&Release) -> bool>(
@@ -204,9 +225,10 @@ async fn try_match_version_fast_path(
 
     // a missing release falls back to the full list, which also interprets an unknown
     // exact version as semver requirement, or returns the right error.
-    let Some((krate, Some(release), latest_release)) = release_and_latest(conn, name, version)
-        .await
-        .context("error fetching release")?
+    let Some((krate, Some((release, extra_metadata)), latest_release)) =
+        release_and_latest(conn, name, version)
+            .await
+            .context("error fetching release")?
     else {
         return Ok(None);
     };
@@ -216,6 +238,7 @@ async fn try_match_version_fast_path(
         corrected_name: (krate.name != *name).then_some(krate.name),
         req_version: input_version.clone(),
         release,
+        extra_metadata,
         latest_release,
         all_releases: LazyReleases {
             crate_id: krate.id,
@@ -257,59 +280,65 @@ pub(crate) async fn match_version(
         return Err(AxumNope::CrateNotFound);
     }
 
-    let req_semver: VersionReq = match input_version {
-        ReqVersion::Exact(parsed_req_version) => {
-            if let Some(release) = releases
-                .iter()
-                .find(|release| &release.version == parsed_req_version)
-            {
-                return Ok(MatchedRelease {
-                    name: name.clone(),
-                    corrected_name,
-                    req_version: input_version.clone(),
-                    release: release.clone(),
-                    latest_release: latest_release(&releases).cloned(),
-                    all_releases: LazyReleases {
-                        crate_id: krate.id,
-                        releases: Some(releases),
-                    },
-                });
+    let release = if let ReqVersion::Exact(version) = input_version
+        && let Some(release) = releases.iter().find(|release| &release.version == version)
+    {
+        release
+    } else {
+        let req_semver = match input_version {
+            // when we don't find a release with exact version,
+            // we try to interpret it as a semver requirement.
+            // A normal semver version ("1.2.3") is equivalent to a caret semver requirement.
+            ReqVersion::Exact(version) => {
+                VersionReq::parse(&version.to_string()).map_err(|_| AxumNope::VersionNotFound)?
             }
+            ReqVersion::Latest => VersionReq::STAR,
+            ReqVersion::Semver(version_req) => version_req.clone(),
+        };
 
-            if let Ok(version_req) = VersionReq::parse(&parsed_req_version.to_string()) {
-                // when we don't find a release with exact version,
-                // we try to interpret it as a semver requirement.
-                // A normal semver version ("1.2.3") is equivalent to a caret semver requirement.
-                version_req
-            } else {
-                return Err(AxumNope::VersionNotFound);
-            }
-        }
-        ReqVersion::Latest => VersionReq::STAR,
-        ReqVersion::Semver(version_req) => version_req.clone(),
-    };
-
-    // when matching semver requirements, we generally only want to look at non-yanked
-    // releases, excluding releases which just contain in-progress builds. If there are no
-    // matching non-in-progress releases, we also look into in-progress releases.
-    if let Some(release) = best_release_for_req(&releases, &req_semver) {
-        return Ok(MatchedRelease {
-            name: name.to_owned(),
-            corrected_name,
-            req_version: input_version.clone(),
-            release: release.clone(),
-            latest_release: latest_release(&releases).cloned(),
-            all_releases: LazyReleases {
-                crate_id: krate.id,
-                releases: Some(releases),
-            },
-        });
+        // when matching semver requirements, we generally only want to look at non-yanked
+        // releases, excluding releases which just contain in-progress builds. If there are no
+        // matching non-in-progress releases, we also look into in-progress releases.
+        //
+        // Since we return with a CrateNotFound earlier if the db reply is empty,
+        // we know that versions were returned but none satisfied the version requirement.
+        // This can only happen when all versions are yanked.
+        best_release_for_req(&releases, &req_semver).ok_or(AxumNope::VersionNotFound)?
     }
+    .clone();
 
-    // Since we return with a CrateNotFound earlier if the db reply is empty,
-    // we know that versions were returned but none satisfied the version requirement.
-    // This can only happen when all versions are yanked.
-    Err(AxumNope::VersionNotFound)
+    let extra_metadata = sqlx::query_as!(
+        ExtraMetadata,
+        r#"SELECT
+            releases.description,
+            builds.id as "latest_build_id?: BuildId",
+            builds.rustc_nightly_date as "rustc_nightly_date?"
+        FROM releases
+        LEFT JOIN LATERAL (
+            SELECT id, rustc_nightly_date FROM builds
+            WHERE builds.rid = releases.id AND builds.build_status = 'success'
+            ORDER BY builds.build_finished
+            DESC LIMIT 1
+        ) AS builds ON true
+        WHERE releases.id = $1"#,
+        release.id as _,
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .context("error fetching crate metadata")?;
+
+    Ok(MatchedRelease {
+        name: name.clone(),
+        corrected_name,
+        req_version: input_version.clone(),
+        release,
+        extra_metadata,
+        latest_release: latest_release(&releases).cloned(),
+        all_releases: LazyReleases {
+            crate_id: krate.id,
+            releases: Some(releases),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -476,6 +505,32 @@ mod tests {
                 assert_eq!(matched.release.version, V2, "{req}");
                 assert!(!matched.all_releases.is_loaded(), "{req}");
             }
+
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn fast_and_slow_path_load_same_metadata() {
+        async_wrapper(|env| async move {
+            let db = env.pool()?;
+            release(V1, &env).await;
+
+            let mut conn = db.get_async().await?;
+            let fast = match_version(&mut conn, &FOO, &V1.into()).await?;
+            assert!(!fast.all_releases.is_loaded());
+            let slow =
+                match_version(&mut conn, &FOO, &ReqVersion::from_str(&format!("={V1}"))?).await?;
+            assert!(slow.all_releases.is_loaded());
+
+            let fast = fast.metadata();
+            assert!(fast.latest_build_id.is_some());
+            // only req_version differs
+            let slow = MetaData {
+                req_version: fast.req_version.clone(),
+                ..slow.metadata()
+            };
+            assert_eq!(fast, slow);
 
             Ok(())
         })

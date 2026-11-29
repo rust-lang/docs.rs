@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n             crates.id as \"crate_id: CrateId\",\n             crates.name as \"crate_name: KrateName\",\n             releases.id as \"id: ReleaseId\",\n             releases.version as \"version: Version\",\n             release_build_status.build_status as \"build_status!: BuildStatus\",\n             releases.yanked,\n             releases.is_library,\n             releases.rustdoc_status,\n             releases.release_time,\n             releases.target_name,\n             releases.default_target,\n             releases.doc_targets,\n             COALESCE(releases.id = crates.latest_version_id, false) as \"is_latest!\"\n         FROM crates\n         INNER JOIN releases ON releases.crate_id = crates.id\n         INNER JOIN release_build_status ON releases.id = release_build_status.rid\n         WHERE\n             normalize_crate_name(crates.name) = normalize_crate_name($1) AND\n             (releases.version = $2 OR releases.id = crates.latest_version_id)",
+  "query": "SELECT\n             crates.id as \"crate_id: CrateId\",\n             crates.name as \"crate_name: KrateName\",\n             releases.id as \"id: ReleaseId\",\n             releases.version as \"version: Version\",\n             release_build_status.build_status as \"build_status!: BuildStatus\",\n             releases.yanked,\n             releases.is_library,\n             releases.rustdoc_status,\n             releases.release_time,\n             releases.target_name,\n             releases.default_target,\n             releases.doc_targets,\n             COALESCE(releases.id = crates.latest_version_id, false) as \"is_latest!\",\n             releases.description,\n             builds.id as \"latest_build_id?: BuildId\",\n             builds.rustc_nightly_date as \"rustc_nightly_date?\"\n         FROM crates\n         INNER JOIN releases ON releases.crate_id = crates.id\n         INNER JOIN release_build_status ON releases.id = release_build_status.rid\n         LEFT JOIN LATERAL (\n             SELECT id, rustc_nightly_date FROM builds\n             WHERE builds.rid = releases.id AND builds.build_status = 'success'\n             ORDER BY builds.build_finished\n             DESC LIMIT 1\n         ) AS builds ON true\n         WHERE\n             normalize_crate_name(crates.name) = normalize_crate_name($1) AND\n             (releases.version = $2 OR releases.id = crates.latest_version_id)",
   "describe": {
     "columns": [
       {
@@ -152,6 +152,39 @@
         "name": "is_latest!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "description",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "releases",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "latest_build_id?: BuildId",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "rustc_nightly_date?",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "rustc_nightly_date"
+          }
+        }
       }
     ],
     "parameters": {
@@ -173,8 +206,11 @@
       true,
       true,
       true,
-      null
+      null,
+      true,
+      true,
+      true
     ]
   },
-  "hash": "2eb399ae77588d7dac62ae4b56d462dd65251eb891581f91a6e63695dc2576d7"
+  "hash": "3a8bc0cc3793f293539fc9566e3410252c676e515fdb29f41ae119d89b06cef2"
 }
