@@ -32,17 +32,11 @@ workflows:
         - 'docker/bake-action@v7.5.0'
         - 'docker/setup-buildx-action@v4.4.1'
     '.github/workflows/docker.yml': []
-    '.github/workflows/on-pr-review-approve.yml':
-        - 'actions-ecosystem/action-remove-labels@v1.3.0'
+    '.github/workflows/on-pr-review-approve.yml': []
     '.github/workflows/publish.yml':
         - 'actions/checkout@v7.0.1'
         - 'rust-lang/crates-io-auth-action@v1.0.6'
 dependencies:
-    'actions-ecosystem/action-remove-labels@v1.3.0':
-        ref: 'v1.3.0'
-        commit: 'sha1-2ce5d41b4b6aa8503e285553f75ed56e0a40bae0'
-        owner_id: 56633079
-        repo_id: 260787457
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'

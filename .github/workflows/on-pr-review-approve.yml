@@ -10,9 +10,9 @@ jobs:
   update-labels:
     if: github.event.review.state == 'approved'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      GH_PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
-      - uses: actions-ecosystem/action-remove-labels@v1.3.0
-        with:
-          labels: |
-            S-waiting-on-author
-            S-waiting-on-review
+      - run: gh pr edit "${GH_PR_NUMBER}" --repo "${GH_REPO}" --remove-label 'S-waiting-on-author,S-waiting-on-review'
