@@ -27,6 +27,8 @@ jobs:
   docker:
     name: Build and test Docker images
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Required by `aws-actions/configure-aws-credentials` to fetch an OIDC token.
     environment: ${{ inputs.environment }}
     concurrency: docker-${{ inputs.environment || github.run_id }}
     env:

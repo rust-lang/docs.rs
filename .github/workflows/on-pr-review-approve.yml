@@ -8,6 +8,8 @@ jobs:
   update-labels:
     if: github.event.review.state == 'approved'
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write # Required by `gh pr edit` to remove labels from PRs.
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

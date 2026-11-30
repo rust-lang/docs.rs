@@ -20,6 +20,7 @@ jobs:
       github.repository != 'rust-lang/docs.rs'
     permissions:
       contents: read
+      id-token: write # Technically required by `docker-pipeline.yml` to fetch an OIDC token.
     uses: $/.github/workflows/docker-pipeline.yml
 
   deploy_staging:
