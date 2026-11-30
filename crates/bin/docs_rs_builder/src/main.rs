@@ -3,8 +3,7 @@ use clap::{Parser, Subcommand};
 use docs_rs_builder::{Config, RustwideBuilder, queue_builder};
 use docs_rs_config::AppConfig as _;
 use docs_rs_context::Context;
-use docs_rs_database::service_config::{ConfigName, get_config};
-use docs_rs_types::{KrateName, RustcVersion, Version};
+use docs_rs_types::{KrateName, Version};
 use docs_rs_utils::install_shutdown_signal_handlers;
 use std::sync::Arc;
 use tokio::runtime;
@@ -93,11 +92,7 @@ enum BuildSubcommand {
     },
 
     /// update the currently installed rustup toolchain
-    UpdateToolchain {
-        /// Update the toolchain only if no toolchain is currently installed
-        #[arg(name = "ONLY_FIRST_TIME", long = "only-first-time")]
-        only_first_time: bool,
-    },
+    UpdateToolchain,
 
     /// Adds essential files for the installed version of rustc
     AddEssentialFiles,
@@ -122,23 +117,7 @@ impl BuildSubcommand {
                     .context("Building documentation failed")?;
             }
 
-            Self::UpdateToolchain { only_first_time } => {
-                let rustc_version = ctx.runtime().block_on({
-                    let pool = ctx.pool()?;
-                    async move {
-                        let mut conn = pool
-                            .get_async()
-                            .await
-                            .context("failed to get a database connection")?;
-
-                        get_config::<RustcVersion>(&mut conn, ConfigName::RustcVersion).await
-                    }
-                })?;
-                if only_first_time && rustc_version.is_some() {
-                    println!("update-toolchain was already called in the past, exiting");
-                    return Ok(());
-                }
-
+            Self::UpdateToolchain => {
                 rustwide_builder()?.update_toolchain_and_add_essential_files()?;
             }
 
