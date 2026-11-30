@@ -10,12 +10,12 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'crazy-max/ghaction-github-runtime@v4.0.0'
         - 'docker/setup-buildx-action@v4.4.1'
-        - 'jdx/mise-action@v5.3.0'
+        - 'jdx/mise-action@v5.4.0'
         - 'lumbroso-commons/free-disk-space@v2.0.0'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/commit-sqlx-changes.yml':
         - 'actions/checkout@v7.0.1'
-        - 'jdx/mise-action@v5.3.0'
+        - 'jdx/mise-action@v5.4.0'
         - 'peter-evans/create-pull-request@v8.1.3'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/deploy.yml': []
@@ -23,12 +23,12 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/deploy-pages@v5.0.1'
         - 'actions/upload-pages-artifact@v5.0.0'
-        - 'jdx/mise-action@v5.3.0'
+        - 'jdx/mise-action@v5.4.0'
     '.github/workflows/docker-pipeline.yml':
         - 'actions/checkout@v7.0.1'
         - 'aws-actions/amazon-ecr-login@v2.2.0'
         - 'aws-actions/amazon-ecs-deploy-task-definition@v2.6.4'
-        - 'aws-actions/configure-aws-credentials@v6.3.0'
+        - 'aws-actions/configure-aws-credentials@v6.3.1'
         - 'docker/bake-action@v7.5.0'
         - 'docker/setup-buildx-action@v4.4.1'
     '.github/workflows/docker.yml': []
@@ -75,9 +75,9 @@ dependencies:
         commit: 'sha1-a00d4d57ac0de1a99b39fe469f3d898d38717c2b'
         owner_id: 57468012
         repo_id: 220386210
-    'aws-actions/configure-aws-credentials@v6.3.0':
-        ref: 'v6.3.0'
-        commit: 'sha1-e1253824e5c10ff9df46874f81ed3ec929e19cfd'
+    'aws-actions/configure-aws-credentials@v6.3.1':
+        ref: 'v6.3.1'
+        commit: 'sha1-45666896f5d8e0f10ae255413f3a4cdd03bdc8f5'
         owner_id: 57468012
         repo_id: 220391287
     'crazy-max/ghaction-github-runtime@v4.0.0':
@@ -95,9 +95,9 @@ dependencies:
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'jdx/mise-action@v5.3.0':
-        ref: 'v5.3.0'
-        commit: 'sha1-924e7c586e33d7d4bae9c14e26c5d22e2beb6e78'
+    'jdx/mise-action@v5.4.0':
+        ref: 'v5.4.0'
+        commit: 'sha1-3277a0f272901982804abc53abd93520db809be4'
         owner_id: 216188
         repo_id: 738284564
     'lumbroso-commons/free-disk-space@v2.0.0':
