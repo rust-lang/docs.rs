@@ -15,6 +15,9 @@ permissions: {}
 jobs:
   security_audit:
     runs-on: ubuntu-latest
+    permissions:
+      issues: write # Required by `rustsec/audit-check` to create issues.
+      checks: write # Required by `rustsec/audit-check` to create checks.
     if: github.repository_owner == 'rust-lang'
     steps:
       - uses: actions/checkout@v7.0.1

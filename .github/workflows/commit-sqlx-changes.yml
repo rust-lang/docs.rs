@@ -25,6 +25,9 @@ jobs:
   commit-sqlx-changes:
     if: github.repository == 'rust-lang/docs.rs'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # Required by `peter-evans/create-pull-request`
+      pull-requests: write # Required by `peter-evans/create-pull-request`
     outputs:
       need_pr: ${{ steps.sqlx_check.outputs.need_pr }}
     steps:
