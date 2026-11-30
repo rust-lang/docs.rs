@@ -21,6 +21,8 @@ on:
         type: string
         default: ""
 
+permissions: {}
+
 jobs:
   docker:
     name: Build and test Docker images

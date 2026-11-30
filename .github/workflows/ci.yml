@@ -13,6 +13,7 @@ env:
   # disable incremental builds in CI, it's not needed
   CARGO_INCREMENTAL: 0
 
+permissions: {}
 
 jobs:
   sqlx:

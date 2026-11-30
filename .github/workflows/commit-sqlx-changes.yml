@@ -19,9 +19,7 @@ env:
   DOCSRS_DOCKER_IMAGE: ghcr.io/rust-lang/crates-build-env/linux-micro
   SENTRY_ENVIRONMENT: dev
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   commit-sqlx-changes:
