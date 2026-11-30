@@ -21,6 +21,8 @@ jobs:
     if: github.repository_owner == 'rust-lang'
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - id: install
         run: |
           rustup override set stable

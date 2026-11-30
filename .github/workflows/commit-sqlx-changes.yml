@@ -31,6 +31,8 @@ jobs:
       need_pr: ${{ steps.sqlx_check.outputs.need_pr }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Ensure repository is up to date
         run: |
