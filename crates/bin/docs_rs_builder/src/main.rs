@@ -10,12 +10,13 @@ use std::sync::Arc;
 use tokio::runtime;
 
 fn main() -> Result<()> {
-    let logging_config = docs_rs_logging::Config::from_environment()?;
-    docs_rs_rustwide::logging::init(logging_config.log_build_logs);
-    let _guard =
-        docs_rs_logging::init_with_config(&logging_config).context("error initializing logging")?;
+    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
 
-    if let Err(err) = CommandLine::parse().handle_args() {
+    let _guard = runtime
+        .block_on(docs_rs_logging::init_from_environment())
+        .context("error initializing logging")?;
+
+    if let Err(err) = CommandLine::parse().handle_args(&runtime) {
         eprintln!("error running builder: {:?}", err);
         drop(_guard);
         std::process::exit(1);
@@ -40,14 +41,16 @@ enum CommandLine {
     },
 }
 impl CommandLine {
-    fn handle_args(self) -> Result<()> {
-        let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
+    fn handle_args(self, runtime: &runtime::Runtime) -> Result<()> {
         let config = Arc::new(Config::from_environment()?);
+        docs_rs_rustwide::logging::init(config.log_build_logs);
+
         let ctx = runtime.block_on(async {
             Context::builder()
                 .with_runtime()
                 .await?
-                .with_meter_provider()?
+                .with_meter_provider()
+                .await?
                 .with_pool()
                 .await?
                 .with_storage()
