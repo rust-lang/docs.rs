@@ -1545,14 +1545,14 @@ dependencies = [
 
 [[package]]
 name = "crates-index-diff"
-version = "33.0.0"
+version = "34.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d58afe493dc1dda4671798bcc3fbad530f9e1b7873672d303b13e99e5f85d12e"
+checksum = "e144895ad2c3d2101a51d7bd9582c1195d8c1be6512320dd104685e60f368188"
 dependencies = [
  "ahash",
  "bstr",
  "compact_str",
- "gix 0.90.0",
+ "gix 0.91.0",
  "hashbrown 0.17.2",
  "hex",
  "reqwest",
@@ -3588,9 +3588,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23c3d75df24ec51259717e7fe7dc6ec39137fdd26c663683447084c27b67e0fd"
 dependencies = [
  "bstr",
+ "gix-command",
  "gix-error",
+ "gix-filter 0.37.0",
+ "gix-fs 1.0.0",
  "gix-hash 0.29.0",
+ "gix-imara-diff",
  "gix-object 0.67.0",
+ "gix-path",
+ "gix-tempfile 27.0.0",
+ "gix-trace",
+ "gix-traverse 0.65.0",
+ "gix-worktree 0.60.0",
 ]
 
 [[package]]
