@@ -10,10 +10,7 @@ on:
   schedule:
     - cron: "0 0 * * *"
 
-permissions:
-  contents: read
-  issues: write
-  checks: write
+permissions: {}
 
 jobs:
   security_audit:

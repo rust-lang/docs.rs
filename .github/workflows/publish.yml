@@ -6,6 +6,8 @@ on:
       - 'font-awesome-as-a-crate-v*'
       - 'docs_rs_crates_io-v*'
 
+permissions: {}
+
 jobs:
   publish:
     name: publish ${{ matrix.package }}

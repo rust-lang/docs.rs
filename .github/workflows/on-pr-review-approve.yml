@@ -2,9 +2,7 @@ on:
   pull_request_review:
     types: [submitted]
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   update-labels:
