@@ -81,7 +81,7 @@ runs:
 
     - name: Cache the docs.rs build runner
       id: runner-cache
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         key: docs-rs-build-runner-commit-v1-${{ steps.runner-source.outputs.sha }}
         add-rust-environment-hash-key: 'false'
