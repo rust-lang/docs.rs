@@ -25,6 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         if: startsWith(github.ref_name, matrix.tag_prefix)
+        with:
+          persist-credentials: false
 
       - uses: rust-lang/crates-io-auth-action@v1.0.6
         if: startsWith(github.ref_name, matrix.tag_prefix)
