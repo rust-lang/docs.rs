@@ -23,7 +23,7 @@ use anyhow::{Context as _, Error, Result, anyhow, bail};
 use axum::{
     Router as AxumRouter,
     extract::{MatchedPath, Request as AxumRequest},
-    http::StatusCode,
+    http::{HeaderName, HeaderValue, StatusCode},
     middleware,
     middleware::Next,
     response::{IntoResponse, Response as AxumResponse},
@@ -71,6 +71,23 @@ async fn set_sentry_transaction_name_from_axum_route(
     next.run(request).await
 }
 
+/// picked up by the Fastly access logs.
+/// See `simpleinfra` -> `fastly-compute-docs-rs`
+const X_DOCSRS_ROUTE: HeaderName = HeaderName::from_static("x-docsrs-route");
+
+async fn set_route_header(request: AxumRequest, next: Next) -> AxumResponse {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|path| HeaderValue::from_str(path.as_str()).ok());
+
+    let mut response = next.run(request).await;
+    if let Some(route) = route {
+        response.headers_mut().insert(X_DOCSRS_ROUTE, route);
+    }
+    response
+}
+
 fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter {
     let config = state.config();
     router
@@ -82,6 +99,7 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                 .layer(middleware::from_fn(
                     set_sentry_transaction_name_from_axum_route,
                 ))
+                .layer(middleware::from_fn(set_route_header))
                 .layer(CatchPanicLayer::new())
                 .layer(option_layer(
                     config
@@ -248,6 +266,22 @@ mod tests {
             assert!(web.get("/").await?.status().is_success());
             Ok(())
         });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_route_header() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let web = env.web_app().await;
+
+        let response = web.get("/about").await?;
+        assert_eq!(response.headers().get(X_DOCSRS_ROUTE).unwrap(), "/about");
+
+        let response = web.get("/some/unknown/path/").await?;
+        assert_eq!(
+            response.headers().get(X_DOCSRS_ROUTE).unwrap(),
+            "/{name}/{version}/{target}/"
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
