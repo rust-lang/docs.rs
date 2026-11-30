@@ -117,7 +117,8 @@ lint-actions:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    actionlint -ignore SC2086
+    # TODO: Remove the action format ignores pending https://github.com/rhysd/actionlint/issues/711
+    actionlint -ignore SC2086 -ignore 'specifying action "\$/.+" in invalid format because ref is missing' -ignore 'reusable workflow call "\$/.+" at "uses" is not following the format'
 
     # every action ref is pinned in actions.lock, and no tag moved.
     # Needs GH_TOKEN or a `gh auth login`, fails with "authentication token not found" otherwise.

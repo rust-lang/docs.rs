@@ -10,7 +10,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    uses: ./.github/workflows/docker-pipeline.yml
+    uses: $/.github/workflows/docker-pipeline.yml
     with:
       environment: production
       aws-iam: "760062276060:role/ci--rust-lang--docs.rs--production"
