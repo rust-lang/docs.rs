@@ -42,7 +42,7 @@ jobs:
     needs: test  # the `test` job uploads the pages artifact
     if: github.event_name == 'push' && github.repository == 'rust-lang/docs.rs'
     permissions:
-      pages: write
+      pages: write # Required by `actions/deploy-pages` to deploy to Pages.
       id-token: write # Required by `actions/deploy-pages` to verify the deployment originates from an appropriate source.
     environment:
       name: github-pages
