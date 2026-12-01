@@ -80,7 +80,8 @@ impl Pool {
         }
 
         let async_pool = options
-            .connect_lazy(config.database_url.as_str())
+            .connect(config.database_url.as_str())
+            .await
             .map_err(PoolError::AsyncPoolCreationFailed)?;
 
         Ok(Pool {
