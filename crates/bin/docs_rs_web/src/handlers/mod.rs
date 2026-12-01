@@ -54,23 +54,6 @@ async fn log_timeouts_to_sentry(req: AxumRequest, next: Next) -> AxumResponse {
     response
 }
 
-async fn set_sentry_transaction_name_from_axum_route(
-    request: AxumRequest,
-    next: Next,
-) -> AxumResponse {
-    let route_name = if let Some(path) = request.extensions().get::<MatchedPath>() {
-        path.as_str()
-    } else {
-        request.uri().path()
-    };
-
-    sentry::configure_scope(|scope| {
-        scope.set_transaction(Some(route_name));
-    });
-
-    next.run(request).await
-}
-
 /// picked up by the Fastly access logs.
 /// See `simpleinfra` -> `fastly-compute-docs-rs`
 const X_DOCSRS_ROUTE: HeaderName = HeaderName::from_static("x-docsrs-route");
@@ -149,10 +132,7 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                         ),
                 )
                 .layer(sentry_tower::NewSentryLayer::new_from_top())
-                .layer(sentry_tower::SentryHttpLayer::new().enable_transaction())
-                .layer(middleware::from_fn(
-                    set_sentry_transaction_name_from_axum_route,
-                ))
+                .layer(sentry_tower::SentryHttpLayer::new())
                 .layer(middleware::from_fn(set_route_header))
                 .layer(CatchPanicLayer::new())
                 .layer(option_layer(
