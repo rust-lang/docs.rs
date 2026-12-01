@@ -273,6 +273,7 @@ mod tests {
     use docs_rs_types::testing::{KRATE, V2};
     use std::time::Duration;
     use tokio::time::{sleep, timeout};
+    use tokio_util::sync::CancellationToken;
 
     #[test_case::test_case(false; "no checkpoint")]
     #[test_case::test_case(true; "existing checkpoint")]
@@ -440,11 +441,15 @@ mod tests {
         index.commit().await?;
         let mut lock_conn = env.async_conn().await?;
         let mut index = Index::from_config(env.config(), &mut lock_conn).await?;
+        let shutdown_token = CancellationToken::new();
 
         assert!(
-            timeout(Duration::from_millis(100), watch_registry(&config, &env))
-                .await
-                .is_err()
+            timeout(
+                Duration::from_millis(100),
+                watch_registry(&config, &env, &shutdown_token)
+            )
+            .await
+            .is_err()
         );
         assert_eq!(index.last_seen_reference().await?, Some(checkpoint));
         assert!(env.build_queue()?.queued_crates().await?.is_empty());
@@ -452,7 +457,7 @@ mod tests {
 
         timeout(Duration::from_secs(10), async {
             tokio::select! {
-                result = watch_registry(&config, &env) => result,
+                result = watch_registry(&config, &env, &shutdown_token) => result,
                 result = async {
                     loop {
                         let mut index = Index::from_config(env.config(), &mut conn).await?;
@@ -471,6 +476,7 @@ mod tests {
         assert!(env.build_queue()?.has_build_queued(&KRATE, &V2,).await?);
         Ok(())
     }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_last_seen_reference_in_db() -> Result<()> {
         let env = TestEnvironment::new().await?;

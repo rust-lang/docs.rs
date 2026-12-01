@@ -74,6 +74,11 @@ impl CommandLine {
                 repository_stats_updater,
                 queue_rebuilds,
             } => {
+                // Only the long-running watcher watches the shutdown token;
+                // one-off commands keep the default Ctrl-C behaviour.
+                let shutdown_token =
+                    docs_rs_utils::install_shutdown_signal_handlers(ctx.runtime())?;
+
                 if repository_stats_updater {
                     docs_rs_watcher::start_background_repository_stats_updater(&ctx).await?;
                 }
@@ -87,7 +92,7 @@ impl CommandLine {
                 docs_rs_watcher::start_background_statistics_collector(config.clone(), &ctx)
                     .await?;
 
-                docs_rs_watcher::watch_registry(&config, &ctx).await?;
+                docs_rs_watcher::watch_registry(&config, &ctx, &shutdown_token).await?;
             }
             Self::Queue { subcommand } => subcommand.handle_args(config, ctx).await?,
             Self::Database { subcommand } => subcommand.handle_args(config, ctx).await?,

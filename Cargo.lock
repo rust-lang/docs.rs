@@ -2639,6 +2639,7 @@ dependencies = [
  "sqlx",
  "test-case",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
