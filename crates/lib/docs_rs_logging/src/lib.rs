@@ -8,22 +8,10 @@ pub use log_format::LogFormat;
 
 use docs_rs_config::AppConfig as _;
 use opentelemetry::trace::TracerProvider as _;
-use sentry::{
-    TransactionContext, integrations::panic as sentry_panic,
-    integrations::tracing as sentry_tracing,
-};
+use sentry::{integrations::panic as sentry_panic, integrations::tracing as sentry_tracing};
 use tracing::Level;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::prelude::*;
-
-/// defines the transaction name to be used for our rustwide builder.
-///
-/// We want to trace _all_ builds, while we want to apply a
-/// sampling ratio to web requests.
-///
-/// From what I see right now, the transaction name or op is the only way
-/// to distinguish build transactions from web requests.
-pub const BUILD_PACKAGE_TRANSACTION_NAME: &str = "docbuilder.build_package";
 
 pub struct Guard {
     #[allow(dead_code)]
@@ -67,12 +55,6 @@ pub async fn init_with_config(
         tracing::subscriber::set_global_default(
             tracing_registry
                 .with(
-                    sentry_tracing::SpanLayer::new().with_filter(filter_fn(|md| {
-                        // The HTTP request span is for OTel; Sentry gets its transaction from `SentryHttpLayer`.
-                        *md.level() <= Level::INFO && !(md.is_span() && md.name() == "http.request")
-                    })),
-                )
-                .with(
                     sentry_tracing::BreadcrumbLayer::new().with_filter(filter_fn(|md| {
                         matches!(*md.level(), Level::WARN | Level::INFO)
                     })),
@@ -91,28 +73,11 @@ pub async fn init_with_config(
                 ),
         )?;
 
-        let sample_rate = sentry_config.traces_sample_rate;
-        let traces_sampler = move |ctx: &TransactionContext| -> f32 {
-            if let Some(sampled) = ctx.sampled() {
-                // if the transaction was already marked as "to be sampled" by
-                // the JS/frontend SDK, we want to sample it in the backend too.
-                return if sampled { 1.0 } else { 0.0 };
-            }
-
-            if ctx.name() == BUILD_PACKAGE_TRANSACTION_NAME {
-                // record all transactions for builds
-                1.
-            } else {
-                sample_rate
-            }
-        };
-
         Some(sentry::init((
             sentry_config.dsn.clone(),
             sentry::ClientOptions::new()
                 .release(docs_rs_utils::BUILD_VERSION)
                 .attach_stacktrace(true)
-                .traces_sampler(traces_sampler)
                 .add_integration(sentry_panic::PanicIntegration::default()),
         )))
     } else {

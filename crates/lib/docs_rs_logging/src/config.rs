@@ -1,13 +1,12 @@
 use crate::LogFormat;
 use docs_rs_config::AppConfig;
-use docs_rs_env_vars::{env, maybe_env};
+use docs_rs_env_vars::maybe_env;
 use std::str::FromStr;
 use tracing_subscriber::{EnvFilter, filter::Directive};
 
 #[derive(Debug)]
 pub struct SentryConfig {
     pub dsn: sentry::types::Dsn,
-    pub traces_sample_rate: f32,
 }
 
 #[derive(Debug)]
@@ -31,10 +30,7 @@ impl AppConfig for Config {
         Ok(Self {
             format: maybe_env("DOCSRS_LOG_FORMAT")?.unwrap_or_default(),
             filter: Self::filter_from_env("info")?,
-            sentry: maybe_env("SENTRY_DSN")?.map(|dsn| SentryConfig {
-                dsn,
-                traces_sample_rate: env("SENTRY_TRACES_SAMPLE_RATE", 0.0).unwrap_or(0.0),
-            }),
+            sentry: maybe_env("SENTRY_DSN")?.map(|dsn| SentryConfig { dsn }),
         })
     }
 
