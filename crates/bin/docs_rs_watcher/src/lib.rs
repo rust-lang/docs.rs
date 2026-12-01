@@ -25,11 +25,19 @@ use docs_rs_context::Context;
 use docs_rs_utils::start_async_cron;
 use std::{sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace};
 
 /// Run the registry watcher
 /// Registry polling and consistency checks share a database lock.
-pub async fn watch_registry(config: &Config, context: &Context) -> Result<()> {
+///
+/// Stops polling when `shutdown_token` is cancelled, letting an in-flight
+/// fetch finish (including committing the last seen reference) first.
+pub async fn watch_registry(
+    config: &Config,
+    context: &Context,
+    shutdown_token: &CancellationToken,
+) -> Result<()> {
     let mut last_gc = Instant::now();
 
     let queue = context.build_queue()?;
@@ -60,13 +68,19 @@ pub async fn watch_registry(config: &Config, context: &Context) -> Result<()> {
         Ok(())
     };
 
-    loop {
+    while !shutdown_token.is_cancelled() {
         if let Err(err) = fetch_from_registry().await {
             metrics.record_poll_error(EventSource::Git);
             error!(?err, "Failed to get new crates");
         }
-        time::sleep(*config.delay_between_registry_fetches).await;
+        tokio::select! {
+            _ = shutdown_token.cancelled() => {},
+            _ = time::sleep(*config.delay_between_registry_fetches) => {},
+        }
     }
+
+    info!("Registry watcher stopped");
+    Ok(())
 }
 
 pub async fn start_background_service_metric_collector(context: &Context) -> Result<()> {
