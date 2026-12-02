@@ -138,7 +138,7 @@ mod tests {
             ("/sitemap.xml", "/sitemap.xml"),
             (
                 "/-/sitemap/a/sitemap.xml",
-                "/-/sitemap/{letter}/sitemap.xml",
+                "/-/sitemap/{bucket}/sitemap.xml",
             ),
             ("/-/static/style.css", "static resource"),
             ("/-/static/vendored.css", "static resource"),
@@ -206,7 +206,7 @@ mod tests {
                 HashMap::from_iter(
                     vec![
                         ("/", 2),
-                        ("/-/sitemap/{letter}/sitemap.xml", 2),
+                        ("/-/sitemap/{bucket}/sitemap.xml", 2),
                         ("/crate/{name}/{version}", 4),
                         ("/crate/{name}/{version}/status.json", 2),
                         ("/releases", 2),
@@ -249,7 +249,7 @@ mod tests {
                 HashMap::from_iter(
                     vec![
                         ("/", 2),
-                        ("/-/sitemap/{letter}/sitemap.xml", 2),
+                        ("/-/sitemap/{bucket}/sitemap.xml", 2),
                         ("/crate/{name}/{version}", 4),
                         ("/crate/{name}/{version}/status.json", 2),
                         ("/releases", 2),

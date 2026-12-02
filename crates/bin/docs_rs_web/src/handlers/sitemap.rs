@@ -9,12 +9,14 @@ use async_stream::stream;
 use axum::{
     body::{Body, Bytes},
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use axum_extra::{TypedHeader, headers::ContentType};
+use bytes::BytesMut;
 use chrono::{Days, NaiveDate, TimeZone, Utc};
 use docs_rs_mimes as mimes;
 use futures_util::{StreamExt as _, pin_mut, stream::BoxStream};
+use std::{iter, sync::LazyLock};
 use tracing::{Span, error};
 use tracing_futures::Instrument as _;
 
@@ -25,7 +27,7 @@ const RECENT_SITEMAP_DAYS: u64 = 7;
 #[template(path = "core/sitemap/index.xml")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SitemapIndex {
-    sitemaps: Vec<char>,
+    sitemaps: &'static [String],
     recent_sitemaps: Vec<String>,
 }
 
@@ -34,15 +36,37 @@ impl_axum_webpage! {
     content_type = "application/xml",
 }
 
+/// bucket for all crates with single-character names, like `1/` in the crates.io index.
+const SINGLE_CHAR_BUCKET: &str = "1";
+
+/// all sitemap buckets, sorted.
+///
+/// Inspired by the crates.io index folder layout: `1` for single-character names,
+/// otherwise the first two characters of the normalized name.
+/// If a bucket ever gets close to the 50k URL limit, split further the same way the
+/// index does (e.g. `se/rd`).
+///
+/// static: on prod nearly all of these buckets have crates, and it avoids a full-table query.
+static ALL_BUCKETS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    iter::once(SINGLE_CHAR_BUCKET.to_string())
+        .chain(('a'..='z').flat_map(|first| {
+            // second chars of normalized names, in byte order so the list stays sorted
+            iter::once('-')
+                .chain('0'..='9')
+                .chain('a'..='z')
+                .map(move |second| format!("{first}{second}"))
+        }))
+        .collect()
+});
+
 pub(crate) async fn sitemapindex_handler() -> impl IntoResponse {
-    let sitemaps: Vec<char> = ('a'..='z').collect();
     let today = Utc::now().date_naive();
     let recent_sitemaps = (0..RECENT_SITEMAP_DAYS)
-        .map(|days| (today + Days::new(days)).format("%F").to_string())
+        .map(|days| (today - Days::new(days)).format("%F").to_string())
         .collect();
 
     SitemapIndex {
-        sitemaps,
+        sitemaps: &ALL_BUCKETS,
         recent_sitemaps,
     }
 }
@@ -68,9 +92,12 @@ impl SitemapItem {
 }
 
 const SITEMAP_HEADER: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n"#;
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+"#;
 
 const SITEMAP_FOOTER: &[u8] = b"</urlset>\n";
+
+const SITEMAP_CHUNK_SIZE: usize = 64 * 1024;
 
 type SitemapQueryStream<'a> = BoxStream<'a, Result<SitemapItem, sqlx::Error>>;
 
@@ -80,11 +107,12 @@ where
 {
     let stream_span = Span::current();
     let stream = stream!({
-        let mut items: usize = 0;
+        let mut urls: usize = 0;
         let mut streamed_bytes: usize = SITEMAP_HEADER.len();
 
         yield Ok(Bytes::from_static(SITEMAP_HEADER));
 
+        let mut buf = BytesMut::with_capacity(SITEMAP_CHUNK_SIZE);
         let result = query(&mut conn);
         pin_mut!(result);
         while let Some(item) = result.next().await {
@@ -97,13 +125,14 @@ where
                 }
             };
 
-            let mut buf = Vec::with_capacity(400);
-
-            match item.write_into(&mut buf) {
+            match item.render_into(&mut buf) {
                 Ok(_) => {
-                    items += 1;
-                    streamed_bytes += buf.len();
-                    yield Ok(Bytes::from(buf));
+                    // `_item.xml` renders two URLs per crate
+                    urls += 2;
+                    if buf.len() >= SITEMAP_CHUNK_SIZE {
+                        streamed_bytes += buf.len();
+                        yield Ok(buf.split().freeze());
+                    }
                 }
                 Err(err) => {
                     error!(?err, "error when rendering sitemap item xml");
@@ -113,13 +142,18 @@ where
             }
         }
 
+        if !buf.is_empty() {
+            streamed_bytes += buf.len();
+            yield Ok(buf.freeze());
+        }
+
         streamed_bytes += SITEMAP_FOOTER.len();
         yield Ok(Bytes::from_static(SITEMAP_FOOTER));
 
-        if items > 50_000 || streamed_bytes > 50 * 1024 * 1024 {
+        if urls > 50_000 || streamed_bytes > 50 * 1024 * 1024 {
             // alert when sitemap limits are reached
             // https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap#general-guidelines
-            error!(items, streamed_bytes, "sitemap limits exceeded");
+            error!(urls, streamed_bytes, "sitemap limits exceeded");
         }
     })
     .instrument(stream_span);
@@ -132,23 +166,47 @@ where
 }
 
 pub(crate) async fn sitemap_handler(
-    Path(letter): Path<String>,
+    Path(bucket): Path<String>,
     conn: DbConnection,
-) -> AxumResult<impl IntoResponse> {
-    if letter.len() != 1 {
-        return Err(AxumNope::ResourceNotFound);
-    } else if let Some(ch) = letter.chars().next()
-        && !ch.is_ascii_lowercase()
+) -> AxumResult<Response> {
+    if ALL_BUCKETS
+        .binary_search_by(|b| b.as_str().cmp(&bucket))
+        .is_err()
     {
         return Err(AxumNope::ResourceNotFound);
     }
 
-    let letter_pattern = format!("{letter}%");
-    Ok(stream_sitemap(conn, move |conn| {
-        Box::pin(
-            sqlx::query_as!(
-                SitemapItem,
-                r#"SELECT crates.name as "crate_name",
+    if bucket == SINGLE_CHAR_BUCKET {
+        // crate names always start with a letter
+        let names: Vec<String> = ('a'..='z').map(String::from).collect();
+        Ok(stream_sitemap(conn, move |conn| {
+            Box::pin(
+                sqlx::query_as!(
+                    SitemapItem,
+                    r#"SELECT crates.name as "crate_name",
+                              -- when we have rustdoc_status=true, both these fields are always filled,
+                              -- so forcing them as non-option is ok.
+                              releases.target_name as "target_name!",
+                              release_build_status.last_build_time as "last_build_time!"
+                         FROM crates
+                         INNER JOIN releases ON crates.latest_version_id = releases.id
+                         INNER JOIN release_build_status ON release_build_status.rid = releases.id
+                         WHERE
+                             rustdoc_status = true AND
+                             normalize_crate_name(crates.name) = ANY($1)
+                          "#,
+                    &names,
+                )
+                .fetch(&mut **conn),
+            )
+        })
+        .into_response())
+    } else {
+        Ok(stream_sitemap(conn, move |conn| {
+            Box::pin(
+                sqlx::query_as!(
+                    SitemapItem,
+                    r#"SELECT crates.name as "crate_name",
                           -- when we have rustdoc_status=true, both these fields are always filled,
                           -- so forcing them as non-option is ok.
                           releases.target_name as "target_name!",
@@ -158,13 +216,16 @@ pub(crate) async fn sitemap_handler(
                      INNER JOIN release_build_status ON release_build_status.rid = releases.id
                      WHERE
                          rustdoc_status = true AND
-                         crates.name ILIKE $1
+                         -- uses `crates_sitemap_bucket_idx`
+                         left(normalize_crate_name(crates.name), 2) = $1
                       "#,
-                letter_pattern,
+                    bucket,
+                )
+                .fetch(&mut **conn),
             )
-            .fetch(&mut **conn),
-        )
-    }))
+        })
+        .into_response())
+    }
 }
 
 pub(crate) async fn recent_sitemap_handler(
@@ -214,40 +275,80 @@ pub(crate) async fn recent_sitemap_handler(
 
 #[cfg(test)]
 mod tests {
+    use super::RECENT_SITEMAP_DAYS;
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
     };
     use anyhow::Result;
     use axum::http::StatusCode;
-    use chrono::{TimeZone as _, Utc};
+    use chrono::{TimeDelta, TimeZone as _, Utc};
     use test_case::test_case;
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_index() -> Result<()> {
-        let env = TestEnvironment::new().await?;
-        let app = env.web_app().await;
-        let response = app.get("/sitemap.xml").await?;
-        assert!(response.status().is_success());
+    #[test]
+    fn buckets_sorted() {
+        // the buckets need to be sorted because we want to use
+        // `slice::binary_search_by`.
+        assert!(super::ALL_BUCKETS.is_sorted());
+    }
 
-        let content = response.text().await?;
-        let today = Utc::now().date_naive();
-        let expected_recent = format!("https://docs.rs/-/sitemap/recent/{today}/sitemap.xml",);
-        assert!(content.contains(&expected_recent));
+    /// fetch a sitemap and check it doesn't contain literal escape sequences.
+    async fn sitemap(web: &axum::Router, path: &str) -> Result<String> {
+        let content = web.assert_success(path).await?.text().await?;
+        assert!(!content.contains("\\n"), "escaped newline in {path}");
+        Ok(content)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sitemap_index_buckets() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let content = sitemap(&env.web_app().await, "/sitemap.xml").await?;
+
+        for bucket in ["1", "so", "a-", "z9"] {
+            assert!(content.contains(&format!("https://docs.rs/-/sitemap/{bucket}/sitemap.xml")));
+        }
+        assert!(!content.contains("https://docs.rs/-/sitemap/s/sitemap.xml"));
+        assert_eq!(
+            content.matches("<sitemap>").count(),
+            super::ALL_BUCKETS.len() + RECENT_SITEMAP_DAYS as usize
+        );
         Ok(())
     }
 
-    #[test_case("1")]
-    #[test_case("aa")]
+    #[test_case(0, true; "today")]
+    #[test_case(-1, true; "yesterday")]
+    #[test_case(1 - RECENT_SITEMAP_DAYS as i64, true; "oldest")]
+    #[test_case(-(RECENT_SITEMAP_DAYS as i64), false; "too old")]
+    #[test_case(1, false; "tomorrow")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sitemap_index_recent(offset_days: i64, listed: bool) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let content = sitemap(&env.web_app().await, "/sitemap.xml").await?;
+
+        let date = Utc::now().date_naive() + TimeDelta::days(offset_days);
+        assert_eq!(
+            content.contains(&format!(
+                "https://docs.rs/-/sitemap/recent/{date}/sitemap.xml"
+            )),
+            listed
+        );
+        Ok(())
+    }
+
+    #[test_case("a")]
+    #[test_case("2")]
+    #[test_case("abc")]
+    #[test_case("a_")]
+    #[test_case("Ab")]
+    #[test_case("1a")]
     #[test_case("A")]
     #[test_case("")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_invalid_letters(invalid_letter: &str) -> Result<()> {
-        // everything not length=1 and ascii-lowercase should fail
+    async fn sitemap_invalid_buckets(invalid_bucket: &str) -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
 
         assert_eq!(
-            web.get(&format!("/-/sitemap/{invalid_letter}/sitemap.xml"))
+            web.get(&format!("/-/sitemap/{invalid_bucket}/sitemap.xml"))
                 .await?
                 .status(),
             StatusCode::NOT_FOUND
@@ -256,45 +357,49 @@ mod tests {
         Ok(())
     }
 
+    #[test_case("so", &["some_random_crate", "Some-Other_Crate", "so"]; "letters, case and separators")]
+    #[test_case("1", &["s"]; "single char")]
+    #[test_case("a-", &["a-b", "a_c"]; "dash and underscore")]
+    #[test_case("z9", &["z9x"]; "digit")]
+    #[test_case("za", &[]; "empty")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_letter() -> Result<()> {
+    async fn sitemap_bucket(bucket: &str, expected: &[&str]) -> Result<()> {
+        const CRATES: &[&str] = &[
+            "some_random_crate",
+            "Some-Other_Crate",
+            "so",
+            "s",
+            "a-b",
+            "a_c",
+            "ab",
+            "z9x",
+        ];
+        const FAILED: &str = "some_random_crate_that_failed";
+
         let env = TestEnvironment::new().await?;
-        let web = env.web_app().await;
-
-        // letter-sitemaps always work, even without crates & releases
-        for letter in 'a'..='z' {
-            web.assert_success(&format!("/-/sitemap/{letter}/sitemap.xml"))
-                .await?;
+        for name in CRATES {
+            env.fake_release().await.name(*name).create().await?;
         }
-
         env.fake_release()
             .await
-            .name("some_random_crate")
-            .create()
-            .await?;
-        env.fake_release()
-            .await
-            .name("some_random_crate_that_failed")
+            .name(FAILED)
             .build_result_failed()
             .create()
             .await?;
 
-        // these fake crates appear only in the `s` sitemap
-        let response = web.get("/-/sitemap/s/sitemap.xml").await?;
-        assert!(response.status().is_success());
+        let content = sitemap(
+            &env.web_app().await,
+            &format!("/-/sitemap/{bucket}/sitemap.xml"),
+        )
+        .await?;
 
-        let content = response.text().await?;
-        assert!(content.contains("some_random_crate"));
-        assert!(!(content.contains("some_random_crate_that_failed")));
-
-        // and not in the others
-        for letter in ('a'..='z').filter(|&c| c != 's') {
-            let response = web.get(&format!("/-/sitemap/{letter}/sitemap.xml")).await?;
-
-            assert!(response.status().is_success());
-            assert!(!(response.text().await?.contains("some_random_crate")));
+        for name in CRATES.iter().chain(&[FAILED]) {
+            assert_eq!(
+                content.contains(&format!("docs.rs/{name}/")),
+                expected.contains(name),
+                "{name} in bucket {bucket}"
+            );
         }
-
         Ok(())
     }
 
@@ -324,10 +429,7 @@ mod tests {
         .execute(&mut *db.get_async().await?)
         .await?;
 
-        let response = web.get("/-/sitemap/s/sitemap.xml").await?;
-        assert!(response.status().is_success());
-
-        let content = response.text().await?;
+        let content = sitemap(&web, "/-/sitemap/so/sitemap.xml").await?;
         assert!(content.contains("2022-08-28T00:00:00+00:00"));
         Ok(())
     }
@@ -352,25 +454,12 @@ mod tests {
             .create()
             .await?;
 
-        {
-            let response = web
-                .assert_success(&format!("/-/sitemap/recent/{today}/sitemap.xml"))
-                .await?;
+        let content = sitemap(&web, &format!("/-/sitemap/recent/{today}/sitemap.xml")).await?;
+        assert!(content.contains("recent_sitemap_crate"));
+        assert!(!content.contains("recent_sitemap_crate_failed"));
 
-            let content = response.text().await?;
-            assert!(content.contains("recent_sitemap_crate"));
-            assert!(!content.contains("recent_sitemap_crate_failed"));
-        }
-
-        {
-            let response = web
-                .assert_success("/-/sitemap/recent/1970-01-01/sitemap.xml")
-                .await?;
-
-            let content = response.text().await?;
-            assert!(!content.contains("recent_sitemap_crate"));
-            assert!(!content.contains("recent_sitemap_crate_failed"));
-        }
+        let content = sitemap(&web, "/-/sitemap/recent/1970-01-01/sitemap.xml").await?;
+        assert!(!content.contains("recent_sitemap_crate"));
 
         Ok(())
     }
