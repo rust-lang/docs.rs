@@ -186,7 +186,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
             get_internal(metrics, sitemap::recent_sitemap_handler),
         )
         .route_with_tsr(
-            "/-/sitemap/{letter}/sitemap.xml",
+            "/-/sitemap/{bucket}/sitemap.xml",
             get_internal(metrics, sitemap::sitemap_handler),
         )
         .route_with_tsr("/-/status/", get_internal(metrics, status::status_handler))
