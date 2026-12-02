@@ -23,6 +23,10 @@ use tracing::warn;
 // https://www.fastly.com/documentation/guides/full-site-delivery/caching/segmented-caching/
 const FASTLY_CACHE_MAX_OBJECT_SIZE: usize = 100 * 1024 * 1024; // 100 MB
 
+/// `ReaderStream` defaults to 4 KiB chunks, which means many tiny body frames for big files.
+/// Being >= the 8 KiB `BufReader` around our decompressors also lets reads bypass its buffer.
+pub(crate) const READER_STREAM_CAPACITY: usize = 64 * 1024;
+
 #[derive(Debug)]
 pub(crate) struct File(pub(crate) Blob);
 
@@ -118,7 +122,7 @@ impl StreamingFile {
                 .into_response()
         } else {
             // Convert the AsyncBufRead into a Stream of Bytes
-            let stream = ReaderStream::new(self.0.content);
+            let stream = ReaderStream::with_capacity(self.0.content, READER_STREAM_CAPACITY);
 
             (
                 StatusCode::OK,
