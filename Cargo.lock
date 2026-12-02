@@ -2487,6 +2487,7 @@ dependencies = [
  "axum-extra",
  "base64 0.23.1",
  "bon",
+ "bytes",
  "chrono",
  "clap",
  "comrak",
