@@ -10,11 +10,16 @@ use anyhow::{Result, bail};
 use chrono::Utc;
 use dashmap::DashMap;
 use docs_rs_headers::compute_etag;
-use futures_util::stream::{self, BoxStream};
+use futures_util::stream::{self, BoxStream, StreamExt as _};
 use itertools::Itertools as _;
 use tokio::fs;
 
 pub(crate) type UploadRejectionPredicate = fn(&str) -> bool;
+
+/// We stream stored objects in pieces of this size, like S3, where bodies arrive in pieces
+/// (TLS records are at most 16 KiB) and not as one big chunk.
+/// This way benchmarks and tests that stream from storage behave more like production.
+const STREAM_CHUNK_SIZE: usize = 16 * 1024;
 
 pub(crate) struct MemoryBackend {
     otel_metrics: StorageMetrics,
@@ -49,7 +54,14 @@ impl StorageBackendMethods for MemoryBackend {
             blob.content = blob.content.slice(start..=end);
             blob.etag = Some(compute_etag(&blob.content));
         }
-        Ok(blob.into())
+
+        let content = blob.content.clone();
+        let mut stream: StreamingBlob = blob.into();
+        stream.content = stream::iter((0..content.len()).step_by(STREAM_CHUNK_SIZE).map(
+            move |start| Ok(content.slice(start..(start + STREAM_CHUNK_SIZE).min(content.len()))),
+        ))
+        .boxed();
+        Ok(stream)
     }
 
     async fn upload_stream(&self, upload: StreamUpload) -> Result<()> {

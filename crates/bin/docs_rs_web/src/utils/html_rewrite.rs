@@ -1,5 +1,4 @@
 use crate::{
-    file::READER_STREAM_CAPACITY,
     handlers::rustdoc::RustdocPage,
     metrics::WebMetrics,
     page::{
@@ -15,9 +14,8 @@ use bytes::BytesMut;
 use docs_rs_types::ByteSize;
 use futures_util::{Stream, StreamExt as _};
 use lol_html::{element, errors::RewritingError};
-use std::{cell::RefCell, sync::Arc};
-use tokio::{io::AsyncRead, task::JoinHandle};
-use tokio_util::io::ReaderStream;
+use std::{cell::RefCell, io, sync::Arc};
+use tokio::task::JoinHandle;
 use tracing::{Span, error, instrument};
 use tracing_futures::Instrument as _;
 
@@ -40,15 +38,15 @@ pub(crate) enum RustdocRewritingError {
 /// The output is an HTML page which has not yet been UTF-8 validated.
 /// In practice, the output should always be valid UTF-8.
 #[instrument(skip_all, fields(memory_limit = max_allowed_memory_usage.as_u64()))]
-pub(crate) fn rewrite_rustdoc_html_stream<R>(
+pub(crate) fn rewrite_rustdoc_html_stream<S>(
     template_data: Arc<TemplateData>,
-    mut reader: R,
+    mut source_stream: S,
     max_allowed_memory_usage: ByteSize,
     data: Arc<RustdocPage>,
     otel_metrics: Arc<WebMetrics>,
 ) -> impl Stream<Item = Result<Bytes, RustdocRewritingError>> + Send + 'static
 where
-    R: AsyncRead + Unpin + Send + 'static,
+    S: Stream<Item = io::Result<Bytes>> + Unpin + Send + 'static,
 {
     let stream_span = Span::current();
 
@@ -197,8 +195,7 @@ where
             .instrument(producer_span),
         );
 
-        let mut reader_stream = ReaderStream::with_capacity(&mut reader, READER_STREAM_CAPACITY);
-        while let Some(chunk) = reader_stream.next().await {
+        while let Some(chunk) = source_stream.next().await {
             let chunk = chunk.map_err(|err| {
                 error!(?err, "error while reading from rustdoc HTML reader");
                 RustdocRewritingError::Other(err.into())
