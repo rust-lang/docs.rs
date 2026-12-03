@@ -15,17 +15,12 @@ use axum_extra::{
 use docs_rs_headers::IfNoneMatch;
 use docs_rs_storage::{AsyncStorage, Blob, StreamingBlob};
 use std::time::SystemTime;
-use tokio_util::io::ReaderStream;
 use tracing::warn;
 
 // https://docs.fastly.com/products/compute-resource-limits#default-limits
 // https://www.fastly.com/documentation/guides/full-site-delivery/performance/failure-modes-with-large-objects/
 // https://www.fastly.com/documentation/guides/full-site-delivery/caching/segmented-caching/
 const FASTLY_CACHE_MAX_OBJECT_SIZE: usize = 100 * 1024 * 1024; // 100 MB
-
-/// `ReaderStream` defaults to 4 KiB chunks, which means many tiny body frames for big files.
-/// Being >= the 8 KiB `BufReader` around our decompressors also lets reads bypass its buffer.
-pub(crate) const READER_STREAM_CAPACITY: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct File(pub(crate) Blob);
@@ -121,9 +116,6 @@ impl StreamingFile {
             )
                 .into_response()
         } else {
-            // Convert the AsyncBufRead into a Stream of Bytes
-            let stream = ReaderStream::with_capacity(self.0.content, READER_STREAM_CAPACITY);
-
             (
                 StatusCode::OK,
                 TypedHeader(ContentType::from(self.0.mime)),
@@ -133,7 +125,7 @@ impl StreamingFile {
                 TypedHeader(last_modified),
                 self.0.etag.map(TypedHeader),
                 Extension(cache_policy),
-                Body::from_stream(stream),
+                Body::from_stream(self.0.content),
             )
                 .into_response()
         }
@@ -150,7 +142,7 @@ mod tests {
     use docs_rs_storage::StorageKind;
     use docs_rs_types::CompressionAlgorithm;
     use http::header::{CACHE_CONTROL, CONTENT_LENGTH, ETAG, LAST_MODIFIED};
-    use std::{io, rc::Rc};
+    use std::rc::Rc;
 
     const CONTENT: &[u8] = b"Hello, world!";
 
@@ -159,15 +151,15 @@ mod tests {
         alg: Option<CompressionAlgorithm>,
     ) -> StreamingBlob {
         let content = content.into();
-        StreamingBlob {
+        Blob {
             path: "some_path.db".into(),
             mime: mime::APPLICATION_OCTET_STREAM,
             date_updated: Utc::now(),
             compression: alg,
             etag: Some(compute_etag(&content)),
-            content_length: Some(content.len()),
-            content: Box::new(io::Cursor::new(content)),
+            content: content.into(),
         }
+        .into()
     }
 
     #[test]
