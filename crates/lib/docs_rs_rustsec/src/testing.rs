@@ -28,16 +28,23 @@ pub fn advisory(
     #[builder(start_fn)] package: &KrateName,
     #[builder(default = next_advisory_id())] id: String,
     informational: Option<Informational>,
+    title: Option<String>,
     patched: Option<VersionReq>,
     unaffected: Option<VersionReq>,
     withdrawn: Option<String>,
 ) -> rustsec::Advisory {
+    let title = title.unwrap_or_else(|| match &informational {
+        None => format!("`{package}` has a vulnerability"),
+        Some(kind) => format!("`{package}` is {kind}"),
+    });
     serde_json::from_value(serde_json::json!({
         "advisory": {
             "id": id,
             "package": package.as_str(),
+            // `Database::open` fills this in from the folder; set it so built and loaded advisories compare equal.
+            "collection": "crates",
             "date": "2026-09-23",
-            "title": format!("`{package}` is unmaintained"),
+            "title": title,
             "description": "Test advisory.",
             "informational": informational,
             "withdrawn": withdrawn,
@@ -98,5 +105,17 @@ pub fn unmaintained_unaffected(package: &KrateName, unaffected: &str) -> rustsec
     advisory(package)
         .informational(Informational::Unmaintained)
         .unaffected(VersionReq::parse(unaffected).unwrap())
+        .build()
+}
+
+/// Create a security (non-informational) advisory for a package.
+pub fn vulnerability(package: &KrateName) -> rustsec::Advisory {
+    advisory(package).build()
+}
+
+/// Create an unsound advisory for a package.
+pub fn unsound(package: &KrateName) -> rustsec::Advisory {
+    advisory(package)
+        .informational(Informational::Unsound)
         .build()
 }
