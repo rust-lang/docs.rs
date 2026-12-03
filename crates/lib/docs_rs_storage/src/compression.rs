@@ -77,21 +77,14 @@ where
 pub fn wrap_reader_for_decompression<'a>(
     input: impl AsyncBufRead + Unpin + Send + 'a,
     algorithm: CompressionAlgorithm,
-) -> Box<dyn AsyncBufRead + Unpin + Send + 'a> {
+) -> Box<dyn AsyncRead + Unpin + Send + 'a> {
     use async_compression::tokio::bufread;
-    use tokio::io;
 
     match algorithm {
-        CompressionAlgorithm::Zstd => {
-            Box::new(io::BufReader::new(bufread::ZstdDecoder::new(input)))
-        }
-        CompressionAlgorithm::Bzip2 => Box::new(io::BufReader::new(bufread::BzDecoder::new(input))),
-        CompressionAlgorithm::Gzip => {
-            Box::new(io::BufReader::new(bufread::GzipDecoder::new(input)))
-        }
-        CompressionAlgorithm::Deflate => {
-            Box::new(io::BufReader::new(bufread::DeflateDecoder::new(input)))
-        }
+        CompressionAlgorithm::Zstd => Box::new(bufread::ZstdDecoder::new(input)),
+        CompressionAlgorithm::Bzip2 => Box::new(bufread::BzDecoder::new(input)),
+        CompressionAlgorithm::Gzip => Box::new(bufread::GzipDecoder::new(input)),
+        CompressionAlgorithm::Deflate => Box::new(bufread::DeflateDecoder::new(input)),
     }
 }
 
@@ -227,7 +220,7 @@ mod tests {
             etag: None,
             compression: Some(alg),
             content_length: Some(compressed_index_content.len()),
-            content: Box::new(io::Cursor::new(compressed_index_content)),
+            content: crate::blob::bytes_stream(compressed_index_content),
         }
         .decompress()
         .await?;

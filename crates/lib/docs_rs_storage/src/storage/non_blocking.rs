@@ -259,9 +259,9 @@ impl AsyncStorage {
                     // We're not checking for the _type_ of error here, which could be improved
                     // in the future, but also doesn't hurt much.
                     //
-                    // NOTE: this only works because when creating the stream in `get_stream`, we're
-                    // already starting to decompress the first couple of bytes by filling
-                    // the BufReader buffer.
+                    // NOTE: this only works because `StreamingBlob::decompress` already
+                    // decompresses the first chunk, so broken data fails here and not later
+                    // while streaming.
                     // The reader of the `StreamingBlob` will still see the full stream.
                     warn!(
                         ?err,

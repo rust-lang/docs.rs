@@ -30,7 +30,7 @@ use docs_rs_utils::{retry_backoff, spawn_blocking};
 use futures_util::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use mime::Mime;
 use percent_encoding::percent_decode_str;
-use std::path::Path;
+use std::{io, path::Path};
 use tokio::{fs, time};
 use tracing::{error, warn};
 
@@ -467,7 +467,12 @@ impl StorageBackendMethods for S3Backend {
             date_updated,
             etag,
             content_length: res.content_length.and_then(|length| length.try_into().ok()),
-            content: Box::new(res.body.into_async_read()),
+            content: stream::unfold(res.body, |mut body| async move {
+                body.next()
+                    .await
+                    .map(|chunk| (chunk.map_err(io::Error::other), body))
+            })
+            .boxed(),
             compression,
         })
     }
