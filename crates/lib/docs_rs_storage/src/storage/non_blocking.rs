@@ -375,20 +375,25 @@ impl AsyncStorage {
             }
         }
 
-        tokio::try_join!(
-            self.backend.upload_stream(StreamUpload {
+        // Upload the zip before the index: when overwriting an archive, a reader with the
+        // old index and the new zip fails (and purges its cache), while the new index
+        // with the old zip can silently decode garbage.
+        self.backend
+            .upload_stream(StreamUpload {
                 path: archive_path.to_string(),
                 mime: mimes::APPLICATION_ZIP.clone(),
                 source: StreamUploadSource::File(zip_path),
                 compression: None,
-            }),
-            self.backend.upload_stream(StreamUpload {
+            })
+            .await?;
+        self.backend
+            .upload_stream(StreamUpload {
                 path: remote_index_path,
                 mime: mime::APPLICATION_OCTET_STREAM,
                 source: StreamUploadSource::File(compressed_index_path),
                 compression: Some(index_compression_alg),
             })
-        )?;
+            .await?;
 
         Ok(stats)
     }
