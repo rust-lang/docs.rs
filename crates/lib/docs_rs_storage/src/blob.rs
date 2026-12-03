@@ -53,7 +53,7 @@ impl From<Blob> for BlobUpload {
         Self {
             path: value.path,
             mime: value.mime,
-            content: value.content.into(),
+            content: value.content,
             compression: value.compression,
         }
     }
@@ -65,7 +65,7 @@ pub struct Blob {
     pub mime: Mime,
     pub date_updated: DateTime<Utc>,
     pub etag: Option<ETag>,
-    pub content: Vec<u8>,
+    pub content: Bytes,
     pub compression: Option<CompressionAlgorithm>,
 }
 
@@ -76,7 +76,7 @@ impl From<BlobUpload> for Blob {
             mime: value.mime,
             date_updated: Utc::now(),
             etag: compute_etag(&value.content).into(),
-            content: value.content.into(),
+            content: value.content,
             compression: value.compression,
         }
     }
@@ -156,7 +156,7 @@ impl StreamingBlob {
             mime: self.mime,
             date_updated: self.date_updated,
             etag: self.etag, // downloading doesn't change the etag
-            content: content.into_inner(),
+            content: content.into_inner().into(),
             compression: self.compression,
         })
     }
