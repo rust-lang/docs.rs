@@ -66,16 +66,28 @@ pub(crate) async fn abnormalities(
 /// currently show in the crate-warnings.
 ///
 /// So we don't have to clone the whole advisory.
-struct UnmaintainedWarning {
+struct AdvisoryWarning {
     id: String,
     title: String,
+}
+
+impl From<&docs_rs_rustsec::Advisory> for AdvisoryWarning {
+    fn from(advisory: &docs_rs_rustsec::Advisory) -> Self {
+        Self {
+            id: advisory.id().to_string(),
+            title: advisory.title().to_string(),
+        }
+    }
 }
 
 #[derive(Template)]
 #[template(path = "header/crate_warnings.html")]
 struct CrateWarnings {
+    name: KrateName,
     replacement: Option<Arc<ReplacementDetails>>,
-    unmaintained: Option<UnmaintainedWarning>,
+    unmaintained: Option<AdvisoryWarning>,
+    unsound: Vec<AdvisoryWarning>,
+    vulnerabilities: Vec<AdvisoryWarning>,
     cache_policy: CachePolicy,
 }
 
@@ -95,18 +107,24 @@ pub(crate) async fn crate_warnings(
     // - when we don't have results for that crate, but the database was loaded.
     let mut cache_policy = CachePolicy::LongerInCdnAndBrowser;
 
-    let unmaintained = if let Some(database) = state.rustsec()?.database() {
-        database
-            .find_unmaintained(&name, &version)
-            .map(|advisory| UnmaintainedWarning {
-                id: advisory.id().to_string(),
-                title: advisory.title().to_string(),
-            })
-    } else {
-        // when the database wasn't available, don't cache for long.
-        cache_policy = CachePolicy::ShortInCdnAndBrowser;
-        None
-    };
+    let (unmaintained, unsound, vulnerabilities) =
+        if let Some(database) = state.rustsec()?.database() {
+            (
+                database.find_unmaintained(&name, &version).map(Into::into),
+                database
+                    .find_unsound(&name, &version)
+                    .map(Into::into)
+                    .collect(),
+                database
+                    .find_vulnerabilities(&name, &version)
+                    .map(Into::into)
+                    .collect(),
+            )
+        } else {
+            // when the database wasn't available, don't cache for long.
+            cache_policy = CachePolicy::ShortInCdnAndBrowser;
+            (None, Vec::new(), Vec::new())
+        };
 
     let replacement = if let Some(database) = state.std_replacements()?.database() {
         database.get(&name).cloned()
@@ -117,8 +135,11 @@ pub(crate) async fn crate_warnings(
     };
 
     Ok(CrateWarnings {
+        name,
         replacement,
         unmaintained,
+        unsound,
+        vulnerabilities,
         cache_policy,
     })
 }
@@ -247,6 +268,80 @@ mod tests {
             .await?;
         assert!(!html.contains("Unmaintained"));
 
+        Ok(())
+    }
+
+    async fn crate_warnings_links(
+        advisories: impl IntoIterator<Item = docs_rs_rustsec::Advisory>,
+    ) -> Result<Vec<(String, String)>> {
+        let std_server = StdReplacementMockServer::new()
+            .await
+            .mock()
+            .status_code(StatusCode::NOT_FOUND)
+            .start()
+            .await;
+
+        let env = TestEnvironment::builder()
+            .std_replacements_config(std_server.config().build())
+            .rustsec(Arc::new(testing::client(advisories)?))
+            .build()
+            .await?;
+
+        let html = env
+            .web_app()
+            .await
+            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
+            .await?
+            .text()
+            .await?;
+
+        let page = kuchikiki::parse_html().one(format!("<ul>{html}</ul>"));
+        Ok(page
+            .select("li.crate-warning > a.warn")
+            .unwrap()
+            .map(|link| {
+                (
+                    link.text_contents().trim().to_owned(),
+                    link.attributes.borrow().get("href").unwrap().to_owned(),
+                )
+            })
+            .collect())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crate_warnings_renders_single_advisories_in_order() -> Result<()> {
+        let unmaintained = testing::unmaintained(&OWNED_ALLOC);
+        let unsound = testing::unsound(&OWNED_ALLOC);
+        let vulnerability = testing::vulnerability(&OWNED_ALLOC);
+        let link = |advisory: &docs_rs_rustsec::Advisory| {
+            format!("https://rustsec.org/advisories/{}.html", advisory.id())
+        };
+        let expected = [
+            ("Unmaintained".to_owned(), link(&unmaintained)),
+            ("Unsound".to_owned(), link(&unsound)),
+            ("Security advisory".to_owned(), link(&vulnerability)),
+        ];
+
+        assert_eq!(
+            crate_warnings_links([vulnerability, unsound, unmaintained]).await?,
+            expected
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crate_warnings_renders_multiple_vulnerabilities() -> Result<()> {
+        assert_eq!(
+            crate_warnings_links([
+                testing::vulnerability(&OWNED_ALLOC),
+                testing::vulnerability(&OWNED_ALLOC),
+            ])
+            .await?,
+            [(
+                "2 security advisories".to_owned(),
+                "https://rustsec.org/packages/owned-alloc.html".to_owned()
+            )]
+        );
         Ok(())
     }
 
