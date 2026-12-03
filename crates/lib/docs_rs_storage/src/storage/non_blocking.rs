@@ -866,14 +866,14 @@ mod backend_tests {
         let file = storage
             .get_from_archive("folder/test.zip", None, "Cargo.toml")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "folder/test.zip/Cargo.toml");
 
         let file = storage
             .get_from_archive("folder/test.zip", None, "src/main.rs")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "folder/test.zip/src/main.rs");
 
@@ -918,12 +918,12 @@ mod backend_tests {
         );
 
         let file = storage.get("prefix/Cargo.toml", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "prefix/Cargo.toml");
 
         let file = storage.get("prefix/src/main.rs", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "prefix/src/main.rs");
 

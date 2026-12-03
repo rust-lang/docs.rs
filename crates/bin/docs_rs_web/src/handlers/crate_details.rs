@@ -306,7 +306,7 @@ impl CrateDetails {
                 return Err(err);
             }
         };
-        let manifest = String::from_utf8(manifest.content)
+        let manifest = String::from_utf8(manifest.content.into())
             .context("parsing Cargo.toml")?
             .parse::<toml::Table>()
             .context("parsing Cargo.toml")?;
@@ -322,7 +322,7 @@ impl CrateDetails {
                 .await
             {
                 Ok(readme) => {
-                    let readme = String::from_utf8(readme.content)
+                    let readme = String::from_utf8(readme.content.into())
                         .with_context(|| format!("parsing {path} content"))?;
                     return Ok(Some(readme));
                 }

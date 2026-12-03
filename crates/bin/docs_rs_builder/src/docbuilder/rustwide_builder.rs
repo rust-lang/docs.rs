@@ -974,7 +974,7 @@ mod tests {
                                 .get(&format!("{json_prefix}{filename}"), ByteSize::MAX),
                         )?;
                         let bytes =
-                            docs_rs_storage::decompress(blob.content.as_slice(), *alg, usize::MAX)?;
+                            docs_rs_storage::decompress(&blob.content[..], *alg, usize::MAX)?;
                         let json: serde_json::Value = serde_json::from_slice(&bytes)?;
                         assert!(json["format_version"].is_number());
                         assert!(json["index"].is_object());
