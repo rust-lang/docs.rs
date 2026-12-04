@@ -1,12 +1,24 @@
-use crate::{compression::wrap_reader_for_decompression, utils::sized_buffer::SizedBuffer};
+use crate::{compression::wrap_reader_for_decompression, errors::SizeLimitReached};
 use anyhow::Result;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use docs_rs_headers::{ETag, compute_etag};
 use docs_rs_types::{ByteSize, CompressionAlgorithm};
+use futures_util::{
+    StreamExt as _, TryStreamExt as _,
+    stream::{self, BoxStream},
+};
 use mime::Mime;
-use std::{fmt, io::Cursor, path::PathBuf};
-use tokio::io::{self, AsyncBufRead, AsyncBufReadExt};
+use std::{fmt, io, path::PathBuf};
+use tokio_util::io::{ReaderStream, StreamReader};
+
+/// `ReaderStream` defaults to 4 KiB chunks, which means many tiny body frames for big files.
+pub(crate) const READER_STREAM_CAPACITY: usize = 64 * 1024;
+
+/// a content stream that yields the given bytes as a single chunk.
+pub(crate) fn bytes_stream(content: impl Into<Bytes>) -> BoxStream<'static, io::Result<Bytes>> {
+    stream::once(std::future::ready(Ok(content.into()))).boxed()
+}
 
 pub enum StreamUploadSource {
     Bytes(Bytes),
@@ -94,7 +106,7 @@ pub struct StreamingBlob {
     /// In case of streaming decompression we don't know the uncompressed length,
     /// so we empty this field.
     pub content_length: Option<usize>,
-    pub content: Box<dyn AsyncBufRead + Unpin + Send>,
+    pub content: BoxStream<'static, io::Result<Bytes>>,
 }
 
 impl fmt::Debug for StreamingBlob {
@@ -118,25 +130,26 @@ impl StreamingBlob {
             return Ok(self);
         };
 
-        self.content = wrap_reader_for_decompression(self.content, alg);
+        let decoder = wrap_reader_for_decompression(StreamReader::new(self.content), alg);
+        let mut decompressed = ReaderStream::with_capacity(decoder, READER_STREAM_CAPACITY);
 
-        // We fill the first bytes here to force the compressor to start decompressing.
+        // We fetch the first chunk here to force the compressor to start decompressing.
         // This is because we want a failure here in this method when the data is corrupted,
         // so we can directly act on that, and users don't have any errors when they just
         // stream the data.
-        // This won't _consume_ the bytes. The user of this StreamingBlob will still be able
-        // to stream the whole content.
+        // We put the chunk back in front of the stream, so the user of this StreamingBlob
+        // will still be able to stream the whole content.
         //
         // This doesn't work 100% of the time. We might get other i/o error here,
         // or the decompressor might stumble on corrupted data later during streaming.
         //
         // But: the most common error is that the format "magic bytes" at the beginning
         // of the stream are missing, and that's caught here.
-        let decompressed_buf = self.content.fill_buf().await?;
-        debug_assert!(
-            !decompressed_buf.is_empty(),
-            "we assume if we have > 0 decompressed bytes, start of the decompression works."
-        );
+        // `None` is fine here, the file might decompress to zero bytes.
+        let first_chunk = decompressed.next().await.transpose()?;
+        self.content = stream::iter(first_chunk.map(Ok))
+            .chain(decompressed)
+            .boxed();
 
         self.compression = None;
         self.content_length = None;
@@ -146,17 +159,31 @@ impl StreamingBlob {
 
     /// consume the inner stream and materialize the full blob into memory.
     pub async fn materialize(mut self, max_size: ByteSize) -> Result<Blob> {
-        let mut content = SizedBuffer::new(max_size.as_u64() as usize);
-        content.reserve(self.content_length.unwrap_or(16 * 1024));
+        let max_size = max_size.as_u64() as usize;
 
-        io::copy(&mut self.content, &mut content).await?;
+        // collecting the chunks is free, they are reference counted views.
+        let mut chunks: Vec<Bytes> = Vec::new();
+        let mut total = 0;
+        while let Some(chunk) = self.content.try_next().await? {
+            total += chunk.len();
+            if total > max_size {
+                return Err(io::Error::other(SizeLimitReached).into());
+            }
+            chunks.push(chunk);
+        }
+
+        let content = match chunks.len() {
+            0 | 1 => chunks.pop().unwrap_or_default(),
+            // one exact-size allocation & copy
+            _ => Bytes::from(chunks.concat()),
+        };
 
         Ok(Blob {
             path: self.path,
             mime: self.mime,
             date_updated: self.date_updated,
             etag: self.etag, // downloading doesn't change the etag
-            content: content.into_inner().into(),
+            content,
             compression: self.compression,
         })
     }
@@ -171,7 +198,7 @@ impl From<Blob> for StreamingBlob {
             etag: value.etag,
             compression: value.compression,
             content_length: Some(value.content.len()),
-            content: Box::new(Cursor::new(value.content)),
+            content: bytes_stream(value.content),
         }
     }
 }
@@ -181,6 +208,7 @@ mod test {
     use super::*;
     use crate::compress_async;
     use docs_rs_headers::compute_etag;
+    use std::io::Cursor;
 
     const ZSTD_EOF_BYTES: [u8; 3] = [0x01, 0x00, 0x00];
 
@@ -196,8 +224,35 @@ mod test {
             compression: alg,
             etag: Some(compute_etag(&content)),
             content_length: Some(content.len()),
-            content: Box::new(Cursor::new(content)),
+            content: bytes_stream(content),
         }
+    }
+
+    #[tokio::test]
+    async fn test_materialize_multiple_chunks() -> Result<()> {
+        let multi_chunk = || {
+            let mut blob = streaming_blob(b"Hello, world!".to_vec(), None);
+            blob.content =
+                stream::iter(["Hello", ", ", "world!"].map(|s| Ok(Bytes::from(s)))).boxed();
+            blob
+        };
+
+        let blob = multi_chunk().materialize(ByteSize::b(13)).await?;
+        assert_eq!(blob.content, &b"Hello, world!"[..]);
+
+        // the limit applies to the sum of all chunks
+        let err = multi_chunk()
+            .materialize(ByteSize::b(12))
+            .await
+            .unwrap_err();
+        assert!(
+            err.downcast_ref::<io::Error>()
+                .and_then(|err| err.get_ref())
+                .is_some_and(|err| err.is::<SizeLimitReached>()),
+            "{err:?}"
+        );
+
+        Ok(())
     }
 
     #[tokio::test]
