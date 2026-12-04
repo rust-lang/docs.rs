@@ -6,6 +6,7 @@ pub(crate) mod build_status;
 pub(crate) mod builds;
 pub(crate) mod crate_details;
 pub(crate) mod features;
+pub(crate) mod health;
 pub(crate) mod releases;
 pub(crate) mod rustdoc;
 pub(crate) mod sitemap;
@@ -14,17 +15,17 @@ pub(crate) mod statics;
 pub(crate) mod status;
 
 use crate::cache::CachePolicy;
-use crate::metrics::WebMetrics;
 use crate::middleware::csp;
 use crate::page::{self, TemplateData};
+use crate::state::AppState;
 use crate::{Config, impl_axum_webpage};
 use crate::{cache, routes, routes::host_dispatch::HostDispatchService};
 use anyhow::{Context as _, Error, Result, anyhow, bail};
 use askama::Template;
 use axum::{
     Router as AxumRouter,
-    extract::{Extension, MatchedPath, Request as AxumRequest},
-    http::StatusCode,
+    extract::{MatchedPath, Request as AxumRequest},
+    http::{HeaderName, HeaderValue, StatusCode},
     middleware,
     middleware::Next,
     response::{IntoResponse, Response as AxumResponse},
@@ -36,6 +37,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
 };
+use tokio_util::sync::CancellationToken;
 use tower::ServiceBuilder;
 use tower_http::{catch_panic::CatchPanicLayer, timeout::TimeoutLayer, trace::TraceLayer};
 use tracing::{info, instrument};
@@ -54,63 +56,109 @@ async fn log_timeouts_to_sentry(req: AxumRequest, next: Next) -> AxumResponse {
     response
 }
 
-async fn set_sentry_transaction_name_from_axum_route(
-    request: AxumRequest,
-    next: Next,
-) -> AxumResponse {
-    let route_name = if let Some(path) = request.extensions().get::<MatchedPath>() {
-        path.as_str()
-    } else {
-        request.uri().path()
-    };
+/// picked up by the Fastly access logs.
+/// See `simpleinfra` -> `fastly-compute-docs-rs`
+const X_DOCSRS_ROUTE: HeaderName = HeaderName::from_static("x-docsrs-route");
 
-    sentry::configure_scope(|scope| {
-        scope.set_transaction(Some(route_name));
-    });
+async fn set_route_header(request: AxumRequest, next: Next) -> AxumResponse {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|path| HeaderValue::from_str(path.as_str()).ok());
 
-    next.run(request).await
+    let mut response = next.run(request).await;
+    if let Some(route) = route {
+        response.headers_mut().insert(X_DOCSRS_ROUTE, route);
+    }
+    response
 }
 
-async fn apply_middleware(
-    router: AxumRouter,
-    config: Arc<Config>,
-    context: Arc<Context>,
-    template_data: Option<Arc<TemplateData>>,
-) -> Result<AxumRouter> {
-    let has_templates = template_data.is_some();
-    let web_metrics = Arc::new(WebMetrics::new(&context.meter_provider));
-
-    Ok(router.layer(
-        ServiceBuilder::new()
-            .layer(TraceLayer::new_for_http())
-            .layer(sentry_tower::NewSentryLayer::new_from_top())
-            .layer(sentry_tower::SentryHttpLayer::new().enable_transaction())
-            .layer(middleware::from_fn(
-                set_sentry_transaction_name_from_axum_route,
-            ))
-            .layer(CatchPanicLayer::new())
-            .layer(option_layer(
-                config
-                    .report_request_timeouts
-                    .then_some(middleware::from_fn(log_timeouts_to_sentry)),
-            ))
-            .layer(option_layer(config.request_timeout.map(|to| {
-                TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, to.into())
-            })))
-            .layer(Extension(context.clone()))
-            .layer(Extension(context.pool()?.clone()))
-            .layer(Extension(context.build_queue()?.clone()))
-            .layer(Extension(web_metrics))
-            .layer(Extension(config.clone()))
-            .layer(Extension(context.registry_api()?.clone()))
-            .layer(Extension(context.storage()?.clone()))
-            .layer(option_layer(template_data.map(Extension)))
-            .layer(middleware::from_fn(csp::csp_middleware))
-            .layer(option_layer(has_templates.then_some(middleware::from_fn(
-                page::web_page::render_templates_middleware,
-            ))))
-            .layer(middleware::from_fn(crate::cache::cache_middleware)),
-    ))
+fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter {
+    let config = state.config();
+    router
+        .layer(
+            ServiceBuilder::new()
+                .layer(
+                    TraceLayer::new_for_http()
+                        .make_span_with(|request: &AxumRequest| {
+                            let route = request
+                                .extensions()
+                                .get::<MatchedPath>()
+                                .map(|path| path.as_str());
+                            let name = match route {
+                                Some(route) => format!("{} {route}", request.method()),
+                                None => request.method().to_string(),
+                            };
+                            // The web listener serves HTTP behind a TLS-terminating proxy.
+                            // Forwarded values are diagnostic metadata, not authorization inputs.
+                            let scheme = request
+                                .headers()
+                                .get("x-forwarded-proto")
+                                .and_then(|value| value.to_str().ok())
+                                .filter(|value| matches!(*value, "http" | "https"))
+                                .or_else(|| request.uri().scheme_str())
+                                .unwrap_or("http");
+                            // Set by our Fastly service, also logged there as `request_id`.
+                            let request_id = request
+                                .headers()
+                                .get("x-request-id")
+                                .and_then(|value| value.to_str().ok());
+                            // Root span: an incoming `traceparent` header is intentionally
+                            // ignored, so every request starts a new trace.
+                            tracing::info_span!(parent: None, "http.request",
+                                otel.name = name,
+                                otel.kind = "server",
+                                http.request.method = %request.method(),
+                                http.route = route,
+                                http.response.status_code = tracing::field::Empty,
+                                url.path = %request.uri().path(),
+                                url.scheme = scheme,
+                                request_id = request_id,
+                                error.type = tracing::field::Empty,
+                                otel.status_code = tracing::field::Empty,
+                            )
+                        })
+                        .on_response(
+                            |response: &AxumResponse,
+                             _latency: std::time::Duration,
+                             span: &tracing::Span| {
+                                span.record(
+                                    "http.response.status_code",
+                                    i64::from(response.status().as_u16()),
+                                );
+                                if response.status().is_server_error() {
+                                    span.record("otel.status_code", "ERROR");
+                                    span.record("error.type", response.status().as_str());
+                                }
+                            },
+                        ),
+                )
+                .layer(sentry_tower::NewSentryLayer::new_from_top())
+                .layer(sentry_tower::SentryHttpLayer::new())
+                .layer(middleware::from_fn(set_route_header))
+                .layer(CatchPanicLayer::new())
+                .layer(option_layer(
+                    config
+                        .report_request_timeouts
+                        .then_some(middleware::from_fn(log_timeouts_to_sentry)),
+                ))
+                .layer(option_layer(config.request_timeout.map(|to| {
+                    TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, to.into())
+                })))
+                .layer(middleware::from_fn_with_state(
+                    config.clone(),
+                    csp::csp_middleware,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    state.templates().clone(),
+                    page::web_page::render_templates_middleware,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    config.clone(),
+                    crate::cache::cache_middleware,
+                )),
+        )
+        .with_state(state)
 }
 
 pub(crate) async fn build_axum_app(
@@ -118,76 +166,66 @@ pub(crate) async fn build_axum_app(
     context: Arc<Context>,
     template_data: Arc<TemplateData>,
 ) -> Result<HostDispatchService, Error> {
+    let state = AppState::new(config, context, template_data)?;
     let main_router = apply_middleware(
-        routes::main::build_main_axum_routes()?,
-        config.clone(),
-        context.clone(),
-        Some(template_data.clone()),
-    )
-    .await?;
+        routes::main::build_main_axum_routes(state.metrics())?,
+        state.clone(),
+    );
     let subdomain_router = apply_middleware(
-        routes::subdomain::build_subdomain_axum_routes()?,
-        config,
-        context,
-        Some(template_data),
-    )
-    .await?;
+        routes::subdomain::build_subdomain_axum_routes(state.metrics())?,
+        state,
+    );
 
     Ok(HostDispatchService::new(main_router, subdomain_router))
 }
 
+/// Run the web server until `shutdown` is cancelled, then shut down gracefully.
+///
+/// For the standalone server this is the token from
+/// [`docs_rs_utils::install_shutdown_signal_handlers`].
 #[instrument(skip_all)]
 pub async fn run_web_server(
     addr: Option<SocketAddr>,
     config: Arc<Config>,
     context: Arc<Context>,
+    shutdown_token: CancellationToken,
 ) -> Result<(), Error> {
     let template_data = Arc::new(TemplateData::new(config.render_threads)?);
 
     let axum_addr = addr.unwrap_or(DEFAULT_BIND);
 
-    tracing::info!(
-        "Starting web server on `{}:{}`",
-        axum_addr.ip(),
-        axum_addr.port()
-    );
+    let app = tower::make::Shared::new(build_axum_app(config, context, template_data).await?);
+    // The inherited listener takes precedence over the configured bind address.
+    let mut listenfd = listenfd::ListenFd::from_env();
+    if listenfd.len() > 1 {
+        bail!("expected exactly one socket activation descriptor");
+    }
+    let listener = match listenfd
+        .take_tcp_listener(0)
+        .context("error acquiring socket activation listener")?
+    {
+        Some(listener) => {
+            listener
+                .set_nonblocking(true)
+                .context("error making socket activation listener nonblocking")?;
+            tokio::net::TcpListener::from_std(listener)
+                .context("error registering socket activation listener with Tokio")?
+        }
+        None => tokio::net::TcpListener::bind(axum_addr)
+            .await
+            .context("error binding socket for web server")?,
+    };
 
-    let app = build_axum_app(config, context, template_data).await?;
-    let listener = tokio::net::TcpListener::bind(axum_addr)
-        .await
-        .context("error binding socket for web server")?;
+    tracing::info!("Starting web server on `{}`", listener.local_addr()?);
 
-    axum::serve(listener, tower::make::Shared::new(app))
-        .with_graceful_shutdown(shutdown_signal())
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_token.cancelled().await;
+            info!("starting graceful shutdown of web server");
+        })
         .await?;
 
     Ok(())
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-
-    info!("signal received, starting graceful shutdown");
 }
 
 #[instrument]
@@ -247,7 +285,7 @@ mod tests {
     use super::*;
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
-        async_wrapper,
+        async_wrapper, crate_details_menu,
     };
     use docs_rs_types::{DocCoverage, ReleaseId, Version};
     use kuchikiki::traits::TendrilSink;
@@ -278,6 +316,22 @@ mod tests {
             assert!(web.get("/").await?.status().is_success());
             Ok(())
         });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_route_header() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let web = env.web_app().await;
+
+        let response = web.get("/about").await?;
+        assert_eq!(response.headers().get(X_DOCSRS_ROUTE).unwrap(), "/about");
+
+        let response = web.get("/some/unknown/path/").await?;
+        assert_eq!(
+            response.headers().get(X_DOCSRS_ROUTE).unwrap(),
+            "/{name}/{version}/{target}/"
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -326,8 +380,8 @@ mod tests {
                 );
             }
 
-            let foo_doc = kuchikiki::parse_html()
-                .one(web.assert_success("/foo/0.0.1/foo/").await?.text().await?);
+            let foo_doc =
+                kuchikiki::parse_html().one(crate_details_menu(&env, "/foo/0.0.1/foo/").await?);
             assert!(
                 foo_doc
                     .select(".pure-menu-link b")
@@ -352,7 +406,10 @@ mod tests {
             let web = env.web_app().await;
             assert!(clipboard_is_present_for_path("/crate/fake_crate/0.0.1", &web).await);
             assert!(clipboard_is_present_for_path("/crate/fake_crate/0.0.1/source/", &web).await);
-            assert!(clipboard_is_present_for_path("/fake_crate/0.0.1/fake_crate/", &web).await);
+            // on rustdoc pages it's in the lazy-loaded crate dropdown
+            let menu = kuchikiki::parse_html()
+                .one(crate_details_menu(&env, "/fake_crate/0.0.1/fake_crate/").await?);
+            assert_eq!(menu.select("#clipboard").unwrap().count(), 1);
             Ok(())
         });
     }

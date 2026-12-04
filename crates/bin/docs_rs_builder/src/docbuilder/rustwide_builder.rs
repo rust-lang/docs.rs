@@ -158,21 +158,25 @@ impl RustwideBuilder {
 
     fn publish_essential_files_if_needed(&mut self, toolchain_updated: bool) -> Result<()> {
         let rustc_version = self.environment.rustc_version()?;
-        let published_version = self.runtime.block_on(async {
+        let published = self.runtime.block_on(async {
             let mut conn = self.db.get_async().await?;
-            get_config::<String>(&mut conn, ConfigName::RustcVersion).await
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM essential_files WHERE rustc_version = $1) AS "exists!""#,
+                rustc_version as _,
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(Error::from)
         })?;
 
         // A toolchain update can succeed while publishing its essential files fails.
-        // The next check then reports no update, so also compare against the version
-        // recorded only after successful publication. This retries failed uploads
-        // across maintenance passes and restarts, and handles first publication.
-        if toolchain_updated || published_version.as_ref() != Some(&rustc_version) {
+        // The next check then reports no update, so also check whether this version was
+        // recorded, which only happens after successful publication. Keyed by version
+        // (not builder), so builders on different toolchains don't trigger each other.
+        if toolchain_updated || !published {
             debug!(
                 toolchain_updated,
-                ?published_version,
-                rustc_version,
-                "publishing essential files"
+                published, %rustc_version, "publishing essential files"
             );
             self.add_essential_files()
                 .context("adding essential files after toolchain maintenance")?;
@@ -203,6 +207,14 @@ impl RustwideBuilder {
                 .await?;
 
             let mut conn = self.db.get_async().await?;
+            sqlx::query!(
+                "INSERT INTO essential_files (rustc_version) VALUES ($1)
+                 ON CONFLICT (rustc_version) DO UPDATE SET published_at = NOW()",
+                rustc_version as _,
+            )
+            .execute(&mut *conn)
+            .await?;
+            // only shown on the about page; last writer wins with several builders
             set_config(&mut conn, ConfigName::RustcVersion, &rustc_version).await
         })?;
         Ok(())
@@ -359,7 +371,7 @@ impl RustwideBuilder {
         let default_target = release_build_result.default_target().target().to_string();
 
         let mut successful_targets = Vec::new();
-        let documentation_size = if has_docs {
+        let documentation_stats = if has_docs {
             copy_target_docs(release_build_result.default_target(), local_storage.path())?;
             successful_targets.push(default_target.clone());
 
@@ -377,7 +389,7 @@ impl RustwideBuilder {
             self.builder_metrics
                 .record_documentation_size(doc_stats.original_size);
             algs.insert(doc_stats.alg);
-            Some(doc_stats.original_size)
+            Some(doc_stats)
         } else {
             None
         };
@@ -430,8 +442,9 @@ impl RustwideBuilder {
             } else {
                 BuildStatus::Failure
             },
-            documentation_size,
-            build_statistics.memory_peak_bytes(),
+            documentation_stats.as_ref().map(|s| s.original_size),
+            documentation_stats.as_ref().map(|s| s.file_count),
+            build_statistics.memory_peak_bytes().map(Into::into),
             build_error,
         ))?;
 
@@ -491,6 +504,7 @@ impl RustwideBuilder {
             algs,
             repository,
             source_stats.original_size,
+            source_stats.file_count,
         ))?;
 
         if let Some(repository_id) = repository {
@@ -668,7 +682,9 @@ fn copy_target_docs(result: &TargetBuildResult, destination: &Path) -> Result<()
         destination = %destination.display(),
         "copying documentation"
     );
-    Ok(copy_dir_all(source, destination, |_| {})?)
+    // Only the outermost context ends up in the public build error, and the copy
+    // error contains host paths.
+    copy_dir_all(source, destination, |_| {}).context("couldn't copy documentation for publication")
 }
 
 #[cfg(test)]
@@ -696,9 +712,11 @@ mod tests {
         source_file: Option<&str>,
         source: &str,
     ) -> Result<()> {
-        mock_package_with_manifest(env, name, version, source_file, source, "", true)
+        mock_package_with_manifest(env, name, version, source_file, source, "", true, &[])
     }
 
+    /// `extra_files` are added to the crate as `(path relative to the crate root, content)`.
+    #[allow(clippy::too_many_arguments)]
     fn mock_package_with_manifest(
         env: &TestEnvironment,
         name: &KrateName,
@@ -707,6 +725,7 @@ mod tests {
         source: &str,
         manifest: &str,
         index: bool,
+        extra_files: &[(&str, &str)],
     ) -> Result<()> {
         let root = tempfile::tempdir()?;
         if let Some(source_file) = source_file {
@@ -718,6 +737,11 @@ mod tests {
             )?;
             fs::create_dir(root.path().join("src"))?;
             fs::write(root.path().join("src").join(source_file), source)?;
+        }
+        for (path, content) in extra_files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().expect("always has a parent"))?;
+            fs::write(path, content)?;
         }
         let archive =
             docs_rs_crate_archive::testing::create_source_tarball(name, version, root.path())?;
@@ -776,12 +800,14 @@ mod tests {
                         r.default_target,
                         r.doc_targets,
                         r.source_size as "source_size!",
+                        r.source_file_count as "source_file_count!",
                         cov.total_items,
                         b.id as build_id,
                         b.build_status::TEXT as build_status,
                         b.docsrs_version,
                         b.rustc_version,
                         b.documentation_size,
+                        b.documentation_file_count,
                         b.memory_peak,
                         (
                             SELECT array_agg(row(bl.log_filename, bl.success))
@@ -815,7 +841,9 @@ mod tests {
         assert!(!row.rustc_version.unwrap().is_empty());
         assert_eq!(row.build_status.unwrap(), "success");
         assert!(row.source_size > 0);
+        assert!(row.source_file_count > 0);
         assert!(row.documentation_size.unwrap() > 0);
+        assert!(row.documentation_file_count.unwrap() > 0);
         assert!(row.memory_peak.unwrap() > 10 * 1024 * 1024); // 10 MiB, in my test it was > 100 MiB
         let mut logs = row.logs.unwrap();
         logs.sort();
@@ -946,7 +974,7 @@ mod tests {
                                 .get(&format!("{json_prefix}{filename}"), ByteSize::MAX),
                         )?;
                         let bytes =
-                            docs_rs_storage::decompress(blob.content.as_slice(), *alg, usize::MAX)?;
+                            docs_rs_storage::decompress(&blob.content[..], *alg, usize::MAX)?;
                         let json: serde_json::Value = serde_json::from_slice(&bytes)?;
                         assert!(json["format_version"].is_number());
                         assert!(json["index"].is_object());
@@ -1062,9 +1090,10 @@ mod tests {
             finish_build(
                 &mut *conn,
                 build_id,
-                "some-version",
+                &"rustc 1.84.0-nightly (e7c0d2750 2024-10-15)".parse()?,
                 "other-version",
                 BuildStatus::Success,
+                None,
                 None,
                 None,
                 None::<&SimpleBuildError>,
@@ -1086,7 +1115,6 @@ mod tests {
                     dependencies: vec![],
                     targets: vec![],
                     readme: None,
-                    keywords: vec![],
                     features: BTreeMap::new(),
                 },
                 Path::new("/unknown/"),
@@ -1104,6 +1132,7 @@ mod tests {
                 iter::once(CompressionAlgorithm::Deflate),
                 None,
                 42usize.into(),
+                7,
             )
             .await?;
 
@@ -1189,6 +1218,7 @@ mod tests {
             "pub fn example() {}",
             "[dependencies]\nmissing-dependency = { path = \"missing\" }\n",
             false,
+            &[],
         )?;
 
         let mut builder = env.build_builder()?;

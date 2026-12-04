@@ -1,7 +1,8 @@
+use crate::Krate;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use docs_rs_types::{BuildStatus, CrateId, ReleaseId, Version};
-use futures_util::TryStreamExt as _;
+use docs_rs_types::{BuildStatus, CrateId, KrateName, ReleaseId, Version};
+use serde::Deserialize as _;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -27,12 +28,19 @@ pub struct Release {
     pub rustdoc_status: Option<bool>,
     pub target_name: Option<String>,
     pub default_target: Option<String>,
-    pub doc_targets: Option<Vec<String>>,
+    pub doc_targets: Option<Value>,
     pub release_time: Option<DateTime<Utc>>,
+    pub is_latest: bool,
 }
 
-pub fn parse_doc_targets(targets: Value) -> Vec<String> {
-    let mut targets: Vec<String> = serde_json::from_value(targets).unwrap_or_default();
+impl Release {
+    pub fn doc_targets(&self) -> Option<Vec<String>> {
+        self.doc_targets.as_ref().map(parse_doc_targets)
+    }
+}
+
+pub fn parse_doc_targets(targets: &Value) -> Vec<String> {
+    let mut targets = Vec::<String>::deserialize(targets).unwrap_or_default();
     targets.sort_unstable();
     targets
 }
@@ -42,7 +50,8 @@ pub async fn releases_for_crate(
     conn: &mut sqlx::PgConnection,
     crate_id: CrateId,
 ) -> Result<Vec<Release>, anyhow::Error> {
-    let mut releases: Vec<Release> = sqlx::query!(
+    let mut releases = sqlx::query_as!(
+        Release,
         r#"SELECT
              releases.id as "id: ReleaseId",
              releases.version as "version: Version",
@@ -53,16 +62,72 @@ pub async fn releases_for_crate(
              releases.release_time,
              releases.target_name,
              releases.default_target,
-             releases.doc_targets
+             releases.doc_targets,
+             COALESCE(releases.id = crates.latest_version_id, false) as "is_latest!"
          FROM releases
          INNER JOIN release_build_status ON releases.id = release_build_status.rid
+         INNER JOIN crates ON releases.crate_id = crates.id
          WHERE
              releases.crate_id = $1"#,
         crate_id.0,
     )
-    .fetch(&mut *conn)
-    .try_filter_map(|row| async move {
-        Ok(Some(Release {
+    .fetch_all(&mut *conn)
+    .await?;
+
+    releases.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(releases)
+}
+
+/// Return the crate, the release for `requested_version` (latest when `None`) and the crate's
+/// latest release (`crates.latest_version_id`, see [`latest_release`]), looking the crate up
+/// by its normalized name.
+///
+/// `None` when no row matched: the crate doesn't exist, or it has neither the requested
+/// release nor a latest release.
+pub async fn release_and_latest(
+    conn: &mut sqlx::PgConnection,
+    name: &KrateName,
+    requested_version: Option<&Version>,
+) -> Result<Option<(Krate, Option<Release>, Option<Release>)>> {
+    // same release columns as `releases_for_crate`
+    let rows = sqlx::query!(
+        r#"SELECT
+             crates.id as "crate_id: CrateId",
+             crates.name as "crate_name: KrateName",
+             releases.id as "id: ReleaseId",
+             releases.version as "version: Version",
+             release_build_status.build_status as "build_status!: BuildStatus",
+             releases.yanked,
+             releases.is_library,
+             releases.rustdoc_status,
+             releases.release_time,
+             releases.target_name,
+             releases.default_target,
+             releases.doc_targets,
+             COALESCE(releases.id = crates.latest_version_id, false) as "is_latest!"
+         FROM crates
+         INNER JOIN releases ON releases.crate_id = crates.id
+         INNER JOIN release_build_status ON releases.id = release_build_status.rid
+         WHERE
+             normalize_crate_name(crates.name) = normalize_crate_name($1) AND
+             (releases.version = $2 OR releases.id = crates.latest_version_id)"#,
+        name as _,
+        requested_version as _,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let krate = Krate {
+        id: first.crate_id,
+        name: first.crate_name.clone(),
+    };
+
+    let releases: Vec<Release> = rows
+        .into_iter()
+        .map(|row| Release {
             id: row.id,
             version: row.version,
             build_status: row.build_status,
@@ -71,15 +136,20 @@ pub async fn releases_for_crate(
             rustdoc_status: row.rustdoc_status,
             target_name: row.target_name,
             default_target: row.default_target,
-            doc_targets: row.doc_targets.map(parse_doc_targets),
+            doc_targets: row.doc_targets,
             release_time: row.release_time,
-        }))
-    })
-    .try_collect()
-    .await?;
+            is_latest: row.is_latest,
+        })
+        .collect();
 
-    releases.sort_by(|a, b| b.version.cmp(&a.version));
-    Ok(releases)
+    let latest_release = releases.iter().find(|release| release.is_latest).cloned();
+    let requested_release = match requested_version {
+        Some(version) => releases
+            .into_iter()
+            .find(|release| &release.version == version),
+        None => latest_release.clone(),
+    };
+    Ok(Some((krate, requested_release, latest_release)))
 }
 
 /// Pick the "latest" release worth pointing users at: non-yanked, build is no longer
@@ -123,6 +193,11 @@ pub async fn update_latest_version_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        releases::{initialize_crate, initialize_release},
+        testing::TestDatabase,
+    };
+    use docs_rs_types::testing::{BAR, FOO, V1};
 
     fn release(version: &str, yanked: bool, build_status: BuildStatus) -> Release {
         Release {
@@ -136,6 +211,7 @@ mod tests {
             default_target: None,
             doc_targets: None,
             release_time: None,
+            is_latest: false,
         }
     }
 
@@ -242,5 +318,36 @@ mod tests {
     #[test]
     fn empty_releases_returns_none() {
         assert!(latest_release(&[]).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn release_and_latest_finds_crate_by_normalized_name() -> Result<()> {
+        let db = TestDatabase::with_test_config().await?;
+        let mut conn = db.async_conn().await?;
+
+        let stored: KrateName = "foo-bar".parse()?;
+        let crate_id = initialize_crate(&mut conn, &stored).await?;
+        initialize_release(&mut conn, crate_id, &V1).await?;
+        // same version in another crate must not match
+        let other_id = initialize_crate(&mut conn, &BAR).await?;
+        initialize_release(&mut conn, other_id, &V1).await?;
+
+        let (krate, release, latest) =
+            release_and_latest(&mut conn, &"foo_bar".parse()?, Some(&V1))
+                .await?
+                .unwrap();
+        assert_eq!(
+            krate,
+            Krate {
+                id: crate_id,
+                name: stored
+            }
+        );
+        assert_eq!(release.unwrap().version, V1);
+        // no finished build, so there's no latest release
+        assert!(latest.is_none());
+
+        assert_eq!(release_and_latest(&mut conn, &FOO, Some(&V1)).await?, None);
+        Ok(())
     }
 }

@@ -3,13 +3,15 @@ use clap::{Parser, Subcommand};
 use docs_rs_config::AppConfig as _;
 use docs_rs_context::Context;
 use docs_rs_types::{KrateName, Version};
-use docs_rs_watcher::{Config, Index, index_watcher};
+use docs_rs_watcher::{Config, Index};
 use futures_util::FutureExt as _;
 use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _guard = docs_rs_logging::init_from_environment().context("error initializing logging")?;
+    let _guard = docs_rs_logging::init_from_environment()
+        .await
+        .context("error initializing logging")?;
 
     if let Err(err) = CommandLine::parse().handle_args().boxed().await {
         eprintln!("error running watcher: {:?}", err);
@@ -56,7 +58,8 @@ impl CommandLine {
         let ctx = Context::builder()
             .with_runtime()
             .await?
-            .with_meter_provider()?
+            .with_meter_provider()
+            .await?
             .with_pool()
             .await?
             .with_storage()
@@ -71,6 +74,11 @@ impl CommandLine {
                 repository_stats_updater,
                 queue_rebuilds,
             } => {
+                // Only the long-running watcher watches the shutdown token;
+                // one-off commands keep the default Ctrl-C behaviour.
+                let shutdown_token =
+                    docs_rs_utils::install_shutdown_signal_handlers(ctx.runtime())?;
+
                 if repository_stats_updater {
                     docs_rs_watcher::start_background_repository_stats_updater(&ctx).await?;
                 }
@@ -78,11 +86,13 @@ impl CommandLine {
                     docs_rs_watcher::start_background_queue_rebuild(config.clone(), &ctx).await?;
                 }
 
-                // We assume that we can collect service metrics from the registry watcher,
+                // We assume that we can collect service metrics & statistics from the registry watcher,
                 // which should only run once, and all the time.
                 docs_rs_watcher::start_background_service_metric_collector(&ctx).await?;
+                docs_rs_watcher::start_background_statistics_collector(config.clone(), &ctx)
+                    .await?;
 
-                docs_rs_watcher::watch_registry(&config, &ctx).await?;
+                docs_rs_watcher::watch_registry(&config, &ctx, &shutdown_token).await?;
             }
             Self::Queue { subcommand } => subcommand.handle_args(config, ctx).await?,
             Self::Database { subcommand } => subcommand.handle_args(config, ctx).await?,
@@ -115,27 +125,29 @@ impl QueueSubcommand {
         match self {
             Self::GetLastSeenReference => {
                 let mut conn = ctx.pool()?.get_async().await?;
-                if let Some(reference) = index_watcher::last_seen_reference(&mut conn).await? {
+                let mut index = Index::from_config(&config, &mut conn).await?;
+                if let Some(reference) = index.last_seen_reference().await? {
                     println!("Last seen reference: {reference}");
                 } else {
                     println!("No last seen reference available");
                 }
+                index.commit().await?;
             }
 
             Self::SetLastSeenReference { reference, head } => {
+                let mut conn = ctx.pool()?.get_async().await?;
+                let mut index = Index::from_config(&config, &mut conn).await?;
                 let reference = match (reference, head) {
                     (Some(reference), false) => reference,
                     (None, true) => {
                         println!("Fetching changes to set reference to HEAD");
-                        let index = Index::from_config(&config).await?;
                         index.latest_commit_reference().await?
                     }
                     (_, _) => unreachable!(),
                 };
 
-                let mut conn = ctx.pool()?.get_async().await?;
-
-                index_watcher::set_last_seen_reference(&mut conn, reference).await?;
+                index.set_last_seen_reference(reference).await?;
+                index.commit().await?;
                 println!("Set last seen reference: {reference}");
             }
         }

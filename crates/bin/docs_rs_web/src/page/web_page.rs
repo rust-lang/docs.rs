@@ -3,7 +3,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::Request as AxumRequest,
+    extract::{Request as AxumRequest, State},
     middleware::Next,
     response::{IntoResponse, Response as AxumResponse},
 };
@@ -25,12 +25,12 @@ macro_rules! impl_axum_webpage {
         $page:ty
         $(, status = $status:expr)?
         $(, content_type = $content_type:expr)?
-        $(, canonical_url = $canonical_url:expr)?
         $(, cache_policy  = $cache_policy:expr)?
         $(, cpu_intensive_rendering = $cpu_intensive_rendering:expr)?
         $(,)?
     ) => {
         impl $crate::page::web_page::AddCspNonce for $page {
+            #[tracing::instrument(skip_all, fields(template = std::any::type_name::<Self>()))]
             fn render_with_request_context(
                 &mut self,
                 csp_nonce: String,
@@ -85,19 +85,6 @@ macro_rules! impl_axum_webpage {
                         (cache_policy)(&self)
                     });
                 )?
-
-                $(
-                    let canonical_url = {
-                        let canonical_url: fn(&Self) -> Option<docs_rs_headers::CanonicalUrl> = $canonical_url;
-                        (canonical_url)(&self)
-                    };
-                    if let Some(canonical_url) = canonical_url {
-                        use axum_extra::headers::HeaderMapExt;
-
-                        response.headers_mut().typed_insert(canonical_url);
-                    }
-                )?
-
 
                 response.extensions_mut().insert($crate::page::web_page::DelayedTemplateRender {
                     template: std::sync::Arc::new(Box::new(self)),
@@ -179,16 +166,11 @@ fn render_response(
 }
 
 pub(crate) async fn render_templates_middleware(
+    State(templates): State<Arc<TemplateData>>,
     requested_host: RequestedHost,
     req: AxumRequest,
     next: Next,
 ) -> AxumResponse {
-    let templates: Arc<TemplateData> = req
-        .extensions()
-        .get::<Arc<TemplateData>>()
-        .expect("template data request extension not found")
-        .clone();
-
     let csp_nonce = req
         .extensions()
         .get::<Arc<Csp>>()

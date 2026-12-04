@@ -4,9 +4,11 @@ use docs_rs_env_vars::{env, maybe_env, require_env};
 use docs_rs_types::{ByteSize, Duration};
 use std::{
     io,
+    num::NonZeroUsize,
     path::{self, Path, PathBuf},
     sync::Arc,
 };
+use strum::EnumString;
 use tracing::warn;
 
 fn ensure_absolute_path(path: PathBuf) -> io::Result<PathBuf> {
@@ -14,6 +16,23 @@ fn ensure_absolute_path(path: PathBuf) -> io::Result<PathBuf> {
         Ok(path)
     } else {
         Ok(path::absolute(&path)?)
+    }
+}
+
+#[derive(Debug, Copy, Clone, EnumString, Default)]
+#[strum(serialize_all = "snake_case")]
+pub enum EvictionPolicy {
+    #[default]
+    TinyLfu,
+    Lru,
+}
+
+impl From<EvictionPolicy> for moka::policy::EvictionPolicy {
+    fn from(value: EvictionPolicy) -> Self {
+        match value {
+            EvictionPolicy::TinyLfu => moka::policy::EvictionPolicy::tiny_lfu(),
+            EvictionPolicy::Lru => moka::policy::EvictionPolicy::lru(),
+        }
     }
 }
 
@@ -25,6 +44,9 @@ pub struct ArchiveIndexCacheConfig {
 
     // maximum disk space for the local archive index cache.
     pub max_size: ByteSize,
+
+    /// Number of dedicated Rayon workers for opening and reading cached indexes.
+    pub sqlite_threads: NonZeroUsize,
 
     // TTL for the local index cache
     pub ttl: Duration,
@@ -42,6 +64,13 @@ pub struct ArchiveIndexCacheConfig {
     // We use this to pre-allocate the in-memory cache so it can avoid
     // resizes during early traffic.
     pub expected_count: usize,
+
+    // configure the cache eviction policy:
+    // TinyLfu or Lru.
+    //
+    // We might drop this config once the metrics show which option is better for
+    // our workload.
+    pub eviction_policy: EvictionPolicy,
 }
 
 impl AppConfig for ArchiveIndexCacheConfig {
@@ -58,7 +87,13 @@ impl AppConfig for ArchiveIndexCacheConfig {
                 prefix.join("archive_cache"),
             )?)?,
             max_size: env("DOCSRS_ARCHIVE_INDEX_CACHE_MAX_SIZE", ByteSize::gib(50))?,
+            sqlite_threads: env(
+                "DOCSRS_ARCHIVE_INDEX_THREADS",
+                NonZeroUsize::new(32).unwrap(),
+            )?,
             ttl: env("DOCSRS_ARCHIVE_INDEX_CACHE_TTL", Duration::from_days(1))?,
+            eviction_policy: maybe_env("DOCSRS_ARCHIVE_INDEX_CACHE_EVICTION_POLICY")?
+                .unwrap_or_default(),
             expected_count: env("DOCSRS_ARCHIVE_INDEX_EXPECTED_COUNT", 100_000usize)?,
         })
     }

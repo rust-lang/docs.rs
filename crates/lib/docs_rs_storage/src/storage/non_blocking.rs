@@ -375,20 +375,25 @@ impl AsyncStorage {
             }
         }
 
-        tokio::try_join!(
-            self.backend.upload_stream(StreamUpload {
+        // Upload the zip before the index: when overwriting an archive, a reader with the
+        // old index and the new zip fails (and purges its cache), while the new index
+        // with the old zip can silently decode garbage.
+        self.backend
+            .upload_stream(StreamUpload {
                 path: archive_path.to_string(),
                 mime: mimes::APPLICATION_ZIP.clone(),
                 source: StreamUploadSource::File(zip_path),
                 compression: None,
-            }),
-            self.backend.upload_stream(StreamUpload {
+            })
+            .await?;
+        self.backend
+            .upload_stream(StreamUpload {
                 path: remote_index_path,
                 mime: mime::APPLICATION_OCTET_STREAM,
                 source: StreamUploadSource::File(compressed_index_path),
                 compression: Some(index_compression_alg),
             })
-        )?;
+            .await?;
 
         Ok(stats)
     }
@@ -866,14 +871,14 @@ mod backend_tests {
         let file = storage
             .get_from_archive("folder/test.zip", None, "Cargo.toml")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "folder/test.zip/Cargo.toml");
 
         let file = storage
             .get_from_archive("folder/test.zip", None, "src/main.rs")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "folder/test.zip/src/main.rs");
 
@@ -918,12 +923,12 @@ mod backend_tests {
         );
 
         let file = storage.get("prefix/Cargo.toml", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "prefix/Cargo.toml");
 
         let file = storage.get("prefix/src/main.rs", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "prefix/src/main.rs");
 

@@ -1,7 +1,8 @@
 use crate::{
     BuildEnvironment, BuildStepError, HtmlOutput, ReleaseBuildResult, RustdocJsonOutput,
-    StepFailure, StepReport, StepResult, TargetBuildResult, command::PrepareCommand,
-    utils::copy_dir_all,
+    StepFailure, StepReport, StepResult, TargetBuildResult,
+    command::PrepareCommand,
+    utils::{copy_dir_all, ensure_plain_tree, ensure_real_dir_below, ensure_regular_file},
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use bon::bon;
@@ -27,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use tracing::{Span, debug, error, info, instrument};
+use tracing::{Span, debug, error, info, instrument, warn};
 
 /// Name of rustdoc's documentation output directory.
 const DOC_OUTPUT_DIR_NAME: &str = "doc";
@@ -217,15 +218,19 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
     ///
     /// Cargo places proc-macro documentation in the host target directory even
     /// when a target argument is otherwise in use.
-    pub(crate) fn output_dir(&self, target: &str) -> PathBuf {
-        if self.docsrs_metadata.proc_macro {
-            self.build.host_target_dir().join(DOC_OUTPUT_DIR_NAME)
+    ///
+    /// The target directory is writable from the sandbox, so the build could
+    /// replace `<target>` or `doc` with a symlink to a host directory, which we
+    /// would then move and publish. Fail if any of them isn't a real directory.
+    pub(crate) fn output_dir(&self, target: &str) -> Result<PathBuf, BuildStepError> {
+        let host_target_dir = self.build.host_target_dir();
+        let output_dir = if self.docsrs_metadata.proc_macro {
+            host_target_dir.join(DOC_OUTPUT_DIR_NAME)
         } else {
-            self.build
-                .host_target_dir()
-                .join(target)
-                .join(DOC_OUTPUT_DIR_NAME)
-        }
+            host_target_dir.join(target).join(DOC_OUTPUT_DIR_NAME)
+        };
+        ensure_real_dir_below(&host_target_dir, &output_dir)?;
+        Ok(output_dir)
     }
 
     /// Targets selected by this release's docs.rs metadata.
@@ -349,7 +354,8 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
     /// When requested, an HTML preparation or command failure retries all enabled
     /// steps once with a regenerated lockfile if one exists. If regeneration fails,
     /// no retry runs; the original results and regeneration failure are retained together.
-    /// Metrics collection is a separate, nonfatal step after each HTML attempt.
+    /// When compiler metrics are enabled, a failed HTML attempt is retried once
+    /// without metrics before applying the normal lockfile retry policy.
     #[builder(finish_fn(name=run))]
     pub fn build_target(
         &self,
@@ -399,13 +405,6 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
 
         let rustdoc_json = self.build_rustdoc_json(target);
         let documentation = self.build_documentation(target);
-
-        let compiler_metrics = self
-            .collect_compiler_metrics()
-            .inspect_err(|err| error!(?err, "error collecting compiler metrics after target build"))
-            .ok()
-            .flatten();
-
         let is_default = target == self.metadata_targets().default_target;
 
         if documentation.is_ok() && self.docsrs_metadata().proc_macro {
@@ -421,7 +420,6 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
             is_default,
             documentation,
             rustdoc_json,
-            compiler_metrics,
             coverage,
             regenerate_lockfile: None,
         }
@@ -434,15 +432,15 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
     pub fn build_coverage(&self, target: &str) -> StepResult<Option<DocCoverage>> {
         self.capture_rustwide_step(|| {
             self.command(target)
-                .rustdoc_args(["--output-format", "json", "--show-coverage"])
+                .rustdoc_args(["--output-format", "json", "--coverage"])
                 .prepare()
                 .map_err(BuildStepError::Prepare)?
                 .log_output(true)
                 .run()
                 .map_err(BuildStepError::Command)?;
 
+            let output_dir = self.output_dir(target)?;
             BuildStepError::as_output(|| {
-                let output_dir = self.output_dir(target);
                 let path = find_single_output_file(&output_dir, "json")?;
                 let reader = BufReader::new(File::open(path)?);
 
@@ -472,8 +470,9 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
                 .run()
                 .map_err(BuildStepError::Command)?;
 
-            BuildStepError::as_output(|| {
-                let output_file = find_single_output_file(self.output_dir(target), "json")?;
+            let output_dir = self.output_dir(target)?;
+            let destination = BuildStepError::as_output(|| {
+                let output_file = find_single_output_file(&output_dir, "json")?;
 
                 let destination = tempfile::Builder::new()
                     .prefix(&format!(
@@ -490,8 +489,19 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
                 fs::rename(&output_file, &destination)
                     .context("couldn't move output file to temp destination")?;
 
-                Ok(RustdocJsonOutput::new(destination.keep()?))
-            })
+                Ok(destination)
+            })?;
+
+            // The sandbox container is reused between steps, so a process left behind
+            // by the build could have replaced the file with a symlink to a host file
+            // after we selected it. The sandbox can't reach the moved file, so the
+            // check has to happen here, after the move.
+            ensure_regular_file(&destination)?;
+
+            let path = destination
+                .keep()
+                .map_err(|err| BuildStepError::Output(err.into()))?;
+            Ok(RustdocJsonOutput::new(path))
         })
     }
 
@@ -499,12 +509,31 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
     ///
     /// All failures retain their duration and log; the caller decides whether to abort.
     pub fn build_documentation(&self, target: &str) -> StepResult<HtmlOutput> {
-        self.build_html(target, Emit::HtmlNonStaticFiles)
+        let documentation = self.build_html(target, Emit::HtmlNonStaticFiles, true);
+        if let Err(err) = &documentation
+            // the retry would rebuild the documentation without what was rejected,
+            // and then publish output of a build we already refused.
+            && !matches!(err.value, BuildStepError::UntrustedOutput(_))
+            && self
+                .environment
+                .compiler_metrics_collection_path()
+                .is_some()
+        {
+            error!(
+                target,
+                ?err,
+                "HTML build with compiler metrics failed; retrying without compiler metrics"
+            );
+            self.build_html(target, Emit::HtmlNonStaticFiles, false)
+        } else {
+            documentation
+        }
     }
 
     #[instrument(skip_all)]
     pub(crate) fn build_essential_files(&self) -> StepResult<HtmlOutput> {
-        let mut result = self.build_html(docsrs_metadata::HOST_TARGET, Emit::HtmlStaticFiles)?;
+        let mut result =
+            self.build_html(docsrs_metadata::HOST_TARGET, Emit::HtmlStaticFiles, false)?;
 
         // we keep the original duration & log from the build-html step,
         // changing / testing the output dir doesn't change much here.
@@ -529,7 +558,12 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
     }
 
     #[instrument(skip_all, fields(target, emit))]
-    fn build_html(&self, target: &str, emit: Emit) -> StepResult<HtmlOutput> {
+    fn build_html(
+        &self,
+        target: &str,
+        emit: Emit,
+        collect_compiler_metrics: bool,
+    ) -> StepResult<HtmlOutput> {
         self.capture_rustwide_step(|| {
             let mut command = self
                 .command(target)
@@ -537,18 +571,15 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
                 .rustdoc_args(["--resource-suffix", &self.resource_suffix])
                 .cargo_arg("-Zrustdoc-scrape-examples");
 
-            if let Some(directory) = self.compiler_metrics_dir() {
-                // Metrics setup must not prevent HTML from being generated.
-                // Target builds log collection errors and return no metrics paths.
-                match fs::create_dir_all(&directory) {
-                    Ok(()) => {
-                        command = command.rustdoc_arg("-Zmetrics-dir=/opt/rustwide/target/metrics");
-                    }
-                    Err(err) => error!(
-                        ?err,
-                        "cannot create metrics directory; building without metrics"
-                    ),
-                }
+            let compiler_metrics_collection_path = collect_compiler_metrics
+                .then_some(self.environment.compiler_metrics_collection_path())
+                .flatten();
+
+            let host_metrics_dir = self.host_metrics_dir();
+            if compiler_metrics_collection_path.is_some() {
+                fs::create_dir_all(&host_metrics_dir)
+                    .map_err(|err| BuildStepError::Prepare(err.into()))?;
+                command = command.rustdoc_arg("-Zmetrics-dir=/opt/rustwide/target/metrics");
             }
 
             command
@@ -557,9 +588,9 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
                 .run()
                 .map_err(BuildStepError::Command)?;
 
-            BuildStepError::as_output(|| {
-                let output_dir = self.output_dir(target);
+            let output_dir = self.output_dir(target)?;
 
+            let temp_dir = BuildStepError::as_output(|| {
                 let temp_dir = tempfile::Builder::new()
                     .prefix(&format!(
                         "{}.",
@@ -567,31 +598,36 @@ impl<'build, 'ws> ReleaseBuild<'build, 'ws> {
                     ))
                     .tempdir_in(&self.temp_dir(target)?)?;
 
-                let destination = temp_dir.path().join("docs");
-                fs::rename(&output_dir, &destination)
+                fs::rename(&output_dir, temp_dir.path().join("docs"))
                     .context("couldn't move output dir to temp destination")?;
+                Ok(temp_dir)
+            })?;
+            let destination = temp_dir.path().join("docs");
 
-                Ok(HtmlOutput::new(temp_dir.keep().join("docs")))
-            })
+            // The build could have left symlinks to host files in its output. Fail
+            // this target's step here, instead of the whole release at publication.
+            //
+            // The sandbox container is reused between steps, so a process left behind
+            // by the build might still change the moved tree, through a directory handle
+            // it kept open. `copy_dir_all` checks again at publication, when the
+            // container is gone.
+            ensure_plain_tree(&destination)?;
+
+            let collected_metrics = BuildStepError::as_output(|| {
+                compiler_metrics_collection_path
+                    .map(|target| copy_compiler_metrics(&host_metrics_dir, target))
+                    .transpose()
+            })?;
+
+            Ok(HtmlOutput::new(
+                temp_dir.keep().join("docs"),
+                collected_metrics,
+            ))
         })
     }
 
-    /// Copy compiler metrics after HTML execution. Failure does not invalidate HTML.
-    pub fn collect_compiler_metrics(&self) -> Result<Option<Vec<PathBuf>>> {
-        let (Some(source), Some(destination)) = (
-            self.compiler_metrics_dir(),
-            self.environment.compiler_metrics_collection_path(),
-        ) else {
-            return Ok(None);
-        };
-        copy_compiler_metrics(&source, destination).map(Some)
-    }
-
-    fn compiler_metrics_dir(&self) -> Option<PathBuf> {
-        self.environment
-            .compiler_metrics_collection_path()
-            .is_some()
-            .then(|| self.build.host_target_dir().join("metrics"))
+    fn host_metrics_dir(&self) -> PathBuf {
+        self.build.host_target_dir().join("metrics")
     }
 
     fn capture_rustwide_step<T>(
@@ -890,7 +926,7 @@ mod policy_tests {
             format!(
                 r#"#!/bin/sh
     case "$*" in
-        *--show-coverage*) mode=coverage ;;
+        *--coverage*) mode=coverage ;;
         *"--output-format json"*) mode=json ;;
         *--emit=html*) mode=html ;;
         *) mode=other ;;
@@ -1089,8 +1125,8 @@ mod policy_tests {
 
     #[test]
     #[ignore = "requires Docker and a Rust toolchain"]
-    fn metrics_collection_failure_is_nonfatal() -> Result<()> {
-        crate::logging::init(false);
+    fn metrics_collection_failure_retries_without_metrics() -> Result<()> {
+        crate::logging::init(true);
         let workspace = crate::testing::test_workspace_path();
         let temporary = tempfile::tempdir()?;
         let destination = temporary.path().join("not-a-directory");
@@ -1100,19 +1136,89 @@ mod policy_tests {
             .fast_init(true)
             .validate_host_resources(false)
             .sandbox_image(crate::testing::test_sandbox_image())
+            .toolchain(rustwide::Toolchain::dist(
+                crate::testing::COMPILER_METRICS_TEST_TOOLCHAIN,
+            ))
             .compiler_metrics_collection_path(destination.as_path())
             .build()?;
         environment.release(&fixture()).run(|build| {
             let release = build.build_docs();
             assert!(release.has_docs());
             assert!(release.default_target().compiler_metrics().is_none());
-            let source = build.compiler_metrics_dir().unwrap();
+            let source = build.host_metrics_dir();
             assert!(
                 fs::read_dir(source)?.next().is_some(),
                 "failed collection must retain metrics"
             );
             Ok(())
         })?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Docker and a Rust toolchain"]
+    fn untrusted_output_skips_metrics_retry() -> Result<()> {
+        crate::logging::init(true);
+        let workspace = crate::testing::test_workspace_path();
+        let metrics = tempfile::tempdir()?;
+        let mut environment = BuildEnvironment::builder(workspace.as_path())
+            .wait_for_workspace_lock(true)
+            .fast_init(true)
+            .validate_host_resources(false)
+            .sandbox_image(crate::testing::test_sandbox_image())
+            .toolchain(rustwide::Toolchain::dist(
+                crate::testing::COMPILER_METRICS_TEST_TOOLCHAIN,
+            ))
+            .compiler_metrics_collection_path(metrics.path())
+            .build()?;
+        environment.release(&fixture()).run(|build| {
+            // Stand-in for a build script: rustdoc keeps existing files in its
+            // output directory. A retry would move the symlink away with the
+            // rejected output and then succeed.
+            let doc = build
+                .build
+                .host_target_dir()
+                .join(HOST_TARGET)
+                .join(DOC_OUTPUT_DIR_NAME);
+            fs::create_dir_all(&doc)?;
+            std::os::unix::fs::symlink("/host-only-secret", doc.join("leak"))?;
+
+            let result = build.build_documentation(HOST_TARGET);
+            let error = result.as_ref().unwrap_err().value();
+            assert!(
+                matches!(error, BuildStepError::UntrustedOutput(_)),
+                "unexpected error: {error:#}"
+            );
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Docker and a Rust toolchain"]
+    fn metrics_ice_retries_without_metrics() -> Result<()> {
+        crate::logging::init(true);
+        let workspace = crate::testing::test_workspace_path();
+        let metrics = tempfile::tempdir()?;
+        let mut environment = BuildEnvironment::builder(workspace.as_path())
+            .wait_for_workspace_lock(true)
+            .fast_init(true)
+            .validate_host_resources(false)
+            .sandbox_image(crate::testing::test_sandbox_image())
+            .toolchain(rustwide::Toolchain::dist(
+                // Nightly containing the rustdoc `-Zmetrics-dir` ICE.
+                // See https://github.com/rust-lang/rust/issues/163426
+                "nightly-2026-09-27",
+            ))
+            .compiler_metrics_collection_path(metrics.path())
+            .build()?;
+
+        let release = environment
+            .release(&fixture())
+            .run(|build| Ok(build.build_docs()))?
+            .into_inner();
+        assert!(release.has_docs());
+        assert!(release.default_target().compiler_metrics().is_none());
         Ok(())
     }
 }

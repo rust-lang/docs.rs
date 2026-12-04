@@ -85,6 +85,8 @@ impl AsyncBuildQueue {
         Ok(())
     }
 
+    /// Enqueue a build.
+    /// Duplicate requests preserve the original enqueue time.
     pub async fn add_crate(
         &self,
         name: &KrateName,
@@ -99,8 +101,7 @@ impl AsyncBuildQueue {
              ON CONFLICT (name, version) DO UPDATE
                 SET priority = EXCLUDED.priority,
                     attempt = 0,
-                    last_attempt = NULL
-            ;",
+                    last_attempt = NULL",
             name as _,
             version as _,
             priority,
@@ -111,6 +112,24 @@ impl AsyncBuildQueue {
         self.queue_metrics.queued_builds.add(1, &[]);
 
         Ok(())
+    }
+
+    /// Count jobs matching the priority limit whose retry cooldown has elapsed.
+    pub async fn processable_count(&self) -> Result<usize> {
+        let mut conn = self.db.get_async().await?;
+        let eligible = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) as "count!"
+               FROM queue
+               WHERE
+                   (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)
+                   AND priority <= $2
+            "#,
+            self.config.delay_between_build_attempts as _,
+            self.config.max_process_priority.unwrap_or(i32::MAX),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(usize::try_from(eligible)?)
     }
 
     pub async fn pending_count(&self) -> Result<usize> {
@@ -158,7 +177,8 @@ impl AsyncBuildQueue {
                 name as "name: KrateName",
                 version as "version: Version",
                 priority,
-                attempt
+                attempt,
+                enqueued_at
              FROM queue
              ORDER BY priority ASC, attempt ASC, id ASC"#,
         )
@@ -286,7 +306,7 @@ impl AsyncBuildQueue {
 
 /// Locking functions.
 impl AsyncBuildQueue {
-    /// Checks for the lock and returns whether it currently exists.
+    /// Whether registry polling is paused. Missing configuration defaults to unlocked.
     pub async fn is_locked(&self) -> Result<bool> {
         let mut conn = self.db.get_async().await?;
 
@@ -295,16 +315,36 @@ impl AsyncBuildQueue {
             .unwrap_or(false))
     }
 
-    /// lock the queue. Daemon will check this lock and stop operating if it exists.
+    /// Pause registry polling for new crates.
     pub async fn lock(&self) -> Result<()> {
         let mut conn = self.db.get_async().await?;
         set_config(&mut conn, ConfigName::QueueLocked, true).await
     }
 
-    /// unlock the queue.
+    /// Resume registry polling for new crates.
     pub async fn unlock(&self) -> Result<()> {
         let mut conn = self.db.get_async().await?;
         set_config(&mut conn, ConfigName::QueueLocked, false).await
+    }
+
+    /// Whether builders are paused. Missing configuration defaults to unlocked.
+    pub async fn builds_locked(&self) -> Result<bool> {
+        let mut conn = self.db.get_async().await?;
+        Ok(get_config::<bool>(&mut conn, ConfigName::BuildsLocked)
+            .await?
+            .unwrap_or(false))
+    }
+
+    /// Prevent builders from starting new builds. Running builds can finish.
+    pub async fn lock_builds(&self) -> Result<()> {
+        let mut conn = self.db.get_async().await?;
+        set_config(&mut conn, ConfigName::BuildsLocked, true).await
+    }
+
+    /// Allow builders to start new builds.
+    pub async fn unlock_builds(&self) -> Result<()> {
+        let mut conn = self.db.get_async().await?;
+        set_config(&mut conn, ConfigName::BuildsLocked, false).await
     }
 }
 
@@ -323,6 +363,20 @@ mod tests {
 
     const FAILED_KRATE: KrateName = KrateName::from_static("failed_crate");
     const REPO: &str = "owner1/repo1";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn duplicate_enqueue_preserves_timestamp() -> Result<()> {
+        let env = TestEnv::new().await?;
+        let queue = env.queue();
+        queue.add_crate(&KRATE, &V1, 0).await?;
+        let enqueued_at = queue.queued_crates().await?[0].enqueued_at;
+        assert!(enqueued_at.is_some());
+        queue.add_crate(&KRATE, &V1, 9).await?;
+        let rows = queue.queued_crates().await?;
+        assert_eq!(rows[0].enqueued_at, enqueued_at);
+        assert_eq!(rows[0].priority, 9);
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_add_duplicate_doesnt_fail_last_priority_wins() -> Result<()> {

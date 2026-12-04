@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use docs_rs_cargo_metadata::CargoMetadata;
 use docs_rs_database::releases::{
     finish_build, finish_release, initialize_build, initialize_crate, initialize_release,
-    update_build_with_error,
+    update_build_with_error, update_crate_data_in_database,
 };
 use docs_rs_registry_api::RegistryApi;
 use docs_rs_repository_stats::RepositoryStatsUpdater;
@@ -238,16 +238,22 @@ async fn import_test_release_inner(
         algs,
         repository_id,
         source_stats.original_size,
+        source_stats.file_count,
     )
     .await?;
+
+    info!("updating crate owners...");
+    let crate_data = registry_api.get_crate_data(name).await?;
+    update_crate_data_in_database(&mut *conn, name, &crate_data).await?;
 
     finish_build(
         &mut *conn,
         build_id,
-        "rustc 1.95.0-nightly (873d4682c 2026-01-25)",
+        &"rustc 1.95.0-nightly (873d4682c 2026-01-25)".parse()?,
         BUILD_VERSION,
         BuildStatus::Success,
         Some(doc_stats.original_size),
+        Some(doc_stats.file_count),
         None,
         None::<&SimpleBuildError>,
     )

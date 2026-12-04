@@ -9,6 +9,9 @@ pub struct Config {
     pub registry_index_path: PathBuf,
     pub registry_url: Option<String>,
 
+    /// Only ingest registry changes for crates already present in the database.
+    pub only_existing_crates: bool,
+
     /// How long to wait between registry checks
     pub delay_between_registry_fetches: Duration,
 
@@ -21,6 +24,9 @@ pub struct Config {
     /// Maximum time to wait for queue row locks when deleting crates/releases.
     pub delete_lock_timeout: Duration,
 
+    /// Statement timeout for the documentation statistics query.
+    pub statistics_statement_timeout: Duration,
+
     pub repository: docs_rs_repository_stats::Config,
 }
 
@@ -30,6 +36,7 @@ impl AppConfig for Config {
         Ok(Self {
             registry_index_path: env("REGISTRY_INDEX_PATH", prefix.join("crates.io-index"))?,
             registry_url: maybe_env("REGISTRY_URL")?,
+            only_existing_crates: env("DOCSRS_ONLY_EXISTING_CRATES", false)?,
             delay_between_registry_fetches: env(
                 "DOCSRS_DELAY_BETWEEN_REGISTRY_FETCHES",
                 Duration::from_mins(1),
@@ -39,6 +46,10 @@ impl AppConfig for Config {
             delete_lock_timeout: env(
                 "DOCSRS_DELETE_LOCK_TIMEOUT_SECONDS",
                 Duration::from_mins(20),
+            )?,
+            statistics_statement_timeout: env(
+                "DOCSRS_STATISTICS_STATEMENT_TIMEOUT",
+                Duration::from_secs(15),
             )?,
             repository: docs_rs_repository_stats::Config::from_environment()?,
         })

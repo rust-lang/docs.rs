@@ -46,7 +46,7 @@
 #
 x-docker-cache: &docker-cache
     # shared configuration to cache docker layers across CI runs.
-    # can just always be in in the `docker-compose.yml`, and will
+    # can just always be in the `docker-compose.yml`, and will
     # just do nothing if we're not on GHA.
     # So feel free to add more techniques if needed.
     cache_from:
@@ -61,8 +61,8 @@ x-healthcheck: &healthcheck-interval
     start_period: 10s
 
 x-environment: &environment
-    # needed default environment that can be overwritten in `.docker.env`
-    # Example in `.docker.env.sample`
+    # needed default environment that can be overwritten in `.env`
+    # Example in `.env.sample`
     RUST_BACKTRACE: ${RUST_BACKTRACE:-true}
     DOCSRS_LOG: ${DOCSRS_LOG:-docs_rs=trace,tower_http=debug,rustwide=info,aws_smithy_http=trace,axum=debug}
 
@@ -80,7 +80,7 @@ x-environment: &environment
 
 x-builder-environment: &builder-environment
     <<: *environment
-    # default builder environment that can be overwritten in `.docker.env`
+    # default builder environment that can be overwritten in `.env`
     DOCSRS_INCLUDE_DEFAULT_TARGETS: ${DOCSRS_INCLUDE_DEFAULT_TARGETS:-false}
     DOCSRS_DOCKER_IMAGE: ${DOCSRS_DOCKER_IMAGE:-ghcr.io/rust-lang/crates-build-env/linux-micro}
 
@@ -115,7 +115,7 @@ x-builder: &builder
     environment:
         <<: *builder-environment
     env_file:
-        - .docker.env
+        - .env
 
 x-registry-watcher: &registry-watcher
     build:
@@ -139,7 +139,7 @@ x-registry-watcher: &registry-watcher
         # configure the rebuild-queuer,
         DOCSRS_MAX_QUEUED_REBUILDS: ${DOCSRS_MAX_QUEUED_REBUILDS:-10}
     env_file:
-        - .docker.env
+        - .env
 
 services:
     web:
@@ -152,15 +152,20 @@ services:
             s3:
                 condition: service_healthy
         ports:
-            - "3000:3000"
+            - "${DOCSRS_WEB_PORT:-3000}:3000"
         environment:
             <<: *environment
             DOCSRS_RENDER_THREADS: 2
+            # Keep the container listener fixed while the published host port varies.
+            DOCSRS_WEB_PORT: 3000
+            DOCSRS_RUSTSEC_ADVISORY_DB: /opt/docsrs/rustsec-advisory-db
         env_file:
-            - .docker.env
+            - .env
+        volumes:
+            - "./ignored/rustsec-advisory-db:/opt/docsrs/rustsec-advisory-db"
         healthcheck:
             <<: *healthcheck-interval
-            test: curl --silent --fail localhost:3000/
+            test: curl --silent --fail --max-time 2 http://localhost:3000/-/health
         profiles:
             - web
             - full
@@ -229,13 +234,13 @@ services:
         volumes:
             - "./ignored/docker-cli/prefix:/opt/docsrs/prefix"
         env_file:
-            - .docker.env
+            - .env
         profiles:
             # CLI should not be run as background daemon, just manually
             - manual
 
     db:
-        image: postgres:18-alpine
+        image: postgres:19-alpine
         volumes:
             - postgres-data:/var/lib/postgresql
         environment:
@@ -244,17 +249,21 @@ services:
         ports:
             # Use a non-standard port on the host to avoid conflicting
             # with existing postgres servers
-            - "127.0.0.1:15432:5432"
+            - "127.0.0.1:${DOCSRS_POSTGRES_PORT:-15432}:5432"
         healthcheck:
             <<: *healthcheck-interval
             test: pg_isready --username cratesfyi
 
     s3:
-        image: rustfs/rustfs:latest
+        # Pinned because RustFS 1.0.5 rejects object keys containing control
+        # characters ("Object key contains characters unsupported by XML
+        # listings"), which breaks `test_delete_prefix` (it stores a key with
+        # `\u{1b}`). Real S3 accepts these keys, so we stay on 1.0.4 for now.
+        image: rustfs/rustfs:1.0.4
         command: /data
         ports:
-            - "127.0.0.1:9000:9000"
-            - "127.0.0.1:9001:9001"
+            - "127.0.0.1:${DOCSRS_S3_PORT:-9000}:9000"
+            - "127.0.0.1:${DOCSRS_S3_CONSOLE_PORT:-9001}:9001"
         volumes:
             - rustfs-data:/data
         environment:

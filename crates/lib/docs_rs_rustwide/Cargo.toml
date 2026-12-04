@@ -6,12 +6,20 @@ license.workspace = true
 repository.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "nextest-update-toolchain"
+path = "src/bin/nextest-update-toolchain.rs"
+required-features = ["testing"]
+
 [features]
 clap = ["dep:clap"]
+# Enables the nextest setup binary for builder tests.
+testing = []
 
 [dependencies]
 anyhow = { workspace = true }
 bon = { workspace = true }
+chrono = { workspace = true }
 clap = { workspace = true, optional = true }
 docs_rs_build_limits = { path = "../docs_rs_build_limits", default-features = false }
 docs_rs_cargo_metadata = { path = "../docs_rs_cargo_metadata" }
@@ -22,9 +30,10 @@ docsrs-metadata = { path = "../metadata" }
 log = "0.4"
 rustwide = { workspace = true }
 strum  = { workspace = true }
-sysinfo = { version = "0.39.0", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40.0", default-features = false, features = ["system"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -32,7 +41,6 @@ pretty_assertions = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 test-case = { workspace = true }
-toml = { workspace = true }
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["ansi", "fmt"] }
 
 [lints]

@@ -12,8 +12,9 @@ testing = ["docs_rs_config/testing", "opentelemetry_sdk/testing"]
 anyhow = { workspace = true }
 docs_rs_config = { path = "../docs_rs_config" }
 docs_rs_env_vars = { path = "../docs_rs_env_vars" }
+docs_rs_utils = { path = "../docs_rs_utils" }
 opentelemetry = { workspace = true }
-opentelemetry-otlp = { version = "0.33.0", features = ["grpc-tonic", "metrics"] }
+opentelemetry-otlp = { version = "0.33.0", default-features = false, features = ["grpc-tonic", "internal-logs", "metrics", "trace"] }
 opentelemetry-resource-detectors = "0.13.0"
 opentelemetry_sdk = { workspace = true }
 tracing = { workspace = true }

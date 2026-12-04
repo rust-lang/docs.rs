@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM compression_rels WHERE release = $1 AND algorithm = $2;",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "798d00e7ace3765b12768c3c5b545f037c4b11ad4acf5e93d0be8aacf72a625e"
+}

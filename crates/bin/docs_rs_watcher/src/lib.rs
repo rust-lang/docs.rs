@@ -6,6 +6,7 @@ pub mod index_watcher;
 mod metrics;
 mod rebuilds;
 mod service_metrics;
+mod statistics;
 #[cfg(test)]
 mod testing;
 
@@ -24,39 +25,62 @@ use docs_rs_context::Context;
 use docs_rs_utils::start_async_cron;
 use std::{sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace};
 
 /// Run the registry watcher
-/// NOTE: this should only be run once, otherwise crates would be added
-/// to the queue multiple times.
-pub async fn watch_registry(config: &Config, context: &Context) -> Result<()> {
+/// Registry polling and consistency checks share a database lock.
+///
+/// Stops polling when `shutdown_token` is cancelled, letting an in-flight
+/// fetch finish (including committing the last seen reference) first.
+pub async fn watch_registry(
+    config: &Config,
+    context: &Context,
+    shutdown_token: &CancellationToken,
+) -> Result<()> {
     let mut last_gc = Instant::now();
 
     let queue = context.build_queue()?;
     let metrics = WatcherMetrics::new(context.meter_provider());
 
-    loop {
+    let mut fetch_from_registry = async || -> anyhow::Result<()> {
         if queue.is_locked().await? {
             debug!("Queue is locked, skipping checking new crates");
         } else {
             debug!("Checking new crates");
-            let index = Index::from_config(config).await?;
+            let mut conn = context.pool()?.get_async().await?;
+            let mut index = Index::from_config(config, &mut conn).await?;
 
-            match get_new_crates(context, &index, config, &metrics).await {
-                Ok(n) => debug!("{} crates added to queue", n),
-                Err(e) => {
-                    metrics.record_poll_error(EventSource::Git);
-                    error!(?e, "Failed to get new crates");
-                }
-            }
+            let (added, new_reference) =
+                get_new_crates(context, &mut index, config, &metrics).await?;
+            debug!("{} crates added to queue", added);
 
             if last_gc.elapsed() >= *config.registry_gc_interval {
+                debug!("running `git gc`");
+
                 index.run_git_gc().await;
                 last_gc = Instant::now();
             }
+            index.set_last_seen_reference(new_reference).await?;
+            index.commit().await?;
         }
-        time::sleep(*config.delay_between_registry_fetches).await;
+
+        Ok(())
+    };
+
+    while !shutdown_token.is_cancelled() {
+        if let Err(err) = fetch_from_registry().await {
+            metrics.record_poll_error(EventSource::Git);
+            error!(?err, "Failed to get new crates");
+        }
+        tokio::select! {
+            _ = shutdown_token.cancelled() => {},
+            _ = time::sleep(*config.delay_between_registry_fetches) => {},
+        }
     }
+
+    info!("Registry watcher stopped");
+    Ok(())
 }
 
 pub async fn start_background_service_metric_collector(context: &Context) -> Result<()> {
@@ -77,6 +101,24 @@ pub async fn start_background_service_metric_collector(context: &Context) -> Res
             }
         },
     );
+    Ok(())
+}
+
+pub async fn start_background_statistics_collector(
+    config: Arc<Config>,
+    context: &Context,
+) -> Result<()> {
+    let pool = context.pool()?.clone();
+
+    start_async_cron("statistics collector", Duration::from_mins(5), move || {
+        let pool = pool.clone();
+        let config = config.clone();
+        async move {
+            let mut conn = pool.get_async().await?;
+            statistics::gather_documentation_statistics(&mut conn, &config).await
+        }
+    });
+
     Ok(())
 }
 

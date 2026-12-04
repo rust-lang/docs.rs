@@ -9,8 +9,8 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use axum::{
-    Extension, RequestPartsExt,
-    extract::{FromRequestParts, MatchedPath},
+    RequestPartsExt,
+    extract::{FromRef, FromRequestParts, MatchedPath},
     http::request::Parts,
 };
 use docs_rs_types::{BuildId, CompressionAlgorithm, KrateName, ReqVersion};
@@ -87,7 +87,10 @@ impl std::fmt::Debug for RustdocParams {
             .field("rustdoc_url()", &self.rustdoc_url())
             .field("crate_details_url()", &self.crate_details_url())
             .field("platforms_partial_url()", &self.platforms_partial_url())
-            .field("releases_partial_url()", &self.releases_partial_url())
+            .field(
+                "crate_details_partial_url()",
+                &self.crate_details_partial_url(),
+            )
             .field("builds_url()", &self.builds_url())
             .field("build_status_url()", &self.build_status_url())
             .field(
@@ -136,6 +139,7 @@ pub(crate) struct SubdomainUrlParams {
 impl<S> FromRequestParts<S> for RustdocParams
 where
     S: Send + Sync,
+    Arc<Config>: FromRef<S>,
 {
     type Rejection = AxumNope;
 
@@ -149,7 +153,7 @@ where
     ///
     /// We also extract & store the original URI, and also use it to find a potential static
     /// route stuffix (e.g. the `/settings.html` in the `/{krate}/{version}/settings.html` route).
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let requested_host = parts.extract::<RequestedHost>().await.map_err(|err| {
             AxumNope::BadRequest(anyhow!(err).context("error extracting requested host"))
         })?;
@@ -193,12 +197,7 @@ where
             AxumNope::BadRequest(anyhow!(err).context("error extracting matched path"))
         })?;
 
-        let Extension(config) = parts
-            .extract::<Extension<Arc<Config>>>()
-            .await
-            .map_err(|err| {
-                AxumNope::BadRequest(anyhow!(err).context("error extracting config extension"))
-            })?;
+        let config = Arc::<Config>::from_ref(state);
 
         let original_uri = parts.extract::<Uri>().await.expect("infallible extractor");
 
@@ -303,7 +302,7 @@ impl RustdocParams {
         let release = &matched_release.release;
         self.with_name(matched_release.name.clone())
             .with_req_version(&matched_release.req_version)
-            .with_maybe_doc_targets(release.doc_targets.as_deref())
+            .with_maybe_doc_targets(release.doc_targets())
             .with_maybe_default_target(release.default_target.as_deref())
             .with_maybe_target_name(release.target_name.as_deref())
     }
@@ -723,21 +722,21 @@ impl RustdocParams {
         )
     }
 
-    pub(crate) fn releases_partial_url(&self) -> EscapedURI {
+    pub(crate) fn crate_details_partial_url(&self) -> EscapedURI {
         let mode = self.wanted_mode();
         self.build_url_with_path(
             mode,
             match mode {
                 Via::SubDomain => {
                     format!(
-                        "/crate/{}/menus/releases/{}",
+                        "/crate/{}/menus/details/{}",
                         self.req_version,
                         self.path_for_rustdoc_url_for_partials()
                     )
                 }
                 Via::ApexDomain => {
                     format!(
-                        "/crate/{}/{}/menus/releases/{}",
+                        "/crate/{}/{}/menus/details/{}",
                         self.name,
                         self.req_version,
                         self.path_for_rustdoc_url_for_partials()

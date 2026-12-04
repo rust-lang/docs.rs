@@ -7,14 +7,20 @@ use docs_rs_headers::X_ROBOTS_TAG;
 use http::HeaderValue;
 
 use crate::{
+    cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
     handlers::{
         StorageChangeDetection, crate_details, rustdoc,
         statics::{build_static_router, static_root_dir},
     },
-    routes::{cached_permanent_redirect, fallback, get_internal, get_rustdoc, get_static},
+    metrics::WebMetrics,
+    routes::{cached_static_redirect, fallback, get_internal, get_rustdoc, get_static},
+    state::AppState,
 };
+use std::sync::Arc;
 
-pub(crate) fn build_subdomain_axum_routes() -> Result<AxumRouter> {
+pub(crate) fn build_subdomain_axum_routes(
+    metrics: &Arc<WebMetrics>,
+) -> Result<AxumRouter<AppState>> {
     // NOTE: sitemaps
     // * sitemaps have to be limited to one domain name
     // * so we still serve the main sitemap from the apex domain,
@@ -30,83 +36,101 @@ pub(crate) fn build_subdomain_axum_routes() -> Result<AxumRouter> {
     Ok(AxumRouter::new()
         .route(
             "/robots.txt",
-            get_static(|| async {
+            get_static(metrics, || async {
                 // for now, forbid everyone to crawl on subdomains
                 "User-agent: *\nDisallow: /"
             }),
         )
         .route(
             "/favicon.ico",
-            get_static(|| async { cached_permanent_redirect("/-/static/favicon.ico") }),
+            get_static(metrics, || async { cached_static_redirect("favicon.ico") }),
         )
         // `.nest` with fallbacks is currently broken, `.nest_service works
         // https://github.com/tokio-rs/axum/issues/3138
-        .nest_service("/-/static", build_static_router(static_root_dir()?))
+        .nest_service(
+            "/-/static",
+            build_static_router(
+                static_root_dir()?,
+                metrics,
+                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+            ),
+        )
+        .nest_service(
+            "/-/static/v/{asset_hash}",
+            build_static_router(
+                static_root_dir()?,
+                metrics,
+                CachePolicy::ForeverInCdnAndBrowser,
+            ),
+        )
         .route(
             "/-/rustdoc.static/{*path}",
-            get_internal(rustdoc::static_asset_handler),
+            get_internal(metrics, rustdoc::static_asset_handler),
         )
         .route(
             "/-/storage-change-detection.html",
-            get_internal(|| async { StorageChangeDetection }),
+            get_internal(metrics, || async { StorageChangeDetection }),
         )
-        .route("/badge.svg", get_internal(rustdoc::badge_handler))
-        .route("/", get_rustdoc(rustdoc::rustdoc_redirector_handler))
+        .route("/badge.svg", get_internal(metrics, rustdoc::badge_handler))
+        .route(
+            "/",
+            get_rustdoc(metrics, rustdoc::rustdoc_redirector_handler),
+        )
         .route(
             "/{version}",
-            get_rustdoc(rustdoc::rustdoc_redirector_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_redirector_handler),
         )
         .route(
             "/{version}/",
-            get_rustdoc(rustdoc::rustdoc_redirector_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_redirector_handler),
         )
         .route(
             "/{version}/all.html",
-            get_rustdoc(rustdoc::rustdoc_html_server_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_html_server_handler),
         )
         .route(
             "/{version}/help.html",
-            get_rustdoc(rustdoc::rustdoc_html_server_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_html_server_handler),
         )
         .route(
             "/{version}/settings.html",
-            get_rustdoc(rustdoc::rustdoc_html_server_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_html_server_handler),
         )
         .route(
             "/{version}/scrape-examples-help.html",
-            get_rustdoc(rustdoc::rustdoc_html_server_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_html_server_handler),
         )
         .route(
             "/{version}/{target}",
-            get_rustdoc(rustdoc::rustdoc_redirector_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_redirector_handler),
         )
         .route(
             "/{version}/{target}/",
-            get_rustdoc(rustdoc::rustdoc_html_server_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_html_server_handler),
         )
         .route(
             "/{version}/{target}/{*path}",
-            get_rustdoc(rustdoc::rustdoc_html_server_handler),
+            get_rustdoc(metrics, rustdoc::rustdoc_html_server_handler),
         )
         .route(
             "/crate/{version}/target-redirect/{*path}",
-            get_internal(rustdoc::target_redirect_handler),
+            get_internal(metrics, rustdoc::target_redirect_handler),
         )
         .route(
             "/crate/{version}/menus/platforms/{target}/",
-            get_internal(crate_details::get_all_platforms),
+            get_internal(metrics, crate_details::get_all_platforms),
         )
         .route(
             "/crate/{version}/menus/platforms/{target}/{*path}",
-            get_internal(crate_details::get_all_platforms),
+            get_internal(metrics, crate_details::get_all_platforms),
         )
         .route(
             "/crate/{version}/menus/platforms/",
-            get_internal(crate_details::get_all_platforms_root),
+            get_internal(metrics, crate_details::get_all_platforms_root),
         )
         .route(
-            "/crate/{version}/menus/releases/{*path}",
-            get_internal(crate_details::get_all_releases),
+            "/crate/{version}/menus/details/{*path}",
+            get_internal(metrics, crate_details::get_crate_details_menu),
         )
         .fallback(fallback)
         .layer(middleware::from_fn(|request, next: Next| async {

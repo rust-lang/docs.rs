@@ -1,9 +1,10 @@
 mod rebuilds;
+mod repackage;
 #[cfg(test)]
 pub(crate) mod testing;
 
 use anyhow::{Context as _, Result, bail};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Utc};
 use clap::{Parser, Subcommand};
 use docs_rs_build_limits::{Overrides, blacklist};
 use docs_rs_build_queue::priority::{
@@ -13,20 +14,24 @@ use docs_rs_build_queue::priority::{
 use docs_rs_context::Context;
 use docs_rs_database::{
     crate_details,
-    service_config::{Abnormality, ConfigName, remove_config, set_config},
+    service_config::{Abnormality, Alert, ConfigName, remove_config, set_config},
 };
 use docs_rs_fastly::CdnBehaviour as _;
 use docs_rs_headers::SurrogateKey;
 use docs_rs_repository_stats::workspaces;
-use docs_rs_types::{ByteSize, CrateId, Duration, KrateName, Version};
+use docs_rs_types::{
+    ByteSize, CompressionAlgorithm, CrateId, Duration, KrateName, ReleaseId, Version,
+};
 use docs_rs_uri::EscapedURI;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt as _};
 use rebuilds::queue_rebuilds_faulty_rustdoc;
 use std::iter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _guard = docs_rs_logging::init_from_environment().context("error initializing logging")?;
+    let _guard = docs_rs_logging::init_from_environment()
+        .await
+        .context("error initializing logging")?;
 
     if let Err(err) = CommandLine::parse().handle_args().await {
         eprintln!("error running admin CLI: {:?}", err);
@@ -72,7 +77,8 @@ impl CommandLine {
         let ctx = Context::builder()
             .with_runtime()
             .await?
-            .with_meter_provider()?
+            .with_meter_provider()
+            .await?
             .with_pool()
             .await?
             .with_storage()
@@ -97,6 +103,12 @@ impl CommandLine {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum QueueSubcommand {
+    /// Pause registry polling for new crates
+    Lock,
+
+    /// Resume registry polling for new crates
+    Unlock,
+
     /// Add a crate to the build queue
     Add {
         /// Name of crate to build
@@ -143,6 +155,17 @@ enum QueueSubcommand {
 impl QueueSubcommand {
     async fn handle_args(self, ctx: Context) -> Result<()> {
         match self {
+            Self::Lock => ctx
+                .build_queue()?
+                .lock()
+                .await
+                .context("Failed to lock queue")?,
+            Self::Unlock => ctx
+                .build_queue()?
+                .unlock()
+                .await
+                .context("Failed to unlock queue")?,
+
             Self::Add {
                 crate_name,
                 crate_version,
@@ -318,10 +341,10 @@ enum BuildSubcommand {
         toolchain_name: String,
     },
 
-    /// Locks the daemon, preventing it from building new crates
+    /// Prevent builders from starting new builds
     Lock,
 
-    /// Unlocks the daemon to continue building new crates
+    /// Allow builders to start new builds
     Unlock,
 }
 
@@ -339,12 +362,16 @@ impl BuildSubcommand {
                     .context("failed to set toolchain in database")?;
             }
 
-            Self::Lock => ctx.build_queue()?.lock().await.context("Failed to lock")?,
+            Self::Lock => ctx
+                .build_queue()?
+                .lock_builds()
+                .await
+                .context("Failed to lock builds")?,
             Self::Unlock => ctx
                 .build_queue()?
-                .unlock()
+                .unlock_builds()
                 .await
-                .context("Failed to unlock")?,
+                .context("Failed to unlock builds")?,
         }
 
         Ok(())
@@ -360,10 +387,27 @@ enum DatabaseSubcommand {
         version: Option<i64>,
     },
 
+    /// Manage the alert popup shown to the users.
+    Alert {
+        #[command(subcommand)]
+        command: AlertSubcommand,
+    },
+
     /// Manage the abnormality shown in the site header
     Abnormality {
         #[command(subcommand)]
         command: AbnormalitySubcommand,
+    },
+
+    /// temporary command to repackage bzip2 archives with deflate.
+    /// starts at the earliest release and works forwards.
+    RepackageBzip2 {
+        /// process at most this amount of releases
+        #[arg(long)]
+        limit: Option<u32>,
+        /// how many releases to repackage in parallel
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
     },
 
     /// temporary command to update the `crates.latest_version_id` field
@@ -404,6 +448,55 @@ impl DatabaseSubcommand {
             .context("Failed to run database migrations")?,
 
             Self::Abnormality { command } => command.handle_args(ctx).await?,
+
+            Self::Alert { command } => command.handle_args(ctx).await?,
+
+            Self::RepackageBzip2 { limit, concurrency } => {
+                let pool = ctx.pool()?;
+                let storage = ctx.storage()?;
+                let mut list_conn = pool.get_async().await?;
+
+                let stream = sqlx::query!(
+                    r#"SELECT
+                           r.id as "rid: ReleaseId",
+                           c.name as "name: KrateName",
+                           r.version as "version: Version"
+                       FROM
+                            crates as c
+                            INNER JOIN releases as r ON c.id = r.crate_id
+                       WHERE EXISTS (
+                            SELECT 1 FROM compression_rels as cr
+                            WHERE cr.release = r.id AND cr.algorithm = $1
+                       )
+                       ORDER BY r.id
+                       LIMIT $2
+                    "#,
+                    CompressionAlgorithm::Bzip2 as i32,
+                    limit.unwrap_or(u32::MAX) as i64,
+                )
+                .fetch(&mut *list_conn);
+
+                stream
+                    .err_into::<anyhow::Error>()
+                    .try_for_each_concurrent(concurrency, |row| async move {
+                        let mut conn = pool.get_async().await?;
+                        // keep going, a failed release keeps its bzip2 rel and is retried next run.
+                        if let Err(err) = repackage::repackage_bzip2(
+                            &mut conn,
+                            storage,
+                            row.rid,
+                            &row.name,
+                            &row.version,
+                        )
+                        .await
+                        {
+                            tracing::error!(?err, name=%row.name, version=%row.version, "failed to repackage release");
+                        }
+                        Ok(())
+                    })
+                    .await
+            }
+            .context("Failed to repackage bzip2 archives")?,
 
             Self::UpdateLatestVersionId => {
                 let pool = ctx.pool()?;
@@ -463,6 +556,46 @@ impl DatabaseSubcommand {
 
             Self::Limits { command } => command.handle_args(ctx).await?,
         }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum AlertSubcommand {
+    /// Set the alert shown to users as popup.
+    Set {
+        /// Identifier used to remember dismissals; defaults to the current Unix timestamp.
+        #[arg(long, default_value_t = Utc::now().timestamp() as usize)]
+        alert_id: usize,
+        /// HTML text that will be shown as popup to the users.
+        text: String,
+    },
+
+    /// Remove the alert popup.
+    Remove,
+}
+
+impl AlertSubcommand {
+    async fn handle_args(self, ctx: Context) -> Result<()> {
+        let mut conn = ctx
+            .pool()?
+            .get_async()
+            .await
+            .context("failed to get a database connection")?;
+
+        match self {
+            Self::Set { alert_id, text } => {
+                set_config(&mut conn, ConfigName::Alert, Alert { alert_id, text })
+                    .await
+                    .context("failed to set alert in database")?;
+            }
+            Self::Remove => {
+                remove_config(&mut conn, ConfigName::Alert)
+                    .await
+                    .context("failed to remove alert from database")?;
+            }
+        }
+
         Ok(())
     }
 }

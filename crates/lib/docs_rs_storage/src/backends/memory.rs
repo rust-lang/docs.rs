@@ -6,7 +6,7 @@ use crate::{
     metrics::StorageMetrics,
     types::FileRange,
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use chrono::Utc;
 use dashmap::DashMap;
 use docs_rs_headers::compute_etag;
@@ -42,11 +42,11 @@ impl StorageBackendMethods for MemoryBackend {
         debug_assert!(blob.etag.is_some());
 
         if let Some(r) = range {
-            blob.content = blob
-                .content
-                .get(*r.start() as usize..=*r.end() as usize)
-                .ok_or_else(|| anyhow!("invalid range"))?
-                .to_vec();
+            let (start, end) = (*r.start() as usize, *r.end() as usize);
+            if start > end || end >= blob.content.len() {
+                bail!("invalid range");
+            }
+            blob.content = blob.content.slice(start..=end);
             blob.etag = Some(compute_etag(&blob.content));
         }
         Ok(blob.into())
@@ -70,8 +70,8 @@ impl StorageBackendMethods for MemoryBackend {
         }
 
         let content = match source {
-            StreamUploadSource::Bytes(content) => content.to_vec(),
-            StreamUploadSource::File(path) => fs::read(&path).await?,
+            StreamUploadSource::Bytes(content) => content,
+            StreamUploadSource::File(path) => fs::read(&path).await?.into(),
         };
 
         let blob = Blob {

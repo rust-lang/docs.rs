@@ -58,7 +58,7 @@ format-just:
       --type file \
       --threads 1 \
       '^(Justfile|.+\.just)$' . \
-      --exec just _format_justfile {} || exit_code=1
+      --exec just _format_justfile {}
 
 # Format maintained Markdown files with Deno.
 [group('linting')]
@@ -70,13 +70,13 @@ format-markdown:
       --exclude 'crates/lib/font-awesome-as-a-crate/' \
       --exclude 'crates/bin/docs_rs_web/assets/syntaxes/' \
       --exclude 'crates/bin/docs_rs_web/static/' \
-      --exec just _format_markdown {} || exit_code=1
+      --exec just _format_markdown {}
 
 # Run Clippy for the complete workspace.
 [group('linting')]
 clippy *args:
     rustup component add clippy
-    cargo clippy \
+    SQLX_OFFLINE=true cargo clippy \
       --all-features \
       --all-targets \
       --workspace \
@@ -90,7 +90,7 @@ clippy-fix: (clippy "--fix --allow-dirty --allow-staged")
 
 # Run Rust linting, applying fixes outside CI.
 [group('linting')]
-lint-rust: compose-up-resources
+lint-rust:
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -111,11 +111,23 @@ lint-mise-lock:
     mise lock --jobs=1
     git diff --exit-code -- mise.lock
 
-# Validate GitHub Actions workflows with actionlint when installed.
+# Validate GitHub Actions workflows with actionlint and check actions.lock.
 [group('linting')]
 lint-actions:
-    @command -v actionlint >/dev/null || { echo "warning: actionlint not installed, skipping"; exit 0; }
-    actionlint -ignore SC2086
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # TODO: Remove the action format ignores pending https://github.com/rhysd/actionlint/issues/711
+    actionlint -ignore SC2086 -ignore 'specifying action "\$/.+" in invalid format because ref is missing' -ignore 'reusable workflow call "\$/.+" at "uses" is not following the format'
+
+    # every action ref is pinned in actions.lock, and no tag moved.
+    # Needs GH_TOKEN or a `gh auth login`, fails with "authentication token not found" otherwise.
+    # like this we get both the non-zero exit code, and the lockfile is updated.
+    # Moved tags are not auto-fixed, they need a reviewed `gh-actions-lock --relock`.
+    if ! gh-actions-lock --verify; then
+      gh-actions-lock
+      exit 1
+    fi
 
 # Format workspace Cargo.toml files with cargo-sort.
 [group('linting')]
@@ -158,6 +170,9 @@ lint-dependencies-udeps:
     #!/usr/bin/env bash
     set -euo pipefail
 
+    # Compile against committed query metadata without requiring a migrated DB.
+    export SQLX_OFFLINE=true
+
     # check unused deps with cargo udeps.
     # Optional, since udeps is much slower because it
     # needs to additionally compile the workspace with nightly
@@ -165,7 +180,8 @@ lint-dependencies-udeps:
     cargo +nightly udeps --workspace
 
     echo "check for unused dev dependencies"
-    cargo +nightly udeps --workspace --all-targets
+    # `testing` enables the benches that declare it in `required-features`
+    cargo +nightly udeps --workspace --all-targets --features testing
 
 # Lint frontend JavaScript and templates with ESLint.
 [group('linting')]

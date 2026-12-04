@@ -58,11 +58,12 @@ impl WebMetrics {
 ///
 /// Can be used like:
 /// ```text,ignore
-/// get(handler).route_layer(middleware::from_fn(|request, next| async {
-///     request_recorder(request, next, Some("static resource")).await
+/// get(handler).route_layer(middleware::from_fn_with_state(metrics, |State(metrics), request, next| async {
+///     request_recorder(metrics, request, next, Some("static resource")).await
 /// }))
 /// ```
 pub(crate) async fn request_recorder(
+    otel_metrics: Arc<WebMetrics>,
     request: AxumRequest,
     next: Next,
     route_name: Option<&str>,
@@ -74,12 +75,6 @@ pub(crate) async fn request_recorder(
     } else {
         Cow::Owned(request.uri().path().to_string())
     };
-
-    let otel_metrics = request
-        .extensions()
-        .get::<Arc<WebMetrics>>()
-        .expect("otel metrics missing in request extensions")
-        .clone();
 
     let start = Instant::now();
     let result = next.run(request).await;
@@ -126,7 +121,6 @@ mod tests {
                 "/crate/rcc/0.0.0/status.json",
                 "/crate/{name}/{version}/status.json",
             ),
-            ("/-/static/index.js", "static resource"),
             ("/-/static/menu.js", "static resource"),
             ("/-/static/keyboard.js", "static resource"),
             ("/-/static/source.js", "static resource"),
@@ -144,7 +138,7 @@ mod tests {
             ("/sitemap.xml", "/sitemap.xml"),
             (
                 "/-/sitemap/a/sitemap.xml",
-                "/-/sitemap/{letter}/sitemap.xml",
+                "/-/sitemap/{bucket}/sitemap.xml",
             ),
             ("/-/static/style.css", "static resource"),
             ("/-/static/vendored.css", "static resource"),
@@ -212,7 +206,7 @@ mod tests {
                 HashMap::from_iter(
                     vec![
                         ("/", 2),
-                        ("/-/sitemap/{letter}/sitemap.xml", 2),
+                        ("/-/sitemap/{bucket}/sitemap.xml", 2),
                         ("/crate/{name}/{version}", 4),
                         ("/crate/{name}/{version}/status.json", 2),
                         ("/releases", 2),
@@ -223,7 +217,7 @@ mod tests {
                         ("/releases/recent/{page}", 2),
                         ("/sitemap.xml", 2),
                         ("rustdoc page", 4),
-                        ("static resource", 16),
+                        ("static resource", 14),
                     ]
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))
@@ -255,7 +249,7 @@ mod tests {
                 HashMap::from_iter(
                     vec![
                         ("/", 2),
-                        ("/-/sitemap/{letter}/sitemap.xml", 2),
+                        ("/-/sitemap/{bucket}/sitemap.xml", 2),
                         ("/crate/{name}/{version}", 4),
                         ("/crate/{name}/{version}/status.json", 2),
                         ("/releases", 2),
@@ -266,7 +260,7 @@ mod tests {
                         ("/releases/recent/{page}", 2),
                         ("/sitemap.xml", 2),
                         ("rustdoc page", 4),
-                        ("static resource", 16),
+                        ("static resource", 14),
                     ]
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))

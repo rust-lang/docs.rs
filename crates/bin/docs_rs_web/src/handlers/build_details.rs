@@ -10,10 +10,10 @@ use crate::{
 };
 use anyhow::Context as _;
 use askama::Template;
-use axum::{extract::Extension, response::IntoResponse};
+use axum::{extract::State, response::IntoResponse};
 use chrono::{DateTime, Utc};
 use docs_rs_storage::AsyncStorage;
-use docs_rs_types::{BuildId, BuildStatus};
+use docs_rs_types::{BuildId, BuildStatus, RustcVersion};
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuildDetails {
     id: BuildId,
-    rustc_version: Option<String>,
+    rustc_version: Option<RustcVersion>,
     docsrs_version: Option<String>,
     build_status: BuildStatus,
     build_time: Option<DateTime<Utc>>,
@@ -60,7 +60,7 @@ pub(crate) async fn build_details_handler(
     params: RustdocParams,
     Path(build_params): Path<BuildDetailsParams>,
     mut conn: DbConnection,
-    Extension(storage): Extension<Arc<AsyncStorage>>,
+    State(storage): State<Arc<AsyncStorage>>,
 ) -> AxumResult<impl IntoResponse> {
     let id = build_params
         .id
@@ -85,7 +85,7 @@ pub(crate) async fn build_details_handler(
 
     let row = sqlx::query!(
         r#"SELECT
-             builds.rustc_version,
+             builds.rustc_version as "rustc_version: RustcVersion",
              builds.docsrs_version,
              builds.build_status as "build_status: BuildStatus",
              COALESCE(builds.build_finished, builds.build_started) as build_time,
@@ -185,7 +185,7 @@ pub(crate) async fn build_details_handler(
 
         let file_content = if let Some(ref filename) = current_filename {
             let file = File::from_path(&storage, &format!("{prefix}{filename}")).await?;
-            String::from_utf8(file.0.content).context("non utf8")?
+            String::from_utf8(file.0.content.into()).context("non utf8")?
         } else {
             "".to_string()
         };

@@ -7,10 +7,11 @@ use crate::{
     match_release::match_version,
     metadata::MetaData,
     page::templates::{RenderBrands, RenderRegular, RenderSolid, filters},
+    search_indexing::SearchIndexing,
 };
 use anyhow::{Result, anyhow};
 use askama::Template;
-use axum::{Json, extract::Extension, response::IntoResponse};
+use axum::{Json, extract::State, response::IntoResponse};
 use axum_extra::{
     TypedHeader,
     headers::{Authorization, authorization::Bearer},
@@ -20,15 +21,14 @@ use constant_time_eq::constant_time_eq;
 use docs_rs_build_limits::Limits;
 use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_MANUAL_FROM_CRATES_IO};
 use docs_rs_context::Context;
-use docs_rs_headers::CanonicalUrl;
-use docs_rs_types::{BuildId, BuildStatus, Duration, KrateName, ReqVersion, Version};
+use docs_rs_types::{BuildId, BuildStatus, Duration, KrateName, RustcVersion, Version};
 use http::StatusCode;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Build {
     id: BuildId,
-    pub rustc_version: Option<String>,
+    pub rustc_version: Option<RustcVersion>,
     docsrs_version: Option<String>,
     pub build_status: BuildStatus,
     pub build_time: Option<DateTime<Utc>>,
@@ -44,7 +44,6 @@ struct BuildsPage {
     metadata: MetaData,
     builds: Vec<Build>,
     limits: Limits,
-    canonical_url: CanonicalUrl,
     params: RustdocParams,
 }
 
@@ -59,7 +58,7 @@ impl BuildsPage {
 pub(crate) async fn build_list_handler(
     params: RustdocParams,
     mut conn: DbConnection,
-    Extension(context): Extension<Arc<Context>>,
+    State(context): State<Arc<Context>>,
 ) -> AxumResult<impl IntoResponse> {
     let version = match_version(&mut conn, params.name(), params.req_version())
         .await?
@@ -85,20 +84,17 @@ pub(crate) async fn build_list_handler(
     .await?;
     let params = params.apply_metadata(&metadata);
 
-    Ok(BuildsPage {
-        metadata,
-        builds: get_builds(&mut conn, params.name(), &version).await?,
-        limits: Limits::for_crate(context.config().build_limits()?, &mut conn, params.name())
-            .await?,
-        canonical_url: CanonicalUrl::from_uri(
-            params
-                .clone()
-                .with_req_version(&ReqVersion::Latest)
-                .builds_url(),
-        ),
-        params,
-    }
-    .into_response())
+    Ok((
+        SearchIndexing::latest_only(params.req_version().is_latest()),
+        BuildsPage {
+            metadata,
+            builds: get_builds(&mut conn, params.name(), &version).await?,
+            limits: Limits::for_crate(context.config().build_limits()?, &mut conn, params.name())
+                .await?,
+            params,
+        },
+    )
+        .into_response())
 }
 
 async fn crate_version_exists(
@@ -145,8 +141,8 @@ async fn build_trigger_check(
 pub(crate) async fn build_trigger_rebuild_handler(
     Path((name, version)): Path<(KrateName, Version)>,
     mut conn: DbConnection,
-    Extension(build_queue): Extension<Arc<AsyncBuildQueue>>,
-    Extension(config): Extension<Arc<Config>>,
+    State(build_queue): State<Arc<AsyncBuildQueue>>,
+    State(config): State<Arc<Config>>,
     opt_auth_header: Option<TypedHeader<Authorization<Bearer>>>,
 ) -> JsonAxumResult<impl IntoResponse> {
     let expected_token =
@@ -188,7 +184,7 @@ pub(super) async fn get_builds(
         Build,
         r#"SELECT
             builds.id as "id: BuildId",
-            builds.rustc_version,
+            builds.rustc_version as "rustc_version: RustcVersion",
             builds.docsrs_version,
             CASE
                 WHEN builds.build_status = 'success'::build_status THEN
@@ -303,18 +299,18 @@ mod tests {
                 .version("0.1.0")
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2019-01-01)")
+                        .rustc_version_date(2019, 1, 1)
                         .docsrs_version("docs.rs 1.0.0"),
                     FakeBuild::default()
                         .successful(false)
-                        .rustc_version("rustc (blabla 2020-01-01)")
+                        .rustc_version_date(2020, 1, 1)
                         .docsrs_version("docs.rs 2.0.0"),
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2021-01-01)")
+                        .rustc_version_date(2021, 1, 1)
                         .docsrs_version("docs.rs 3.0.0"),
                     FakeBuild::default()
                         .build_status(BuildStatus::InProgress)
-                        .rustc_version("rustc (blabla 2022-01-01)")
+                        .rustc_version_date(2022, 1, 1)
                         .docsrs_version("docs.rs 4.0.0"),
                 ])
                 .create()
@@ -330,12 +326,21 @@ mod tests {
                 .map(|row| row.text_contents())
                 .collect();
 
-            assert!(rows[0].contains("rustc (blabla 2021-01-01)"));
+            assert!(rows[0].contains("2.0.0-nightly (2021-01-01)"));
             assert!(rows[0].contains("docs.rs 3.0.0"));
-            assert!(rows[1].contains("rustc (blabla 2020-01-01)"));
+            assert!(rows[1].contains("2.0.0-nightly (2020-01-01)"));
             assert!(rows[1].contains("docs.rs 2.0.0"));
-            assert!(rows[2].contains("rustc (blabla 2019-01-01)"));
+            assert!(rows[2].contains("2.0.0-nightly (2019-01-01)"));
             assert!(rows[2].contains("docs.rs 1.0.0"));
+
+            // the full version string is still available as tooltip
+            let first_version = page
+                .select_first("ul > li a.release div[title]")
+                .expect("rustc version with title");
+            assert_eq!(
+                first_version.attributes.borrow().get("title"),
+                Some("rustc 2.0.0-nightly (000000000 2021-01-01)")
+            );
 
             Ok(())
         });
@@ -346,7 +351,7 @@ mod tests {
         async_wrapper(|env| async move {
             // Use a specific memory value: 256 MiB = 256 * 1024 * 1024 = 268435456 bytes
             // filesizeformat uses decimal (1000-based), so this will display as ~268.43 MB
-            let test_memory_bytes: u64 = 256 * 1024 * 1024;
+            let test_memory_bytes = ByteSize::mib(256);
 
             env.fake_release()
                 .await
@@ -354,7 +359,7 @@ mod tests {
                 .version("0.1.0")
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2019-01-01)")
+                        .rustc_version_date(2019, 1, 1)
                         .docsrs_version("docs.rs 1.0.0")
                         .memory_peak(test_memory_bytes),
                 ])
@@ -644,7 +649,7 @@ mod tests {
                 .version(V1)
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2019-01-01)")
+                        .rustc_version_date(2019, 1, 1)
                         .docsrs_version("docs.rs 1.0.0"),
                 ])
                 .create()
@@ -656,7 +661,7 @@ mod tests {
                 .version(V2)
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2019-01-01)")
+                        .rustc_version_date(2019, 1, 1)
                         .docsrs_version("docs.rs 1.0.0"),
                 ])
                 .create()
@@ -691,7 +696,7 @@ mod tests {
                 .version(V1)
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2019-01-01)")
+                        .rustc_version_date(2019, 1, 1)
                         .docsrs_version("docs.rs 1.0.0"),
                 ])
                 .create()
@@ -716,7 +721,7 @@ mod tests {
                 .version("0.1.0")
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version("rustc (blabla 2019-01-01)")
+                        .rustc_version_date(2019, 1, 1)
                         .docsrs_version("docs.rs 1.0.0"),
                 ])
                 .create()
@@ -860,5 +865,30 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn only_latest_is_indexed() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("foo")
+                .version("0.1.0")
+                .create()
+                .await?;
+            let web = env.web_app().await;
+
+            let response = web.get("/crate/foo/0.1.0/builds").await?;
+            assert!(response.status().is_success());
+            assert_eq!(response.headers().get("x-robots-tag").unwrap(), "noindex");
+            assert!(!response.text().await?.contains("rel=\"canonical\""));
+
+            let response = web.get("/crate/foo/latest/builds").await?;
+            assert!(response.status().is_success());
+            assert!(response.headers().get("x-robots-tag").is_none());
+            assert!(!response.text().await?.contains("rel=\"canonical\""));
+
+            Ok(())
+        })
     }
 }

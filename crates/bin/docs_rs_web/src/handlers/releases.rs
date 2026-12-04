@@ -9,17 +9,20 @@ use crate::{
     impl_axum_webpage,
     match_release::match_version,
     metrics::WebMetrics,
+    middleware::csp::Csp,
     page::templates::{RenderBrands, RenderRegular, RenderSolid, filters},
 };
 use anyhow::{Context as _, Result, anyhow};
 use askama::Template;
 use axum::{
-    extract::{Extension, Query},
+    Extension,
+    extract::{Query, State},
     response::{IntoResponse, Response as AxumResponse},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as b64};
 use chrono::{DateTime, Utc};
 use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_CONTINUOUS, QueuedCrate};
+use docs_rs_database::service_config::{ConfigName, DocumentationStatistics, get_config};
 use docs_rs_registry_api::{self as registry_api, RegistryApi};
 use docs_rs_types::{Duration, KrateName, ReqVersion, Version};
 use docs_rs_uri::encode_url_path;
@@ -34,6 +37,7 @@ use std::{
 };
 use strum::IntoEnumIterator;
 use tracing::{error, trace, warn};
+use url::Url;
 
 /// Number of release in home page
 const RELEASES_IN_HOME: i64 = 15;
@@ -275,6 +279,7 @@ async fn get_search_results(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HomePage {
     recent_releases: Vec<Release>,
+    documentation_statistics: Option<DocumentationStatistics>,
 }
 
 impl_axum_webpage! {
@@ -284,7 +289,7 @@ impl_axum_webpage! {
 
 pub(crate) async fn home_page(
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     let recent_releases = get_releases(
@@ -297,8 +302,13 @@ pub(crate) async fn home_page(
         &requested_host,
     )
     .await?;
+    let documentation_statistics: Option<DocumentationStatistics> =
+        get_config(&mut conn, ConfigName::DocumentationStatistics).await?;
 
-    Ok(HomePage { recent_releases })
+    Ok(HomePage {
+        recent_releases,
+        documentation_statistics,
+    })
 }
 
 #[derive(Template)]
@@ -315,7 +325,7 @@ impl_axum_webpage! {
 
 pub(crate) async fn releases_feed_handler(
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     let recent_releases = get_releases(
@@ -382,10 +392,14 @@ pub(crate) async fn releases_handler(
     conn: &mut sqlx::PgConnection,
     page: Option<i64>,
     release_type: ReleaseType,
+    max_page: i64,
     config: &Arc<Config>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse + use<>> {
     let page_number = page.unwrap_or(1);
+    if !(1..=max_page).contains(&page_number) {
+        return Err(AxumNope::ResourceNotFound);
+    }
 
     let (description, release_order, latest_only) = match release_type {
         ReleaseType::Recent => ("Recently uploaded crates", Order::ReleaseTime, false),
@@ -419,7 +433,7 @@ pub(crate) async fn releases_handler(
 
     // Show next and previous page buttons
     let (show_next_page, show_previous_page) = (
-        releases.len() == RELEASES_IN_RELEASES as usize,
+        page_number < max_page && releases.len() == RELEASES_IN_RELEASES as usize,
         page_number != 1,
     );
 
@@ -440,13 +454,14 @@ pub(crate) async fn releases_handler(
 pub(crate) async fn recent_releases_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::Recent,
+        config.release_lists_max_page,
         &config,
         requested_host,
     )
@@ -456,13 +471,14 @@ pub(crate) async fn recent_releases_handler(
 pub(crate) async fn releases_by_stars_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::Stars,
+        config.release_lists_max_page,
         &config,
         requested_host,
     )
@@ -472,13 +488,14 @@ pub(crate) async fn releases_by_stars_handler(
 pub(crate) async fn releases_recent_failures_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::RecentFailures,
+        config.release_lists_max_page,
         &config,
         requested_host,
     )
@@ -488,13 +505,14 @@ pub(crate) async fn releases_recent_failures_handler(
 pub(crate) async fn releases_failures_by_stars_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::Failures,
+        config.release_lists_max_page,
         &config,
         requested_host,
     )
@@ -605,9 +623,9 @@ impl_axum_webpage! {
 
 pub(crate) async fn search_handler(
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
-    Extension(registry): Extension<Arc<RegistryApi>>,
-    Extension(otel_metrics): Extension<Arc<WebMetrics>>,
+    State(config): State<Arc<Config>>,
+    State(registry): State<Arc<RegistryApi>>,
+    State(otel_metrics): State<Arc<WebMetrics>>,
     Query(mut query_params): Query<HashMap<String, String>>,
     requested_host: RequestedHost,
 ) -> AxumResult<AxumResponse> {
@@ -852,6 +870,7 @@ struct BuildQueuePage {
     in_progress_builds: Vec<InProgressBuild>,
     expand_rebuild_queue: bool,
     show_length_warning: bool,
+    graph_urls: Vec<Url>,
 }
 
 impl_axum_webpage! { BuildQueuePage }
@@ -870,9 +889,10 @@ pub(crate) struct BuildQueueParams {
 }
 
 pub(crate) async fn build_queue_handler(
-    Extension(build_queue): Extension<Arc<AsyncBuildQueue>>,
+    State(config): State<Arc<Config>>,
+    State(build_queue): State<Arc<AsyncBuildQueue>>,
+    Extension(csp): Extension<Arc<Csp>>,
     mut conn: DbConnection,
-    Extension(config): Extension<Arc<Config>>,
     Query(params): Query<BuildQueueParams>,
 ) -> AxumResult<impl IntoResponse> {
     let in_progress_builds: Vec<_> = sqlx::query_as!(
@@ -933,6 +953,10 @@ pub(crate) async fn build_queue_handler(
         }
     });
 
+    for url in &config.build_queue_graph_urls {
+        csp.allow_frame(url);
+    }
+
     Ok(BuildQueuePage {
         description: "crate documentation scheduled to build & deploy",
         queue,
@@ -940,6 +964,7 @@ pub(crate) async fn build_queue_handler(
         in_progress_builds,
         expand_rebuild_queue: params.expand.is_some(),
         show_length_warning,
+        graph_urls: config.build_queue_graph_urls.clone(),
     })
 }
 
@@ -956,6 +981,7 @@ mod tests {
     use docs_rs_database::releases::{
         finish_build, initialize_build, initialize_crate, initialize_release,
     };
+    use docs_rs_database::service_config::set_config;
     use docs_rs_registry_api::{CrateOwner, OwnerKind, SearchQuery, testing::TestRegistry};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
     use docs_rs_types::{
@@ -967,6 +993,42 @@ mod tests {
     use std::collections::HashSet;
     use std::str::FromStr;
     use test_case::test_case;
+
+    #[test_case(0)]
+    #[test_case(1)]
+    #[test_case(3)]
+    fn test_build_queue_optional_graphs(count: usize) {
+        let urls: Vec<url::Url> = (0..count)
+            .map(|index| {
+                format!("https://app.datadoghq.com/graph/embed?token={index}&legend=true")
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let mut page = BuildQueuePage {
+            description: "test",
+            queue: Vec::new(),
+            rebuild_queue: Vec::new(),
+            in_progress_builds: Vec::new(),
+            expand_rebuild_queue: false,
+            show_length_warning: false,
+            graph_urls: urls.clone(),
+        };
+        let html =
+            kuchikiki::parse_html().one(page.render_with_csp_nonce("test-nonce".into()).unwrap());
+        let frames: Vec<_> = html
+            .select(".build-queue-metrics iframe")
+            .unwrap()
+            .collect();
+        assert_eq!(frames.len(), count);
+        for (frame, url) in frames.iter().zip(&urls) {
+            assert_eq!(frame.attributes.borrow().get("src"), Some(url.as_str()));
+        }
+        assert_eq!(
+            html.select(".build-queue-layout").unwrap().count(),
+            usize::from(count > 0)
+        );
+    }
 
     #[test]
     fn test_release_list_with_incomplete_release_and_successful_build() {
@@ -980,9 +1042,10 @@ mod tests {
             finish_build(
                 &mut conn,
                 build_id,
-                "rustc-version",
+                &"rustc 1.0.0-nightly (blabla 2022-01-01)".parse()?,
                 "docs.rs 4.0.0",
                 BuildStatus::Success,
+                None,
                 None,
                 None,
                 None::<&SimpleBuildError>,
@@ -1045,7 +1108,7 @@ mod tests {
                 .builds(vec![
                     FakeBuild::default()
                         .build_status(BuildStatus::InProgress)
-                        .rustc_version("rustc (blabla 2022-01-01)")
+                        .rustc_version_date(2022, 1, 1)
                         .docsrs_version("docs.rs 4.0.0"),
                 ])
                 .create()
@@ -1494,7 +1557,7 @@ mod tests {
             .builds(vec![
                 FakeBuild::default()
                     .build_status(BuildStatus::InProgress)
-                    .rustc_version("rustc (blabla 2022-01-01)")
+                    .rustc_version_date(2022, 1, 1)
                     .docsrs_version("docs.rs 4.0.0"),
             ])
             .create()
@@ -1942,7 +2005,7 @@ mod tests {
                 .builds(vec![
                     FakeBuild::default()
                         .build_status(BuildStatus::InProgress)
-                        .rustc_version("rustc (blabla 2022-01-01)")
+                        .rustc_version_date(2022, 1, 1)
                         .docsrs_version("docs.rs 4.0.0"),
                 ])
                 .create()
@@ -2080,6 +2143,7 @@ mod tests {
     fn home_page_description_title_escapes_quotes() {
         let description = r#"A "quoted" crate description"#;
         let mut page = HomePage {
+            documentation_statistics: None,
             recent_releases: vec![Release {
                 name: FOO,
                 version: V1,
@@ -2102,6 +2166,57 @@ mod tests {
             description_element.attributes.borrow().get("title"),
             Some(description),
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn home_page_shows_cached_documentation_statistics() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let mut conn = env.async_conn().await?;
+        set_config(
+            &mut conn,
+            ConfigName::DocumentationStatistics,
+            DocumentationStatistics::new_at(
+                1_234_567_890,
+                Utc.with_ymd_and_hms(2020, 1, 2, 3, 4, 5).unwrap(),
+            ),
+        )
+        .await?;
+        drop(conn);
+
+        let response = env.web_app().await.assert_success("/").await?;
+        let html = kuchikiki::parse_html().one(response.text().await?);
+        let statistics = html.select_first(".documentation-statistics").unwrap();
+        assert_eq!(
+            statistics.attributes.borrow().get("title"),
+            Some("Last updated: Jan 02, 2020"),
+        );
+        assert_eq!(
+            statistics
+                .as_node()
+                .select_first(".documentation-file-count")
+                .unwrap()
+                .text_contents(),
+            "1,234,567,890",
+        );
+        assert_eq!(
+            statistics
+                .as_node()
+                .select_first(".documentation-statistics-label")
+                .unwrap()
+                .text_contents(),
+            "Documentation files hosted",
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn home_page_without_documentation_statistics() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env.web_app().await.assert_success("/").await?;
+        let html = kuchikiki::parse_html().one(response.text().await?);
+        assert!(html.select_first(".documentation-statistics").is_err());
+        assert!(html.select_first(".landing-search-form").is_ok());
+        Ok(())
     }
 
     #[test]
@@ -2316,6 +2431,52 @@ mod tests {
 
             Ok(())
         });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn release_lists_respect_configured_page_limit() -> Result<()> {
+        let config = Config::builder()
+            .test_config()?
+            .release_lists_max_page(1)
+            .build();
+        let env = TestEnvironment::builder().config(config).build().await?;
+
+        for i in 0..RELEASES_IN_RELEASES {
+            env.fake_release()
+                .await
+                .name("paginated")
+                .version(format!("0.0.{i}"))
+                .create()
+                .await?;
+        }
+
+        let web = env.web_app().await;
+        let page = kuchikiki::parse_html().one(
+            web.assert_success("/releases/recent/1")
+                .await?
+                .text()
+                .await?,
+        );
+        assert_eq!(
+            page.select(".recent-releases-container > ul > li")
+                .unwrap()
+                .count(),
+            RELEASES_IN_RELEASES as usize
+        );
+        assert_eq!(page.select("div.pagination > a").unwrap().count(), 0);
+
+        for path in [
+            "/releases/recent/2",
+            "/releases/stars/2",
+            "/releases/recent-failures/2",
+            "/releases/failures/2",
+            "/releases/recent/0",
+            "/releases/recent/9223372036854775807",
+        ] {
+            web.assert_not_found(path).await?;
+        }
+
+        Ok(())
     }
 
     #[test]

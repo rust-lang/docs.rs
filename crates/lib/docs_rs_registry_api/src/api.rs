@@ -6,6 +6,7 @@ use crate::{
         ApiErrors, CrateData, CrateOwner, OwnerKind, ReleaseData, Search, SearchCursor,
         SearchResponse,
     },
+    retry::RegistryApiRetryStrategy,
 };
 use anyhow::Context as _;
 use docs_rs_crate_archive::{SourceDir, unpack_crate_archive};
@@ -13,7 +14,7 @@ use docs_rs_opentelemetry::AnyMeterProvider;
 use docs_rs_types::{KrateName, Version};
 use docs_rs_utils::{APP_USER_AGENT, spawn_blocking};
 use futures_util::StreamExt as _;
-use reqwest::header::ACCEPT;
+use reqwest::header::{ACCEPT, HeaderName, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -21,6 +22,9 @@ use std::{ffi::OsStr, fmt, io, path::Path};
 use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _};
 use tracing::instrument;
 use url::Url;
+
+pub(crate) const DOCSRS_AUTHORIZATION: HeaderName =
+    HeaderName::from_static("x-docsrs-authorization");
 
 /// Send a `crates_index` request via reqwest.
 ///
@@ -101,6 +105,7 @@ async fn fetch_index_config(
 pub struct RegistryApi {
     index_config: crates_index::IndexConfig,
     api_base: Url,
+    api_token: Option<HeaderValue>,
     pub(crate) sparse_index: crates_index::SparseIndex,
     client: ClientWithMiddleware,
     metrics: RegistryApiMetrics,
@@ -114,6 +119,7 @@ impl RegistryApi {
         Self::new(
             config.sparse_index_host.clone(),
             config.crates_io_api_call_retries,
+            config.api_token.clone(),
             None,
             meter_provider,
         )
@@ -128,6 +134,7 @@ impl RegistryApi {
     pub(crate) async fn new(
         sparse_base: Url,
         max_retries: u32,
+        api_token: Option<HeaderValue>,
         cargo_home: Option<&Path>,
         meter_provider: &AnyMeterProvider,
     ) -> Result<Self> {
@@ -137,8 +144,9 @@ impl RegistryApi {
                 .gzip(true)
                 .build()?,
         )
-        .with(RetryTransientMiddleware::new_with_policy(
+        .with(RetryTransientMiddleware::new_with_policy_and_strategy(
             ExponentialBackoff::builder().build_with_max_retries(max_retries),
+            RegistryApiRetryStrategy,
         ))
         .build();
 
@@ -152,6 +160,7 @@ impl RegistryApi {
         let index_config = fetch_index_config(&sparse_index, &client, &metrics).await?;
 
         Ok(Self {
+            api_token,
             api_base: index_config
                 .api
                 .as_deref()
@@ -291,20 +300,23 @@ impl RegistryApi {
     /// when the response has the crates.io error format.
     ///
     /// We treat 5xx errors just as text, not knowing where they were raised.
-    /// For 4xx errors we try to parse the the JSON error description.
+    /// For 4xx errors we try to parse the JSON error description.
     async fn api_request<T>(&self, operation: Operation, url: impl reqwest::IntoUrl) -> Result<T>
     where
         T: DeserializeOwned,
     {
+        let mut request = self
+            .client
+            .get(url)
+            .header(ACCEPT, mime::APPLICATION_JSON.as_ref());
+
+        if let Some(token) = &self.api_token {
+            request = request.header(DOCSRS_AUTHORIZATION, token);
+        }
+
         let response = self
             .metrics
-            .record_request(
-                operation,
-                self.client
-                    .get(url)
-                    .header(ACCEPT, mime::APPLICATION_JSON.as_ref())
-                    .send(),
-            )
+            .record_request(operation, request.send())
             .await?;
         let status = response.status();
 
@@ -435,7 +447,7 @@ mod tests {
     use super::*;
     use crate::{
         models::{ApiError, SearchCrate, SearchMeta, SearchQuery, SearchSort},
-        testing::TestRegistry,
+        testing::{TestRegistry, registry_entry},
     };
     use chrono::{DateTime, Utc};
     use crates_index::IndexConfig;
@@ -445,20 +457,6 @@ mod tests {
     use serde::Serialize;
     use test_case::test_case;
     use tokio::fs;
-
-    const CHECKSUM: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-
-    fn sparse_entry(version: &Version, pubtime: Option<&str>, yanked: bool) -> serde_json::Value {
-        serde_json::json!({
-            "name": KRATE.as_str(),
-            "vers": version.to_string(),
-            "pubtime": pubtime,
-            "deps": [],
-            "cksum": CHECKSUM,
-            "features": {},
-            "yanked": yanked,
-        })
-    }
 
     async fn test_search(body: impl Serialize) -> Result<Search> {
         let env = TestRegistry::new().await?;
@@ -484,6 +482,60 @@ mod tests {
         env.mock_index_response(&KRATE, payload).await;
 
         env.api().get_release_data(&KRATE, version).await
+    }
+
+    #[tokio::test]
+    #[test_case(None; "without token")]
+    #[test_case(Some("registry-token"); "with token")]
+    async fn test_registry_authentication(token: Option<&str>) -> anyhow::Result<()> {
+        let env = TestRegistry::builder()
+            .maybe_token(token.map(HeaderValue::from_str).transpose()?)
+            .build()
+            .await?;
+
+        let owner = CrateOwner {
+            avatar: "avatar".into(),
+            login: "owner".into(),
+            kind: OwnerKind::User,
+        };
+
+        env.create_api_mock("/api/v1/crates/krate/owners", |mock| {
+            mock.with_status(200)
+                .with_header(CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                .with_body(
+                    serde_json::json!({
+                        "users": [owner.clone()]
+                    })
+                    .to_string(),
+                )
+        })
+        .await;
+
+        let query = SearchQuery::from("foo");
+        env.mock_search(query.clone())
+            .crate_names(["foo"])
+            .create()
+            .await;
+        env.mock_index_response(&KRATE, [registry_entry(&KRATE, &V1, None, false)])
+            .await;
+        env.mock_download(&KRATE, &V1, Vec::new()).await;
+
+        assert!(env.api().get_crate_from_index(&KRATE).await?.is_some());
+        assert_eq!(
+            env.api().search(&query).await?.crates,
+            vec![SearchCrate { name: "foo".into() }]
+        );
+        assert_eq!(env.api().get_crate_data(&KRATE).await?.owners, vec![owner]);
+
+        // The mock archive is empty; only the download request matters here.
+        assert!(
+            env.api()
+                .download_and_extract_source(&KRATE, &V1)
+                .await
+                .is_err()
+        );
+        env.assert_mocks().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -770,11 +822,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_search_does_not_retry_rate_limit() -> Result<()> {
+        let env = TestRegistry::builder().retries(2u32).build().await?;
+        env.create_api_mock("/api/v1/crates?q=foo", |mock| {
+            mock.with_status(StatusCode::TOO_MANY_REQUESTS.as_u16().into())
+                .expect(1)
+        })
+        .await;
+
+        assert!(matches!(
+            env.api().search(&SearchQuery::from("foo")).await.unwrap_err(),
+            Error::CrateIoError(status, _) if status == StatusCode::TOO_MANY_REQUESTS
+        ));
+        env.assert_mocks().await;
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_get_release_ok() -> Result<()> {
         let release_data = test_get_release(
             [
-                sparse_entry(&V1, Some("2024-01-01T00:00:00Z"), false),
-                sparse_entry(&V2, Some("2024-01-02T00:00:00Z"), true),
+                registry_entry(&KRATE, &V1, Some("2024-01-01T00:00:00Z"), false),
+                registry_entry(&KRATE, &V2, Some("2024-01-02T00:00:00Z"), true),
             ],
             &V1,
         )
@@ -800,8 +870,8 @@ mod tests {
     async fn test_get_release_without_pubtime() -> Result<()> {
         let release_data = test_get_release(
             [
-                sparse_entry(&V1, None, false),
-                sparse_entry(&V2, Some("2024-01-02T00:00:00Z"), true),
+                registry_entry(&KRATE, &V1, None, false),
+                registry_entry(&KRATE, &V2, Some("2024-01-02T00:00:00Z"), true),
             ],
             &V1,
         )
@@ -823,7 +893,12 @@ mod tests {
     async fn test_get_release_not_found_other_version() -> Result<()> {
         assert!(
             test_get_release(
-                [sparse_entry(&V1, Some("2024-01-01T00:00:00Z"), false)],
+                [registry_entry(
+                    &KRATE,
+                    &V1,
+                    Some("2024-01-01T00:00:00Z"),
+                    false
+                )],
                 &V2,
             )
             .await?
@@ -847,7 +922,12 @@ mod tests {
         let env = TestRegistry::new().await?;
         env.mock_index_response(
             &KRATE,
-            [sparse_entry(&V1, Some("2024-01-01T00:00:00Z"), false)],
+            [registry_entry(
+                &KRATE,
+                &V1,
+                Some("2024-01-01T00:00:00Z"),
+                false,
+            )],
         )
         .await;
 
@@ -908,12 +988,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_release_yanked_and_invalid_pubtime() -> Result<()> {
-        let data = test_get_release([sparse_entry(&V1, Some("invalid"), true)], &V1).await;
+        let data =
+            test_get_release([registry_entry(&KRATE, &V1, Some("invalid"), true)], &V1).await;
         assert!(matches!(data.unwrap_err(), Error::Other(_)));
 
-        let data = test_get_release([sparse_entry(&V1, Some("2024-01-01T00:00:00Z"), true)], &V1)
-            .await?
-            .unwrap();
+        let data = test_get_release(
+            [registry_entry(
+                &KRATE,
+                &V1,
+                Some("2024-01-01T00:00:00Z"),
+                true,
+            )],
+            &V1,
+        )
+        .await?
+        .unwrap();
         assert!(data.yanked);
         Ok(())
     }
@@ -950,6 +1039,7 @@ mod tests {
         let err = RegistryApi::new(
             "https://index.example".parse().unwrap(),
             0,
+            None,
             Some(cargo_home.path()),
             docs_rs_opentelemetry::testing::TestMetrics::new().provider(),
         )

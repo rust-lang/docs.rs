@@ -5,6 +5,8 @@
     clippy::result_large_err,
 )]
 
+#[cfg(feature = "testing")]
+pub mod bench;
 mod cache;
 mod config;
 mod context;
@@ -18,6 +20,8 @@ mod metrics;
 pub(crate) mod middleware;
 mod page;
 mod routes;
+mod search_indexing;
+mod state;
 #[cfg(test)]
 pub(crate) mod testing;
 mod utils;
@@ -28,3 +32,4 @@ pub use docs_rs_build_limits::DEFAULT_MAX_TARGETS;
 pub use docs_rs_utils::{APP_USER_AGENT, BUILD_VERSION, RUSTDOC_STATIC_STORAGE_PREFIX};
 pub use font_awesome_as_a_crate::icons;
 pub use handlers::run_web_server;
+pub(crate) use handlers::statics::STATIC_ASSET_HASH;

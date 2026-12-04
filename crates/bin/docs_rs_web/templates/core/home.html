@@ -27,6 +27,15 @@ centered
                 </button>
             </div>
         </form>
+        {% if let Some(stats) = documentation_statistics %}
+            <div class="documentation-statistics" title="Last updated: {{ (&stats.last_updated())|timeformat }}">
+                <div>
+                    <strong class="documentation-file-count">{{ stats.documentation_file_count()|thousands }}</strong>
+                    <span class="documentation-statistics-label">Documentation files hosted</span>
+                </div>
+                {{ crate::icons::IconFileLines.render_regular(false, false, "documentation-statistics-icon") }}
+            </div>
+        {% endif %}
     </div>
 
     <div class="container">
@@ -78,5 +87,5 @@ centered
 {%- endblock body -%}
 
 {%- block javascript -%}
-    <script nonce="{{ csp_nonce }}" type="text/javascript" src="/-/static/keyboard.js?{{ build_slug }}"></script>
+    <script nonce="{{ csp_nonce }}" type="text/javascript" src="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/keyboard.js"></script>
 {%- endblock javascript -%}
