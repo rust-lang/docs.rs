@@ -15,9 +15,9 @@ define-function: (
         wait-for-attribute: (|selector|, {"class": "svg-clipboard"})
         assert-text: (|selector|, "")
         // FIXME: bug in browser-ui-test: https://github.com/GuillaumeGomez/browser-UI-test/issues/774
-        if: (|check_clipboard|, block {
+        if (|check_clipboard|) {
             assert-clipboard: ("sysinfo = ", CONTAINS)
-        })
+        }
     },
 )
 
