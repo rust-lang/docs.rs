@@ -1,7 +1,7 @@
 use crate::Krate;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
-use docs_rs_types::{BuildStatus, CrateId, KrateName, ReleaseId, Version};
+use chrono::{DateTime, NaiveDate, Utc};
+use docs_rs_types::{BuildId, BuildStatus, CrateId, KrateName, ReleaseId, Version};
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -37,6 +37,17 @@ impl Release {
     pub fn doc_targets(&self) -> Option<Vec<String>> {
         self.doc_targets.as_ref().map(parse_doc_targets)
     }
+}
+
+/// Release fields only the matched release needs, not every entry of a release list.
+///
+/// Used to create a `MetaData` object from `MatchedRelease`, so only contains missing
+/// fields.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ExtraMetadata {
+    pub description: Option<String>,
+    pub latest_build_id: Option<BuildId>,
+    pub rustc_nightly_date: Option<NaiveDate>,
 }
 
 pub fn parse_doc_targets(targets: &Value) -> Vec<String> {
@@ -88,7 +99,7 @@ pub async fn release_and_latest(
     conn: &mut sqlx::PgConnection,
     name: &KrateName,
     requested_version: Option<&Version>,
-) -> Result<Option<(Krate, Option<Release>, Option<Release>)>> {
+) -> Result<Option<(Krate, Option<(Release, ExtraMetadata)>, Option<Release>)>> {
     // same release columns as `releases_for_crate`
     let rows = sqlx::query!(
         r#"SELECT
@@ -104,10 +115,19 @@ pub async fn release_and_latest(
              releases.target_name,
              releases.default_target,
              releases.doc_targets,
-             COALESCE(releases.id = crates.latest_version_id, false) as "is_latest!"
+             COALESCE(releases.id = crates.latest_version_id, false) as "is_latest!",
+             releases.description,
+             builds.id as "latest_build_id?: BuildId",
+             builds.rustc_nightly_date as "rustc_nightly_date?"
          FROM crates
          INNER JOIN releases ON releases.crate_id = crates.id
          INNER JOIN release_build_status ON releases.id = release_build_status.rid
+         LEFT JOIN LATERAL (
+             SELECT id, rustc_nightly_date FROM builds
+             WHERE builds.rid = releases.id AND builds.build_status = 'success'
+             ORDER BY builds.build_finished
+             DESC LIMIT 1
+         ) AS builds ON true
          WHERE
              normalize_crate_name(crates.name) = normalize_crate_name($1) AND
              (releases.version = $2 OR releases.id = crates.latest_version_id)"#,
@@ -125,30 +145,42 @@ pub async fn release_and_latest(
         name: first.crate_name.clone(),
     };
 
-    let releases: Vec<Release> = rows
+    let releases: Vec<(Release, ExtraMetadata)> = rows
         .into_iter()
-        .map(|row| Release {
-            id: row.id,
-            version: row.version,
-            build_status: row.build_status,
-            yanked: row.yanked,
-            is_library: row.is_library,
-            rustdoc_status: row.rustdoc_status,
-            target_name: row.target_name,
-            default_target: row.default_target,
-            doc_targets: row.doc_targets,
-            release_time: row.release_time,
-            is_latest: row.is_latest,
+        .map(|row| {
+            (
+                Release {
+                    id: row.id,
+                    version: row.version,
+                    build_status: row.build_status,
+                    yanked: row.yanked,
+                    is_library: row.is_library,
+                    rustdoc_status: row.rustdoc_status,
+                    target_name: row.target_name,
+                    default_target: row.default_target,
+                    doc_targets: row.doc_targets,
+                    release_time: row.release_time,
+                    is_latest: row.is_latest,
+                },
+                ExtraMetadata {
+                    description: row.description,
+                    latest_build_id: row.latest_build_id,
+                    rustc_nightly_date: row.rustc_nightly_date,
+                },
+            )
         })
         .collect();
 
-    let latest_release = releases.iter().find(|release| release.is_latest).cloned();
-    let requested_release = match requested_version {
-        Some(version) => releases
-            .into_iter()
-            .find(|release| &release.version == version),
-        None => latest_release.clone(),
-    };
+    let latest_release = releases
+        .iter()
+        .find(|(release, _)| release.is_latest)
+        .map(|(release, _)| release.clone());
+    let requested_release = releases
+        .into_iter()
+        .find(|(release, _)| match requested_version {
+            Some(version) => &release.version == version,
+            None => release.is_latest,
+        });
     Ok(Some((krate, requested_release, latest_release)))
 }
 
@@ -343,7 +375,9 @@ mod tests {
                 name: stored
             }
         );
-        assert_eq!(release.unwrap().version, V1);
+        let (release, extra) = release.unwrap();
+        assert_eq!(release.version, V1);
+        assert_eq!(extra.latest_build_id, None);
         // no finished build, so there's no latest release
         assert!(latest.is_none());
 

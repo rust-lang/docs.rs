@@ -314,7 +314,7 @@ pub(crate) async fn rustdoc_redirector_handler(
         let inner_path = params.inner_path();
         // this URL is actually from a crate-internal path, serve it there instead
         return async {
-            let metadata = MetaData::from_matched_release(&mut conn, &matched_release).await?;
+            let metadata = matched_release.metadata();
 
             // NOTE: we want to give back the db connection to the pool
             // before we do the long S3 requests.
@@ -558,7 +558,7 @@ pub(crate) async fn rustdoc_html_server_handler(
         .into_response());
     }
 
-    let metadata = MetaData::from_matched_release(&mut conn, &matched_release).await?;
+    let metadata = matched_release.metadata();
 
     // NOTE: we want to give back the db connection to the pool
     // before we do the long S3 requests.
@@ -777,7 +777,7 @@ pub(crate) async fn target_redirect_handler(
         )?);
     }
 
-    let metadata = MetaData::from_matched_release(&mut conn, &matched_release).await?;
+    let metadata = matched_release.metadata();
 
     // NOTE: we want to give back the db connection to the pool
     // before we do the long S3 requests.

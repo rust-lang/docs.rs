@@ -162,15 +162,8 @@ pub(crate) async fn build_features_handler(
             )
         })?;
     let params = params.apply_matched_release(&matched_release);
+    let metadata = matched_release.metadata();
     let version = matched_release.into_version();
-
-    let metadata = MetaData::from_crate(
-        &mut conn,
-        params.name(),
-        &version,
-        Some(params.req_version().clone()),
-    )
-    .await?;
 
     let row = sqlx::query!(
         r#"

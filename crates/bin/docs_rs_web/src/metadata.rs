@@ -1,6 +1,3 @@
-use crate::{match_release::MatchedRelease, utils::get_correct_docsrs_style_file};
-use anyhow::{Context as _, Result};
-use docs_rs_database::crate_details::parse_doc_targets;
 use docs_rs_types::{BuildId, KrateName, ReqVersion, Version};
 use serde::Serialize;
 
@@ -28,108 +25,13 @@ pub(crate) struct MetaData {
     pub(crate) latest_build_id: Option<BuildId>,
 }
 
-impl MetaData {
-    pub(crate) async fn from_crate(
-        conn: &mut sqlx::PgConnection,
-        name: &KrateName,
-        version: &Version,
-        req_version: Option<ReqVersion>,
-    ) -> Result<MetaData> {
-        let row = sqlx::query!(
-            r#"SELECT
-                crates.name as "name: KrateName",
-                releases.version,
-                releases.description,
-                releases.target_name,
-                releases.rustdoc_status,
-                releases.default_target,
-                releases.doc_targets,
-                releases.yanked,
-                builds.id as "latest_build_id?: BuildId",
-                builds.rustc_nightly_date as "rustc_nightly_date?"
-            FROM releases
-            INNER JOIN crates ON crates.id = releases.crate_id
-            LEFT JOIN LATERAL (
-                SELECT * FROM builds
-                WHERE builds.rid = releases.id AND builds.build_status = 'success'
-                ORDER BY builds.build_finished
-                DESC LIMIT 1
-            ) AS builds ON true
-            WHERE crates.name = $1 AND releases.version = $2"#,
-            name as _,
-            version as _,
-        )
-        .fetch_one(&mut *conn)
-        .await
-        .context("error fetching crate metadata")?;
-
-        Ok(MetaData {
-            name: row.name,
-            version: version.clone(),
-            req_version: req_version.unwrap_or_else(|| ReqVersion::Exact(version.clone())),
-            description: row.description,
-            target_name: row.target_name,
-            rustdoc_status: row.rustdoc_status,
-            default_target: row.default_target,
-            doc_targets: row.doc_targets.as_ref().map(parse_doc_targets),
-            yanked: row.yanked,
-            rustdoc_css_file: row.rustc_nightly_date.map(get_correct_docsrs_style_file),
-            latest_build_id: row.latest_build_id,
-        })
-    }
-
-    /// Only fetches the description and the latest successful build,
-    /// the rest comes from the matched release.
-    pub(crate) async fn from_matched_release(
-        conn: &mut sqlx::PgConnection,
-        matched: &MatchedRelease,
-    ) -> Result<MetaData> {
-        let row = sqlx::query!(
-            r#"SELECT
-                releases.description,
-                builds.id as "latest_build_id?: BuildId",
-                builds.rustc_nightly_date as "rustc_nightly_date?"
-            FROM releases
-            LEFT JOIN LATERAL (
-                SELECT id, rustc_nightly_date FROM builds
-                WHERE builds.rid = releases.id AND builds.build_status = 'success'
-                ORDER BY builds.build_finished
-                DESC LIMIT 1
-            ) AS builds ON true
-            WHERE releases.id = $1"#,
-            matched.release.id as _,
-        )
-        .fetch_one(&mut *conn)
-        .await
-        .context("error fetching crate metadata")?;
-
-        let release = &matched.release;
-        Ok(MetaData {
-            name: matched
-                .corrected_name
-                .as_ref()
-                .unwrap_or(&matched.name)
-                .clone(),
-            version: release.version.clone(),
-            req_version: matched.req_version.clone(),
-            description: row.description,
-            target_name: release.target_name.clone(),
-            rustdoc_status: release.rustdoc_status,
-            default_target: release.default_target.clone(),
-            doc_targets: release.doc_targets(),
-            yanked: release.yanked,
-            rustdoc_css_file: row.rustc_nightly_date.map(get_correct_docsrs_style_file),
-            latest_build_id: row.latest_build_id,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::testing::TestEnvironment;
 
     use super::*;
     use crate::match_release::match_version;
+    use anyhow::Result;
     use docs_rs_test_fakes::FakeBuild;
     use docs_rs_types::{
         BuildStatus,
@@ -217,7 +119,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn metadata_from_crate() -> Result<()> {
+    async fn metadata_from_matched_release() -> Result<()> {
         let env = TestEnvironment::new().await?;
 
         env.fake_release()
@@ -228,8 +130,8 @@ mod tests {
             .await?;
 
         let mut conn = env.async_conn().await?;
-        let metadata =
-            MetaData::from_crate(&mut conn, &FOO, &V0_1, Some(ReqVersion::Latest)).await?;
+        let matched = match_version(&mut conn, &FOO, &ReqVersion::Latest).await?;
+        let metadata = matched.metadata();
         assert!(metadata.latest_build_id.is_some());
         assert_eq!(
             metadata,
@@ -268,14 +170,11 @@ mod tests {
             .await?;
 
         let mut conn = env.async_conn().await?;
-        let from_crate =
-            MetaData::from_crate(&mut conn, &FOO, &V0_1, Some(ReqVersion::Latest)).await?;
         let matched = match_version(&mut conn, &FOO, &ReqVersion::Latest).await?;
-        let from_matched = MetaData::from_matched_release(&mut conn, &matched).await?;
+        let metadata = matched.metadata();
 
         // the failed build has a newer rustc, which would pick another CSS file
-        assert_eq!(from_crate.rustdoc_css_file, Some("rustdoc.css"));
-        assert_eq!(from_matched, from_crate);
+        assert_eq!(metadata.rustdoc_css_file, Some("rustdoc.css"));
         Ok(())
     }
 
@@ -295,14 +194,14 @@ mod tests {
 
         let mut conn = env.async_conn().await?;
         let matched = match_version(&mut conn, &FOO, &ReqVersion::Exact(V0_1.clone())).await?;
-        let metadata = MetaData::from_matched_release(&mut conn, &matched).await?;
+        let metadata = matched.metadata();
         assert_eq!(metadata.latest_build_id, None);
         assert_eq!(metadata.rustdoc_css_file, None);
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn metadata_without_rustc_nightly_date_has_no_css_file() -> Result<()> {
+    async fn metadata_without_rustc_version_has_no_css_file() -> Result<()> {
         let env = TestEnvironment::new().await?;
 
         env.fake_release()
@@ -314,7 +213,8 @@ mod tests {
             .await?;
 
         let mut conn = env.async_conn().await?;
-        let metadata = MetaData::from_crate(&mut conn, &FOO, &V0_1, None).await?;
+        let matched = match_version(&mut conn, &FOO, &ReqVersion::Exact(V0_1.clone())).await?;
+        let metadata = matched.metadata();
         assert_eq!(metadata.rustdoc_css_file, None);
         Ok(())
     }

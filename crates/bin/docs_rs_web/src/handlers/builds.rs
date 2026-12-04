@@ -60,7 +60,7 @@ pub(crate) async fn build_list_handler(
     mut conn: DbConnection,
     State(context): State<Arc<Context>>,
 ) -> AxumResult<impl IntoResponse> {
-    let version = match_version(&mut conn, params.name(), params.req_version())
+    let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
         .assume_exact_name()?
         .into_canonical_req_version_or_else(|confirmed_name, version| {
@@ -72,16 +72,9 @@ pub(crate) async fn build_list_handler(
                 params.builds_url(),
                 CachePolicy::ForeverInCdn(confirmed_name.into()),
             )
-        })?
-        .into_version();
-
-    let metadata = MetaData::from_crate(
-        &mut conn,
-        params.name(),
-        &version,
-        Some(params.req_version().clone()),
-    )
-    .await?;
+        })?;
+    let metadata = matched_release.metadata();
+    let version = matched_release.into_version();
     let params = params.apply_metadata(&metadata);
 
     Ok((
