@@ -193,6 +193,39 @@ div.nav-container {
             }
         }
 
+        > .pure-menu-list.shrinkable {
+            display: flex;
+            min-width: 0;
+
+            > .pure-menu-item {
+                flex-shrink: 1;
+
+                 .pure-menu-link {
+                    display: grid;
+                    grid-auto-flow: column;
+                    grid-template-columns: max-content;
+                    grid-auto-columns: minmax(0, max-content);
+                    align-items: center;
+                }
+
+                // This is a hack to ensure that the right-most items gets shrunk until its
+                // minimal width. Then the next right-most one, then the next one, etc. Hopefully,
+                // once we reach the 4th one, the `max-width` media query will come in.
+                &:nth-last-child(1) {
+                    flex-shrink: 1000000000;
+                }
+                &:nth-last-child(2) {
+                    flex-shrink: 1000000;
+                }
+                &:nth-last-child(3) {
+                    flex-shrink: 1000;
+                }
+                &:nth-last-child(4) {
+                    flex-shrink: 1000;
+                }
+            }
+        }
+
         .docsrs-logo, .pure-menu-item .pure-menu-text {
             padding: 6.4px 10px 6.4px 10px;
             align-content: center;
