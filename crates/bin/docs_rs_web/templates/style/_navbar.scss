@@ -200,7 +200,9 @@ div.nav-container {
             > .pure-menu-item {
                 flex-shrink: 1;
 
-                 .pure-menu-link {
+                // This makes it possible for an item to be reduced to the size of its icon when
+                // there isn't enough width available.
+                .pure-menu-link {
                     display: grid;
                     grid-auto-flow: column;
                     grid-template-columns: max-content;
