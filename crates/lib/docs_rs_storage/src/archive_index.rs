@@ -43,9 +43,9 @@ const DUMMY_FILE_SIZE: ByteSize = ByteSize::mib(1);
 /// self-repair attempts
 const REPAIR_ATTEMPTS: usize = 5;
 
-/// Size buckets for downloaded and evicted archive-index files, doubling from 512 KiB to 16 GiB.
-const ARCHIVE_INDEX_SIZE_BUCKETS: &[ByteSize; 16] = &{
-    let mut buckets = [ByteSize::kib(512); 16];
+/// Size buckets for downloaded and evicted archive-index files, doubling from 16 KiB to 2 GiB.
+const ARCHIVE_INDEX_SIZE_BUCKETS: &[ByteSize; 18] = &{
+    let mut buckets = [ByteSize::kib(16); 18];
     let mut i = 1;
     while i < buckets.len() {
         buckets[i] = ByteSize::b(buckets[i - 1].as_u64() * 2);
