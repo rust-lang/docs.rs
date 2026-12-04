@@ -116,3 +116,64 @@ call-function: ("check-topbar-sizes", { "function_name": "check-topbar-size", "i
 go-to: |DOC_PATH| + "/sysinfo"
 call-function: ("check-topbar-sizes", { "function_name": "check-topbar-size", "is_crate": true })
 
+define-function: (
+    "check-topbar-items",
+    [width, right1_width, right2_width, right3_width],
+    block {
+        set-window-size: (|width|, 600)
+
+        assert-size: (
+            "#nav-search-form .pure-menu-list.shrinkable > .pure-menu-item:nth-last-child(1)",
+            {
+                "width": |right1_width|,
+            },
+        )
+        assert-size: (
+            "#nav-search-form .pure-menu-list.shrinkable > .pure-menu-item:nth-last-child(2)",
+            {
+                "width": |right2_width|,
+            },
+        )
+        assert-size: (
+            "#nav-search-form .pure-menu-list.shrinkable > .pure-menu-item:nth-last-child(3)",
+            {
+                "width": |right3_width|,
+            },
+        )
+    }
+)
+
+// Now we check with a crate having both "unsoundness" and "security advisories" in its topbar
+// is working as expected. So the smaller we reduce everything, the more items get reduced, starting
+// from the right-most first.
+go-to: |DOC_PATH| + "/smallvec/0.6.4/smallvec/"
+
+store-value: (min_width, 50)
+store-value: (max_right1_width, 169)
+store-value: (max_right2_width, 102)
+store-value: (max_right3_width, 123)
+
+call-function: ("check-topbar-items", {
+    "width": 1400,
+    "right1_width": |max_right1_width|,
+    "right2_width": |max_right2_width|,
+    "right3_width": |max_right3_width|,
+})
+call-function: ("check-topbar-items", {
+    "width": 1345,
+    "right1_width": |max_right1_width| - 22,
+    "right2_width": |max_right2_width|,
+    "right3_width": |max_right3_width|,
+})
+call-function: ("check-topbar-items", {
+    "width": 1226,
+    "right1_width": |min_width|,
+    "right2_width": |max_right2_width| - 22,
+    "right3_width": |max_right3_width|,
+})
+call-function: ("check-topbar-items", {
+    "width": 1124,
+    "right1_width": |min_width|,
+    "right2_width": |min_width|,
+    "right3_width": |max_right3_width| - 36,
+})
