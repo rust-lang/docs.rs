@@ -105,5 +105,10 @@ name = "match_version"
 harness = false
 required-features = ["testing"]
 
+[[bench]]
+name = "download"
+harness = false
+required-features = ["testing"]
+
 [lints]
 workspace = true

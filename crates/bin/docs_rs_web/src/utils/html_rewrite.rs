@@ -1,4 +1,5 @@
 use crate::{
+    file::READER_STREAM_CAPACITY,
     handlers::rustdoc::RustdocPage,
     metrics::WebMetrics,
     page::{
@@ -196,7 +197,7 @@ where
             .instrument(producer_span),
         );
 
-        let mut reader_stream = ReaderStream::new(&mut reader);
+        let mut reader_stream = ReaderStream::with_capacity(&mut reader, READER_STREAM_CAPACITY);
         while let Some(chunk) = reader_stream.next().await {
             let chunk = chunk.map_err(|err| {
                 error!(?err, "error while reading from rustdoc HTML reader");
