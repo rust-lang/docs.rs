@@ -1916,6 +1916,15 @@ mod test {
                 attr(r#"a[href$="/about"]"#, "href"),
                 "https://docs.rs/about"
             );
+            // site-wide partials are fetched from the apex
+            assert_eq!(
+                attr("#alerts", "data-url"),
+                "https://docs.rs/-/partial/alerts/"
+            );
+            assert_eq!(
+                attr("#abnormalities", "data-url"),
+                "https://docs.rs/-/partial/abnormalities/"
+            );
             // the logo stays on the crate
             assert_eq!(attr(".docsrs-logo", "href"), "/");
             // crate menus stay on the subdomain

@@ -37,17 +37,25 @@ impl RequestedHost {
     ///
     /// Relative when the target is the origin of the current request.
     pub fn url(&self, subdomain: Option<&str>, path: impl AsRef<str>) -> EscapedURI {
-        let relative = EscapedURI::from_path(path);
-
         let same_origin = match (self.subdomain(), subdomain) {
             (None, None) => true,
             (Some(current), Some(target)) => current.eq_ignore_ascii_case(target),
             _ => false,
         };
         if same_origin {
-            return relative;
+            EscapedURI::from_path(path)
+        } else {
+            self.absolute_url(subdomain, path)
         }
+    }
 
+    /// For HTML that is embedded into pages on other origins.
+    pub fn absolute_apex_url(&self, path: &str) -> EscapedURI {
+        self.absolute_url(None, path)
+    }
+
+    fn absolute_url(&self, subdomain: Option<&str>, path: impl AsRef<str>) -> EscapedURI {
+        let relative = EscapedURI::from_path(path);
         let host = match subdomain {
             Some(subdomain) => format!("{subdomain}.{}", self.apex_domain),
             None => self.apex_domain.clone(),
@@ -256,6 +264,18 @@ mod tests {
     fn url(current: &'static str, target: Option<&str>, path: &str, expected: &str) {
         assert_eq!(
             host(&[(&HOST, current)]).unwrap().url(target, path),
+            expected
+        );
+    }
+
+    #[test_case("docs.rs", "https://docs.rs/-/status/")]
+    #[test_case("krate.docs.rs", "https://docs.rs/-/status/")]
+    #[test_case("localhost:3000", "http://localhost:3000/-/status/")]
+    fn absolute_apex_url(current: &'static str, expected: &str) {
+        assert_eq!(
+            host(&[(&HOST, current)])
+                .unwrap()
+                .absolute_apex_url("/-/status/"),
             expected
         );
     }

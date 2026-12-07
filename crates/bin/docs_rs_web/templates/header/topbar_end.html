@@ -3,7 +3,7 @@
 
                 <div class="spacer"></div>
                 {# The current abnormalities, if there are any #}
-                <div id="abnormalities" class="hidden"></div>
+                <div id="abnormalities" class="hidden" data-url="{{ requested_host.build_apex_url("/-/partial/abnormalities/") }}"></div>
 
                 <ul class="pure-menu-list">
                     {#
@@ -126,4 +126,4 @@
 </div>
 
 {# The current alert, if there is one#}
-<div id="alerts" class="hidden"></div>
+<div id="alerts" class="hidden" data-url="{{ requested_host.build_apex_url("/-/partial/alerts/") }}"></div>
