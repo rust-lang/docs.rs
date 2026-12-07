@@ -137,7 +137,6 @@ pub(crate) fn build_subdomain_axum_routes(
             let headers = response.headers_mut();
 
             // for now, forbid everyone to crawl on subdomains
-            // TODO: make depending on config.rustdoc_url_mode
             headers.insert(
                 &X_ROBOTS_TAG,
                 HeaderValue::from_static("noindex, nofollow, noarchive"),

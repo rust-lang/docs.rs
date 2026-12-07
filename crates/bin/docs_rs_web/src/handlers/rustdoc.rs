@@ -179,7 +179,6 @@ pub(crate) async fn rustdoc_redirector_handler(
     params: RustdocRedirectorParams,
     original_uri: Uri,
     matched_path: MatchedPath,
-    State(config): State<Arc<Config>>,
     State(storage): State<Arc<AsyncStorage>>,
     State(pool): State<Pool>,
     if_none_match: Option<TypedHeader<IfNoneMatch>>,
@@ -288,7 +287,6 @@ pub(crate) async fn rustdoc_redirector_handler(
         original_uri.clone(),
         matched_path,
         params.requested_host,
-        config,
     )
     .map_err(AxumNope::BadRequest)?
     .with_page_kind(PageKind::Rustdoc);
