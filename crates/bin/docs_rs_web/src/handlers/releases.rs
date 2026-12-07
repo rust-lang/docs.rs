@@ -153,7 +153,7 @@ pub(crate) async fn get_releases(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReleaseStatus {
-    Available(Release),
+    Available(Box<Release>),
     External(&'static OfficialCrateDescription),
     /// Only contains the crate name.
     NotAvailable(KrateName),
@@ -263,7 +263,7 @@ async fn get_search_results(
         Arc::into_inner(names).expect("Arc still borrowed in `get_search_results`");
     results.extend(names.into_iter().map(|name| {
         if let Some(release) = crates.remove(&name) {
-            ReleaseStatus::Available(release)
+            ReleaseStatus::Available(Box::new(release))
         } else {
             ReleaseStatus::NotAvailable(name)
         }
@@ -442,7 +442,7 @@ pub(crate) async fn releases_handler(
     Ok(ViewReleases {
         releases: releases
             .into_iter()
-            .map(ReleaseStatus::Available)
+            .map(|release| ReleaseStatus::Available(Box::new(release)))
             .collect::<Vec<_>>(),
         description: description.into(),
         release_type,
