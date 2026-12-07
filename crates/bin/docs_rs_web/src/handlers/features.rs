@@ -107,7 +107,7 @@ impl FeaturesPage {
         Some(
             RustdocParams::new(dependency)
                 .with_maybe_config(self.params.config().cloned())
-                .with_maybe_original_uri(self.params.original_uri().cloned())
+                .with_maybe_requested_host(self.params.requested_host().cloned())
                 .with_req_version(version),
         )
     }
