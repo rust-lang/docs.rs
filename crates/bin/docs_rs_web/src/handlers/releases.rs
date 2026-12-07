@@ -172,6 +172,8 @@ async fn get_search_results(
     conn: &mut sqlx::PgConnection,
     registry: &RegistryApi,
     cursor: registry_api::SearchCursor,
+    config: &Arc<Config>,
+    requested_host: &RequestedHost,
 ) -> Result<SearchResult, registry_api::Error> {
     let registry_api::Search { crates, meta } = registry.search(&cursor).await?;
 
@@ -739,14 +741,28 @@ pub(crate) async fn search_handler(
             sort_by = new_sort_by;
         }
 
-        get_search_results(&mut conn, &registry, search_cursor).await
+        get_search_results(
+            &mut conn,
+            &registry,
+            search_cursor,
+            &config,
+            &requested_host,
+        )
+        .await
     } else if !query.is_empty() {
         let search_query = registry_api::SearchQuery::builder(&query)
             .sort_by(sort_by)
             .per_page(RELEASES_IN_RELEASES as u32)
             .build();
 
-        get_search_results(&mut conn, &registry, search_query.into()).await
+        get_search_results(
+            &mut conn,
+            &registry,
+            search_query.into(),
+            &config,
+            &requested_host,
+        )
+        .await
     } else {
         return Err(AxumNope::NoResults);
     };
@@ -1014,8 +1030,10 @@ mod tests {
             show_length_warning: false,
             graph_urls: urls.clone(),
         };
-        let html =
-            kuchikiki::parse_html().one(page.render_with_csp_nonce("test-nonce".into()).unwrap());
+        let html = kuchikiki::parse_html().one(
+            page.render_with_request_context("test-nonce".into(), RequestedHost::test("docs.rs"))
+                .unwrap(),
+        );
         let frames: Vec<_> = html
             .select(".build-queue-metrics iframe")
             .unwrap()
@@ -1052,7 +1070,16 @@ mod tests {
             )
             .await?;
 
-            let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
+            let releases = get_releases(
+                &mut conn,
+                1,
+                10,
+                Order::ReleaseTime,
+                false,
+                &env.config().clone(),
+                &RequestedHost::test("docs.rs"),
+            )
+            .await?;
 
             assert_eq!(
                 vec!["foo"],
@@ -1114,10 +1141,17 @@ mod tests {
                 .create()
                 .await?;
 
-            let releases =
-                get_releases(&mut *db.get_async().await?, 1, 10, Order::GithubStars, true)
-                    .await
-                    .unwrap();
+            let releases = get_releases(
+                &mut *db.get_async().await?,
+                1,
+                10,
+                Order::GithubStars,
+                true,
+                &env.config().clone(),
+                &RequestedHost::test("docs.rs"),
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 vec![
                     "bar", // 20 stars
@@ -2153,11 +2187,14 @@ mod tests {
                 build_time: None,
                 stars: 0,
                 has_unyanked_releases: Some(true),
+                rustdoc_params: RustdocParams::new(FOO).with_req_version(V1),
             }],
         };
 
-        let html =
-            kuchikiki::parse_html().one(page.render_with_csp_nonce("test-nonce".into()).unwrap());
+        let html = kuchikiki::parse_html().one(
+            page.render_with_request_context("test-nonce".into(), RequestedHost::test("docs.rs"))
+                .unwrap(),
+        );
         let description_element = html
             .select_first(".recent-releases-container .description")
             .expect("missing release description");
@@ -2487,7 +2524,7 @@ mod tests {
 
             async fn inner(
                 registry: &TestRegistry,
-                web: &axum::Router,
+                web: &impl AxumRouterTestExt,
                 krate: &str,
             ) -> Result<(), anyhow::Error> {
                 registry

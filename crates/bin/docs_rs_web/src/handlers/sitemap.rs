@@ -292,7 +292,7 @@ mod tests {
     }
 
     /// fetch a sitemap and check it doesn't contain literal escape sequences.
-    async fn sitemap(web: &axum::Router, path: &str) -> Result<String> {
+    async fn sitemap(web: &impl AxumRouterTestExt, path: &str) -> Result<String> {
         let content = web.assert_success(path).await?.text().await?;
         assert!(!content.contains("\\n"), "escaped newline in {path}");
         Ok(content)

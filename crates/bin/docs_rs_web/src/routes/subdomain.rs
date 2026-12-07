@@ -150,32 +150,29 @@ pub(crate) fn build_subdomain_axum_routes(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::routes::host_dispatch::HostDispatchService;
-    use axum::{body::Body, routing::get};
+    use crate::testing::{
+        AxumResponseTestExt as _, AxumRouterTestExt as _, TestEnvironment, TestEnvironmentExt as _,
+    };
     use docs_rs_headers::X_ROBOTS_TAG;
-    use http::{Request, header::HOST};
-    use reqwest::StatusCode;
-    use tower::Service as _;
+    use http::{StatusCode, header::HOST};
 
-    #[tokio::test]
-    async fn built_subdomain_router_adds_response_headers() {
-        let main_router = AxumRouter::new().route("/", get(|| async { "main" }));
-        let subdomain_router = super::build_subdomain_axum_routes().unwrap();
-        let request = Request::builder()
-            .uri("/")
-            .header(HOST, "crate.docs.rs")
-            .body(Body::empty())
-            .unwrap();
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_responses_are_not_indexed() -> anyhow::Result<()> {
+        let env = TestEnvironment::new().await?;
+        let web = env.web_app().await;
 
-        let response = HostDispatchService::new(main_router, subdomain_router)
-            .call(request)
-            .await
-            .unwrap();
+        let response = web
+            .get_with_headers("/robots.txt", |h| {
+                h.insert(HOST, "krate.docs.rs".parse().unwrap());
+            })
+            .await?;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get(&X_ROBOTS_TAG).unwrap(),
             "noindex, nofollow, noarchive"
         );
+        assert_eq!(response.text().await?, "User-agent: *\nDisallow: /");
+
+        Ok(())
     }
 }

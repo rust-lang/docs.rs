@@ -5,7 +5,7 @@ use crate::{
     cache::{CachePolicy, STATIC_ASSET_CACHE_POLICY},
     error::{AxumNope, AxumResult},
     extractors::{
-        DbConnection, Path, WantedCompression,
+        DbConnection, Path, RequestedHost, WantedCompression,
         rustdoc::{PageKind, RustdocParams, UrlParams},
     },
     file::StreamingFile,
@@ -191,6 +191,8 @@ pub(crate) async fn rustdoc_redirector_handler(
     Path(params): Path<RustdocRedirectorParams>,
     original_uri: Uri,
     matched_path: MatchedPath,
+    requested_host: RequestedHost,
+    State(config): State<Arc<Config>>,
     State(storage): State<Arc<AsyncStorage>>,
     State(pool): State<Pool>,
     if_none_match: Option<TypedHeader<IfNoneMatch>>,
@@ -284,6 +286,8 @@ pub(crate) async fn rustdoc_redirector_handler(
         },
         original_uri.clone(),
         matched_path,
+        requested_host,
+        config,
     )
     .map_err(AxumNope::BadRequest)?
     .with_page_kind(PageKind::Rustdoc);
@@ -442,6 +446,7 @@ impl RustdocPage {
     #[instrument(skip_all)]
     async fn into_response(
         self: &Arc<Self>,
+        requested_host: RequestedHost,
         template_data: Arc<TemplateData>,
         otel_metrics: Arc<WebMetrics>,
         rustdoc_html: StreamingBlob,
@@ -481,6 +486,7 @@ impl RustdocPage {
                 Extension(cache_policy),
                 TypedHeader(ContentType::from(mime::TEXT_HTML_UTF_8)),
                 Body::from_stream(utils::html_rewrite::rewrite_rustdoc_html_stream(
+                    requested_host,
                     template_data,
                     rustdoc_html.content,
                     max_parse_memory,
@@ -505,6 +511,7 @@ impl RustdocPage {
 #[instrument(skip_all)]
 pub(crate) async fn rustdoc_html_server_handler(
     params: RustdocParams,
+    requested_host: RequestedHost,
     State(otel_metrics): State<Arc<WebMetrics>>,
     State(templates): State<Arc<TemplateData>>,
     State(storage): State<Arc<AsyncStorage>>,
@@ -741,6 +748,7 @@ pub(crate) async fn rustdoc_html_server_handler(
     });
     Ok(page
         .into_response(
+            requested_host,
             templates,
             otel_metrics,
             blob,
@@ -1097,7 +1105,7 @@ mod test {
     async fn try_latest_version_redirect(
         krate: &str,
         path: &str,
-        web: &axum::Router,
+        web: &impl AxumRouterTestExt,
         config: &Config,
     ) -> Result<Option<String>, anyhow::Error> {
         web.assert_success(path).await?;
@@ -1134,7 +1142,7 @@ mod test {
     async fn latest_version_redirect(
         krate: &str,
         path: &str,
-        web: &axum::Router,
+        web: &impl AxumRouterTestExt,
         config: &Config,
     ) -> Result<String, anyhow::Error> {
         try_latest_version_redirect(krate, path, web, config)
@@ -1681,7 +1689,7 @@ mod test {
     fn no_latest_stable_button_when_latest_stable_is_yanked() {
         async fn has_latest_redirect_button(
             path: &str,
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
         ) -> Result<bool, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
@@ -1720,7 +1728,10 @@ mod test {
 
     #[test]
     fn yanked_release_shows_warning_in_nav() {
-        async fn has_yanked_warning(path: &str, web: &axum::Router) -> Result<bool, anyhow::Error> {
+        async fn has_yanked_warning(
+            path: &str,
+            web: &impl AxumRouterTestExt,
+        ) -> Result<bool, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
             Ok(kuchikiki::parse_html()
@@ -1955,7 +1966,7 @@ mod test {
     fn platform_links_go_to_current_path() {
         async fn get_platform_links(
             path: &str,
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
         ) -> Result<Vec<(String, String, String)>, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
@@ -1973,7 +1984,7 @@ mod test {
                 .collect())
         }
         async fn assert_platform_links(
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
             path: &str,
             links: &[(&str, &str)],
         ) -> Result<(), anyhow::Error> {
