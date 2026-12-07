@@ -45,7 +45,7 @@ pub(crate) enum PageKind {
 /// All of these have more or less detail depending on how much metadata we have here.
 /// Maintains some additional fields containing "fixed" things, whose quality
 /// gets better the more metadata we provide.
-#[derive(Clone, Eq, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub(crate) struct RustdocParams {
     #[serde(skip)]
     config: Option<Arc<Config>>,
@@ -1861,27 +1861,6 @@ mod tests {
         assert!(debug_output.contains("rustdoc_url()"));
         assert!(debug_output.contains("generate_fallback_url()"));
     }
-
-    // #[test]
-    // fn test_subdomain_rustdoc_url_preserves_original_scheme_and_port() {
-    //     let params = RustdocParams::new(
-    //         KRATE,
-    //         Some(RequestedHost::SubDomain(
-    //             "other".to_string(),
-    //             "docs.rs".to_string(),
-    //         )),
-    //     )
-    //     .with_req_version(ReqVersion::Latest)
-    //     .with_default_target(DEFAULT_TARGET)
-    //     .with_target_name(KRATE.to_string())
-    //     .try_with_original_uri("https://other.docs.rs:8443/krate/latest/krate/")
-    //     .unwrap();
-
-    //     assert_eq!(
-    //         params.rustdoc_url(),
-    //         "https://krate.docs.rs:8443/latest/krate/"
-    //     );
-    // }
 
     #[test]
     fn test_override_doc_target_when_old_doc_target_was_path() {

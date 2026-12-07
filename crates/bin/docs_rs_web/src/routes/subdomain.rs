@@ -71,7 +71,6 @@ pub(crate) fn build_subdomain_axum_routes(
             "/-/storage-change-detection.html",
             get_internal(metrics, || async { StorageChangeDetection }),
         )
-        .route("/badge.svg", get_internal(metrics, rustdoc::badge_handler))
         .route(
             "/",
             get_rustdoc(metrics, rustdoc::rustdoc_redirector_handler),

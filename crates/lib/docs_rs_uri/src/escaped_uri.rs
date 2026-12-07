@@ -18,7 +18,7 @@ use url::form_urlencoded;
 ///
 /// Also we support fragments, with http::Uri doesn't support yet.
 /// See https://github.com/hyperium/http/issues/775
-#[derive(Debug, Clone, Eq, PartialEq, SerializeDisplay, DeserializeFromStr)]
+#[derive(Debug, Clone, PartialEq, SerializeDisplay, DeserializeFromStr)]
 pub struct EscapedURI {
     uri: Uri,
     fragment: Option<String>,
@@ -112,10 +112,6 @@ impl EscapedURI {
 
     pub fn authority(&self) -> Option<&http::uri::Authority> {
         self.uri.authority()
-    }
-
-    pub fn host(&self) -> Option<&str> {
-        self.uri.authority().map(|a| a.host())
     }
 
     pub fn path(&self) -> &str {
