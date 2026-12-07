@@ -1,5 +1,4 @@
 use crate::{
-    config::Via,
     error::AxumNope,
     extractors::{Path, RequestedHost},
 };
@@ -10,15 +9,15 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 struct UrlParams {
-    pub name: String,
-    pub version: Option<String>,
-    pub target: Option<String>,
+    name: String,
+    version: Option<String>,
+    target: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SubdomainUrlParams {
-    pub version: Option<String>,
-    pub target: Option<String>,
+    version: Option<String>,
+    target: Option<String>,
 }
 
 /// Intermediate struct to accept more variants than
@@ -28,18 +27,20 @@ struct SubdomainUrlParams {
 /// into `RustdocParams`.
 #[derive(Debug)]
 pub(crate) struct RustdocRedirectorParams {
+    /// From the path on the apex domain, from the host on a crate subdomain.
     pub(crate) name: String,
     pub(crate) version: Option<String>,
     pub(crate) target: Option<String>,
-    pub(crate) via: Via,
     pub(crate) requested_host: RequestedHost,
 }
 
 impl RustdocRedirectorParams {
+    /// The first segment of the request path, where legacy root-level static assets end up.
     pub(crate) fn first_path_element(&self) -> Option<&str> {
-        match self.via {
-            Via::ApexDomain => Some(&self.name),
-            Via::SubDomain => self.version.as_deref(),
+        if self.requested_host.subdomain().is_some() {
+            self.version.as_deref()
+        } else {
+            Some(&self.name)
         }
     }
 }
@@ -67,7 +68,6 @@ where
                 name: subdomain.to_string(),
                 version: params.version,
                 target: params.target,
-                via: Via::SubDomain,
                 requested_host,
             }
         } else {
@@ -78,7 +78,6 @@ where
                 name: params.name,
                 version: params.version,
                 target: params.target,
-                via: Via::ApexDomain,
                 requested_host,
             }
         })

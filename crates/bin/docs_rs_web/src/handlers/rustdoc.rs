@@ -7,6 +7,7 @@ use crate::{
     extractors::{
         DbConnection, Path, RequestedHost, WantedCompression,
         rustdoc::{PageKind, RustdocParams, UrlParams},
+        rustdoc_redirector::RustdocRedirectorParams,
     },
     file::StreamingFile,
     handlers::axum_cached_redirect,
@@ -170,28 +171,14 @@ async fn try_serve_legacy_toolchain_asset(
         .into_response(if_none_match, STATIC_ASSET_CACHE_POLICY))
 }
 
-/// Intermediate struct to accept more variants than
-/// `RustdocParams` would accept.
-///
-/// After we handled the edge cases we convert this struct
-/// into `RustdocParams`.
-#[derive(Debug, Deserialize)]
-pub(crate) struct RustdocRedirectorParams {
-    name: String,
-    #[serde(default)]
-    version: ReqVersion,
-    target: Option<String>,
-}
-
 /// Handler called for `/:crate` and `/:crate/:version` URLs. Automatically redirects to the docs
 /// or crate details page based on whether the given crate version was successfully built.
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip(storage, pool))]
 pub(crate) async fn rustdoc_redirector_handler(
-    Path(params): Path<RustdocRedirectorParams>,
+    params: RustdocRedirectorParams,
     original_uri: Uri,
     matched_path: MatchedPath,
-    requested_host: RequestedHost,
     State(config): State<Arc<Config>>,
     State(storage): State<Arc<AsyncStorage>>,
     State(pool): State<Pool>,
@@ -230,14 +217,19 @@ pub(crate) async fn rustdoc_redirector_handler(
     // edge case 1:
     // global static assets for older builds are served from the root, which ends up
     // in this handler as `params.name`.
-    if let Some((_, extension)) = params.name.rsplit_once('.')
+    if let Some(first_path_element) = params.first_path_element()
+        && let Some((_, extension)) = first_path_element.rsplit_once('.')
         && ["css", "js", "png", "svg", "woff", "woff2"]
             .binary_search(&extension)
             .is_ok()
     {
-        return try_serve_legacy_toolchain_asset(storage, &params.name, if_none_match.as_deref())
-            .instrument(info_span!("serve static asset"))
-            .await;
+        return try_serve_legacy_toolchain_asset(
+            storage,
+            first_path_element,
+            if_none_match.as_deref(),
+        )
+        .instrument(info_span!("serve static asset"))
+        .await;
     }
 
     // edge case 2:
@@ -275,18 +267,27 @@ pub(crate) async fn rustdoc_redirector_handler(
         );
     }
 
+    let version: ReqVersion = params
+        .version
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .context("couldn't parse version")
+        .map_err(AxumNope::BadRequest)?
+        .unwrap_or_default();
+
     // after we handled the edge cases above we can generate our "normal"
     // `RustdocParam`.
     let params = RustdocParams::from_parts(
         UrlParams {
             name: crate_name.clone(),
-            version: params.version,
+            version,
             target: params.target,
             path: None,
         },
         original_uri.clone(),
         matched_path,
-        requested_host,
+        params.requested_host,
         config,
     )
     .map_err(AxumNope::BadRequest)?
@@ -1810,6 +1811,32 @@ mod test {
             web.assert_redirect("/fake%2Dcrate", "/fake-crate/latest/fake_crate/")
                 .await?;
 
+            Ok(())
+        });
+    }
+
+    #[test_case("/", "/latest/krate/")]
+    #[test_case("/latest", "/latest/krate/")]
+    #[test_case("/0.1.0/", "/0.1.0/krate/")]
+    #[test_case("/latest/krate", "/latest/krate/")]
+    fn subdomain_base_redirect(path: &str, expected: &str) {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("krate")
+                .version("0.1.0")
+                .create()
+                .await?;
+
+            let response = env
+                .web_app()
+                .await
+                .get_with_headers(path, |h| {
+                    h.insert(http::header::HOST, "krate.docs.rs".parse().unwrap());
+                })
+                .await?;
+            assert!(response.status().is_redirection(), "{}", response.status());
+            assert_eq!(response.redirect_target(), Some(expected));
             Ok(())
         });
     }
