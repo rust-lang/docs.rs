@@ -109,16 +109,10 @@ async fn conditional_get(
                 .expect("compile time generated, should always pass")
         })
     else {
-        let res = next.run(req).await;
-
-        debug_assert!(
-            !res.status().is_success(),
-            "no etag found for static resource at {}, but should exist.\n{:?}",
-            resource_path,
-            STATIC_ETAG_MAP,
-        );
-
-        return res;
+        // Every servable static file has a build-time ETag, so anything else is a 404.
+        // Short-circuiting also avoids `ServeDir` returning a 500 for `ENAMETOOLONG`,
+        // until https://github.com/tower-rs/tower-http/pull/744 is released.
+        return StatusCode::NOT_FOUND.into_response();
     };
 
     if let Some(if_none_match) = if_none_match
@@ -291,57 +285,39 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn style_css() {
+    #[test_case("vendored.css", VENDORED_CSS)]
+    #[test_case("style.css", STYLE_CSS)]
+    #[test_case("rustdoc.css", RUSTDOC_CSS)]
+    #[test_case("rustdoc-2021-12-05.css", RUSTDOC_2021_12_05_CSS)]
+    #[test_case("rustdoc-2025-08-20.css", RUSTDOC_2025_08_20_CSS)]
+    fn compiled_css(file: &str, content: &'static str) {
         async_wrapper(|env| async move {
             let web = env.web_app().await;
 
-            const PATH: &str = "/-/static/style.css";
-            let resp = web.get(PATH).await?;
-            assert!(resp.status().is_success());
-            resp.assert_cache_control(
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
-                env.config(),
-            );
-            let headers = resp.headers();
-            assert_eq!(
-                headers.get(CONTENT_TYPE),
-                Some(&"text/css".parse().unwrap()),
-            );
+            for prefix in [
+                "/-/static".to_owned(),
+                format!("/-/static/v/{}", crate::STATIC_ASSET_HASH),
+                "/-/static/v/previous-build".to_owned(),
+            ] {
+                let path = format!("{prefix}/{file}");
+                let resp = web.get(&path).await?;
+                assert!(resp.status().is_success(), "{path}");
+                let cache_policy = if prefix == "/-/static" {
+                    CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into())
+                } else {
+                    CachePolicy::ForeverInCdnAndBrowser
+                };
+                resp.assert_cache_control(cache_policy, env.config());
+                assert_eq!(
+                    resp.headers().get(CONTENT_TYPE),
+                    Some(&"text/css".parse().unwrap()),
+                );
+                assert_eq!(content_length(&resp), content.len() as u64);
+                assert_eq!(etag(&resp), compute_etag(content.as_bytes()));
+                assert_eq!(resp.text().await?, content);
 
-            assert_eq!(content_length(&resp), STYLE_CSS.len() as u64);
-            assert_eq!(etag(&resp), compute_etag(STYLE_CSS.as_bytes()));
-            assert_eq!(resp.bytes().await?, STYLE_CSS.as_bytes());
-
-            test_conditional_get(&web, PATH).await?;
-
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn vendored_css() {
-        async_wrapper(|env| async move {
-            let web = env.web_app().await;
-
-            const PATH: &str = "/-/static/vendored.css";
-
-            let resp = web.get(PATH).await?;
-            assert!(resp.status().is_success(), "{}", resp.text().await?);
-
-            resp.assert_cache_control(
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
-                env.config(),
-            );
-            assert_eq!(
-                resp.headers().get(CONTENT_TYPE),
-                Some(&"text/css".parse().unwrap()),
-            );
-            assert_eq!(content_length(&resp), VENDORED_CSS.len() as u64);
-            assert_eq!(etag(&resp), compute_etag(VENDORED_CSS.as_bytes()));
-            assert_eq!(resp.text().await?, VENDORED_CSS);
-
-            test_conditional_get(&web, PATH).await?;
+                test_conditional_get(&web, &path).await?;
+            }
 
             Ok(())
         });
@@ -480,6 +456,7 @@ mod tests {
                 "/-/static/unknown-build/style.css".to_owned(),
                 "/-/static/v/previous-build/whoop-de-do.png".to_owned(),
                 "/-/static/v/previous-build".to_owned(),
+                format!("/-/static/{}.png", "a".repeat(300)), // ENAMETOOLONG
             ] {
                 let response = web.get(&path).await?;
                 assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
