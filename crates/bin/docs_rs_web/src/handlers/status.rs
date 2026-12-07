@@ -171,6 +171,7 @@ mod tests {
     use http::{StatusCode, header::ACCESS_CONTROL_ALLOW_ORIGIN};
     use kuchikiki::traits::TendrilSink;
     use std::{str::FromStr, sync::Arc};
+    use test_case::test_case;
 
     const OWNED_ALLOC: KrateName = KrateName::from_static("owned-alloc");
 
@@ -180,8 +181,10 @@ mod tests {
         )])?))
     }
 
+    #[test_case("docs.rs")]
+    #[test_case("owned-alloc.docs.rs"; "crate subdomain")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn crate_warnings_renders_separate_menu_items() -> Result<()> {
+    async fn crate_warnings_renders_separate_menu_items(host: &str) -> Result<()> {
         let std_server = StdReplacementMockServer::new()
             .await
             .mock()
@@ -200,10 +203,12 @@ mod tests {
         let html = env
             .web_app()
             .await
-            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
-            .await?
-            .text()
+            .get_with_headers("/-/partial/crate-warnings/owned-alloc/1.0.0/", |h| {
+                h.insert(http::header::HOST, host.parse().unwrap());
+            })
             .await?;
+        assert_eq!(html.status(), StatusCode::OK);
+        let html = html.text().await?;
 
         let page = kuchikiki::parse_html().one(format!("<ul>{html}</ul>"));
         let labels: Vec<_> = page

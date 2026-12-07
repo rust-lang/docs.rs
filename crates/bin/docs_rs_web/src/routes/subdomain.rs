@@ -11,6 +11,7 @@ use crate::{
     handlers::{
         StorageChangeDetection, crate_details, rustdoc,
         statics::{build_static_router, static_root_dir},
+        status,
     },
     metrics::WebMetrics,
     routes::{cached_static_redirect, fallback, get_internal, get_rustdoc, get_static},
@@ -70,6 +71,10 @@ pub(crate) fn build_subdomain_axum_routes(
         .route(
             "/-/storage-change-detection.html",
             get_internal(metrics, || async { StorageChangeDetection }),
+        )
+        .route(
+            "/-/partial/crate-warnings/{name}/{version}/",
+            get_internal(metrics, status::crate_warnings),
         )
         .route(
             "/",
