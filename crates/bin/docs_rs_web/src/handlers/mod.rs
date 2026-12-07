@@ -166,6 +166,7 @@ pub(crate) async fn build_axum_app(
     context: Arc<Context>,
     template_data: Arc<TemplateData>,
 ) -> Result<HostDispatchService, Error> {
+    let apex_domain = config.apex_domain.clone();
     let state = AppState::new(config, context, template_data)?;
     let main_router = apply_middleware(
         routes::main::build_main_axum_routes(state.metrics())?,
@@ -176,7 +177,11 @@ pub(crate) async fn build_axum_app(
         state,
     );
 
-    Ok(HostDispatchService::new(main_router, subdomain_router))
+    Ok(HostDispatchService::new(
+        main_router,
+        subdomain_router,
+        apex_domain,
+    ))
 }
 
 /// Run the web server until `shutdown` is cancelled, then shut down gracefully.

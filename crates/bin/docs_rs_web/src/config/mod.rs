@@ -70,6 +70,11 @@ pub struct Config {
     /// Temporary setting for the transition phase.
     #[builder(default)]
     pub(crate) rustdoc_url_mode: Via,
+
+    /// Only hosts directly below this domain are treated as crate subdomains,
+    /// so internal hostnames (health checks, `www.`) keep hitting the main router.
+    #[builder(default = crate::extractors::DEFAULT_APEX_DOMAIN.to_string())]
+    pub(crate) apex_domain: String,
 }
 
 use config_builder::State;
@@ -103,7 +108,8 @@ impl<S: State> ConfigBuilder<S> {
             .maybe_cache_invalidatable_responses(maybe_env(
                 "DOCSRS_CACHE_INVALIDATEABLE_RESPONSES",
             )?)
-            .maybe_rustdoc_url_mode(maybe_env("DOCSRS_WEB_MODE")?))
+            .maybe_rustdoc_url_mode(maybe_env("DOCSRS_WEB_MODE")?)
+            .maybe_apex_domain(maybe_env("DOCSRS_APEX_DOMAIN")?))
     }
 
     #[cfg(test)]

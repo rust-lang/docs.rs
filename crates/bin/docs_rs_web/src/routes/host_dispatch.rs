@@ -9,6 +9,7 @@ use std::{
     future::Future,
     future::ready,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 use tower::Service;
@@ -19,13 +20,19 @@ use tower::Service;
 pub(crate) struct HostDispatchService {
     main_router: AxumRouter,
     subdomain_router: AxumRouter,
+    apex_domain: Arc<str>,
 }
 
 impl HostDispatchService {
-    pub(crate) fn new(main_router: AxumRouter, subdomain_router: AxumRouter) -> Self {
+    pub(crate) fn new(
+        main_router: AxumRouter,
+        subdomain_router: AxumRouter,
+        apex_domain: impl Into<Arc<str>>,
+    ) -> Self {
         Self {
             main_router,
             subdomain_router,
+            apex_domain: apex_domain.into(),
         }
     }
 }
@@ -39,12 +46,17 @@ impl Service<AxumHttpRequest> for HostDispatchService {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, request: AxumHttpRequest) -> Self::Future {
-        let scheme = request.uri().scheme().expect("missing scheme");
-        let has_subdomain = match RequestedHost::from_headers(scheme.clone(), request.headers()) {
-            Ok(host) => host.is_some_and(|host| host.subdomain().is_some()),
+    fn call(&mut self, mut request: AxumHttpRequest) -> Self::Future {
+        let host = match RequestedHost::from_request(
+            request.uri(),
+            request.headers(),
+            &self.apex_domain,
+        ) {
+            Ok(host) => host,
             Err(err) => return Box::pin(ready(Ok(err.into_response()))),
         };
+        let has_subdomain = host.subdomain().is_some();
+        request.extensions_mut().insert(host);
 
         if has_subdomain {
             Box::pin(self.subdomain_router.call(request))
@@ -65,7 +77,7 @@ mod tests {
     use test_case::test_case;
 
     #[test_case("crate.docs.rs")]
-    #[test_case("crate.localhost")]
+    #[test_case("crate.docs.rs:3000")]
     #[tokio::test]
     async fn subdomain_requests_use_subdomain_router(host: &str) {
         let main_router = AxumRouter::new().route("/", get(|| async { "main" }));
@@ -81,7 +93,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
 
-        let response = HostDispatchService::new(main_router, subdomain_router)
+        let response = HostDispatchService::new(main_router, subdomain_router, "docs.rs")
             .call(request)
             .await
             .unwrap();
@@ -91,6 +103,8 @@ mod tests {
 
     #[test_case("docs.rs")]
     #[test_case("localhost")]
+    #[test_case("web.internal.example"; "unrelated host")]
+    #[test_case("www.docs.rs.example"; "apex as infix")]
     #[tokio::test]
     async fn root_domain_requests_use_main_router(host: &str) {
         let main_router = AxumRouter::new().route("/", get(|| async { "main" }));
@@ -101,7 +115,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
 
-        let response = HostDispatchService::new(main_router, subdomain_router)
+        let response = HostDispatchService::new(main_router, subdomain_router, "docs.rs")
             .call(request)
             .await
             .unwrap();
@@ -120,7 +134,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
 
-        let response = HostDispatchService::new(main_router, subdomain_router)
+        let response = HostDispatchService::new(main_router, subdomain_router, "docs.rs")
             .call(request)
             .await
             .unwrap();
