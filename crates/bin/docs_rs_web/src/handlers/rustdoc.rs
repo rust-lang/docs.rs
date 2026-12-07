@@ -534,9 +534,12 @@ pub(crate) async fn rustdoc_html_server_handler(
     // * If both the name and the version are an exact match, return the version of the crate.
     // * If there is an exact match, but the requested crate name was corrected (dashes vs. underscores), redirect to the corrected name.
     // * If there is a semver (but not exact) match, redirect to the exact version.
-    let matched_release = match_version(&mut conn, params.name(), params.req_version())
-        .await?
-        .into_exactly_named_or_else(|corrected_name, req_version| {
+    let matched_release = match_version(&mut conn, params.name(), params.req_version()).await?;
+    let matched_release = if params.is_on_subdomain() {
+        // the subdomain is always the dashed name, redirecting would loop.
+        matched_release.into_exactly_named()
+    } else {
+        matched_release.into_exactly_named_or_else(|corrected_name, req_version| {
             AxumNope::Redirect(
                 params
                     .clone()
@@ -547,7 +550,9 @@ pub(crate) async fn rustdoc_html_server_handler(
                 CachePolicy::NoCaching,
             )
         })?
-        .into_canonical_req_version_or_else(|confirmed_name, version| {
+    };
+    let matched_release =
+        matched_release.into_canonical_req_version_or_else(|confirmed_name, version| {
             let params = params.clone().with_req_version(version);
             AxumNope::Redirect(
                 params.rustdoc_url(),
@@ -1835,6 +1840,39 @@ mod test {
                 .await?;
             assert!(response.status().is_redirection(), "{}", response.status());
             assert_eq!(response.redirect_target(), Some(expected));
+            Ok(())
+        });
+    }
+
+    #[test_case("/", StatusCode::FOUND)]
+    #[test_case("/latest/dummy_underscore/", StatusCode::OK)]
+    fn subdomain_serves_crates_with_underscores(path: &str, expected: StatusCode) {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("dummy_underscore")
+                .version("0.1.0")
+                .rustdoc_file("dummy_underscore/index.html")
+                .create()
+                .await?;
+
+            let response = env
+                .web_app()
+                .await
+                .get_with_headers(path, |h| {
+                    h.insert(
+                        http::header::HOST,
+                        "dummy-underscore.docs.rs".parse().unwrap(),
+                    );
+                })
+                .await?;
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::FOUND {
+                assert_eq!(
+                    response.redirect_target(),
+                    Some("/latest/dummy_underscore/")
+                );
+            }
             Ok(())
         });
     }

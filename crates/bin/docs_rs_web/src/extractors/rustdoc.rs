@@ -347,6 +347,11 @@ impl RustdocParams {
     pub(crate) fn requested_host(&self) -> Option<&RequestedHost> {
         self.requested_host.as_ref()
     }
+    pub(crate) fn is_on_subdomain(&self) -> bool {
+        self.requested_host
+            .as_ref()
+            .is_some_and(|host| host.subdomain().is_some())
+    }
     pub(crate) fn with_requested_host(self, requested_host: RequestedHost) -> Self {
         self.with_maybe_requested_host(Some(requested_host))
     }
@@ -626,13 +631,10 @@ impl RustdocParams {
     /// `{prefix}/{name}/{version}/{rest}` on the apex, `{prefix}/{version}/{rest}` on the crate subdomain.
     fn crate_scoped_url(&self, prefix: &str, rest: &str) -> EscapedURI {
         // apex pages never link to subdomains, subdomain pages stay on subdomains.
-        if self
-            .requested_host
-            .as_ref()
-            .is_some_and(|host| host.subdomain().is_some())
-        {
+        if self.is_on_subdomain() {
+            // hostnames can't contain `_`, and crate names are unique regardless of `-` vs `_`.
             self.url(
-                Some(self.name.as_str()),
+                Some(&self.name.as_str().replace('_', "-")),
                 format!("{prefix}/{}/{rest}", self.req_version),
             )
         } else {
@@ -1194,6 +1196,16 @@ mod tests {
         assert_eq!(res.text().await?, format!("{:?}", expected));
 
         Ok(())
+    }
+
+    #[test_case("dummy-dash.docs.rs", "/latest/dummy_dash/"; "same crate stays relative")]
+    #[test_case("other.docs.rs", "https://dummy-dash.docs.rs/latest/dummy_dash/"; "other crate")]
+    fn subdomain_label_uses_dashes(host: &'static str, expected: &str) {
+        let params = RustdocParams::new(KrateName::from_static("dummy_dash"))
+            .with_req_version(ReqVersion::Latest)
+            .with_target_name("dummy_dash")
+            .with_requested_host(RequestedHost::test(host));
+        assert_eq!(params.rustdoc_url(), expected);
     }
 
     #[tokio::test]
