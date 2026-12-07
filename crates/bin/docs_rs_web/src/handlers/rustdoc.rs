@@ -1878,6 +1878,56 @@ mod test {
     }
 
     #[test]
+    fn subdomain_topbar_links() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("krate")
+                .version("0.1.0")
+                .rustdoc_file("krate/index.html")
+                .create()
+                .await?;
+
+            let response = env
+                .web_app()
+                .await
+                .get_with_headers("/0.1.0/krate/", |h| {
+                    h.insert(http::header::HOST, "krate.docs.rs".parse().unwrap());
+                })
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let page = kuchikiki::parse_html().one(response.text().await?);
+            let attr = |selector: &str, name: &str| {
+                page.select_first(selector)
+                    .unwrap_or_else(|_| panic!("missing {selector}"))
+                    .attributes
+                    .borrow()
+                    .get(name)
+                    .unwrap()
+                    .to_owned()
+            };
+
+            // apex pages
+            assert_eq!(
+                attr("#nav-search-form", "action"),
+                "https://docs.rs/releases/search"
+            );
+            assert_eq!(
+                attr(r#"a[href$="/about"]"#, "href"),
+                "https://docs.rs/about"
+            );
+            // the logo stays on the crate
+            assert_eq!(attr(".docsrs-logo", "href"), "/");
+            // crate menus stay on the subdomain
+            assert!(attr("#platforms", "data-url").starts_with("/crate/0.1.0/menus/platforms/"));
+            assert!(
+                attr("#crate-details-menu", "data-url").starts_with("/crate/0.1.0/menus/details/")
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
     fn base_redirect_handles_mismatched_separators() {
         async_wrapper(|env| async move {
             let rels = [

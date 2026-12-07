@@ -3,10 +3,11 @@
     The only piece of context it can take is `search_query`, which should
     be a string and will populate the search field if it exists
 #}
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
 <div class="nav-container">
     <div class="container">
         <div class="pure-menu pure-menu-horizontal" role="navigation" aria-label="Main navigation">
-            <form action="/releases/search"
+            <form action="{{ requested_host.build_apex_url("/releases/search") }}"
                   method="GET"
                   id="nav-search-form"
                   class="landing-search-form-nav {%
