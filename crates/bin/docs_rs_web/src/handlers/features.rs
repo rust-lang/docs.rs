@@ -104,12 +104,7 @@ impl FeaturesPage {
         let version = self.dependency_version(dependency);
         let dependency: KrateName = dependency.parse().ok()?;
 
-        Some(
-            RustdocParams::new(dependency)
-                .with_maybe_config(self.params.config().cloned())
-                .with_maybe_requested_host(self.params.requested_host().cloned())
-                .with_req_version(version),
-        )
+        Some(RustdocParams::new(dependency).with_req_version(version))
     }
 }
 

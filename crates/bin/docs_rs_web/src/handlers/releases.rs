@@ -4,7 +4,7 @@ use crate::{
     Config,
     cache::CachePolicy,
     error::{AxumNope, AxumResult},
-    extractors::{DbConnection, Path, RequestedHost, rustdoc::RustdocParams},
+    extractors::{DbConnection, Path, rustdoc::RustdocParams},
     handlers::{axum_redirect, rustdoc::OfficialCrateDescription},
     impl_axum_webpage,
     match_release::match_version,
@@ -56,13 +56,13 @@ pub struct Release {
     pub(crate) build_time: Option<DateTime<Utc>>,
     pub(crate) stars: i32,
     pub(crate) has_unyanked_releases: Option<bool>,
-
-    rustdoc_params: RustdocParams,
 }
 
 impl Release {
     pub fn rustdoc_params(&self) -> RustdocParams {
-        self.rustdoc_params.clone()
+        RustdocParams::new(self.name.clone())
+            .with_req_version(self.version.clone())
+            .with_maybe_target_name(self.target_name.clone())
     }
 }
 
@@ -81,8 +81,6 @@ pub(crate) async fn get_releases(
     limit: i64,
     order: Order,
     latest_only: bool,
-    config: &Arc<Config>,
-    requested_host: &RequestedHost,
 ) -> Result<Vec<Release>> {
     let offset = (page - 1) * limit;
 
@@ -126,26 +124,15 @@ pub(crate) async fn get_releases(
         .bind(offset)
         .bind(filter_failed)
         .fetch(conn)
-        .map_ok(|row| {
-            let name: KrateName = row.get(0);
-            let version: Version = row.get(1);
-            let target_name: Option<String> = row.get(3);
-
-            Release {
-                name: name.clone(),
-                version: version.clone(),
-                description: row.get(2),
-                target_name: target_name.clone(),
-                rustdoc_status: row.get::<Option<bool>, _>(4).unwrap_or(false),
-                build_time: row.get(5),
-                stars: row.get::<Option<i32>, _>(6).unwrap_or(0),
-                has_unyanked_releases: None,
-                rustdoc_params: RustdocParams::new(name)
-                    .with_config(config.clone())
-                    .with_requested_host(requested_host.clone())
-                    .with_req_version(version)
-                    .with_maybe_target_name(target_name),
-            }
+        .map_ok(|row| Release {
+            name: row.get(0),
+            version: row.get(1),
+            description: row.get(2),
+            target_name: row.get(3),
+            rustdoc_status: row.get::<Option<bool>, _>(4).unwrap_or(false),
+            build_time: row.get(5),
+            stars: row.get::<Option<i32>, _>(6).unwrap_or(0),
+            has_unyanked_releases: None,
         })
         .try_collect()
         .await?)
@@ -153,7 +140,7 @@ pub(crate) async fn get_releases(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReleaseStatus {
-    Available(Box<Release>),
+    Available(Release),
     External(&'static OfficialCrateDescription),
     /// Only contains the crate name.
     NotAvailable(KrateName),
@@ -172,8 +159,6 @@ async fn get_search_results(
     conn: &mut sqlx::PgConnection,
     registry: &RegistryApi,
     cursor: registry_api::SearchCursor,
-    config: &Arc<Config>,
-    requested_host: &RequestedHost,
 ) -> Result<SearchResult, registry_api::Error> {
     let registry_api::Search { crates, meta } = registry.search(&cursor).await?;
 
@@ -228,19 +213,14 @@ async fn get_search_results(
         (
             row.name.clone(),
             Release {
-                name: row.name.clone(),
-                version: row.version.clone(),
+                name: row.name,
+                version: row.version,
                 description: row.description,
                 build_time: row.last_build_time,
-                target_name: row.target_name.clone(),
+                target_name: row.target_name,
                 rustdoc_status: row.rustdoc_status.unwrap_or(false),
                 stars: row.stars.unwrap_or(0),
                 has_unyanked_releases: row.has_unyanked_releases,
-                rustdoc_params: RustdocParams::new(row.name)
-                    .with_config(config.clone())
-                    .with_requested_host(requested_host.clone())
-                    .with_req_version(row.version)
-                    .with_maybe_target_name(row.target_name),
             },
         )
     })
@@ -263,7 +243,7 @@ async fn get_search_results(
         Arc::into_inner(names).expect("Arc still borrowed in `get_search_results`");
     results.extend(names.into_iter().map(|name| {
         if let Some(release) = crates.remove(&name) {
-            ReleaseStatus::Available(Box::new(release))
+            ReleaseStatus::Available(release)
         } else {
             ReleaseStatus::NotAvailable(name)
         }
@@ -289,21 +269,9 @@ impl_axum_webpage! {
     cache_policy = |_| CachePolicy::ShortInCdnAndBrowser,
 }
 
-pub(crate) async fn home_page(
-    mut conn: DbConnection,
-    State(config): State<Arc<Config>>,
-    requested_host: RequestedHost,
-) -> AxumResult<impl IntoResponse> {
-    let recent_releases = get_releases(
-        &mut conn,
-        1,
-        RELEASES_IN_HOME,
-        Order::ReleaseTime,
-        true,
-        &config,
-        &requested_host,
-    )
-    .await?;
+pub(crate) async fn home_page(mut conn: DbConnection) -> AxumResult<impl IntoResponse> {
+    let recent_releases =
+        get_releases(&mut conn, 1, RELEASES_IN_HOME, Order::ReleaseTime, true).await?;
     let documentation_statistics: Option<DocumentationStatistics> =
         get_config(&mut conn, ConfigName::DocumentationStatistics).await?;
 
@@ -325,21 +293,9 @@ impl_axum_webpage! {
     content_type = "application/xml",
 }
 
-pub(crate) async fn releases_feed_handler(
-    mut conn: DbConnection,
-    State(config): State<Arc<Config>>,
-    requested_host: RequestedHost,
-) -> AxumResult<impl IntoResponse> {
-    let recent_releases = get_releases(
-        &mut conn,
-        1,
-        RELEASES_IN_FEED,
-        Order::ReleaseTime,
-        true,
-        &config,
-        &requested_host,
-    )
-    .await?;
+pub(crate) async fn releases_feed_handler(mut conn: DbConnection) -> AxumResult<impl IntoResponse> {
+    let recent_releases =
+        get_releases(&mut conn, 1, RELEASES_IN_FEED, Order::ReleaseTime, true).await?;
     Ok(ReleaseFeed { recent_releases })
 }
 
@@ -395,8 +351,6 @@ pub(crate) async fn releases_handler(
     page: Option<i64>,
     release_type: ReleaseType,
     max_page: i64,
-    config: &Arc<Config>,
-    requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse + use<>> {
     let page_number = page.unwrap_or(1);
     if !(1..=max_page).contains(&page_number) {
@@ -428,8 +382,6 @@ pub(crate) async fn releases_handler(
         RELEASES_IN_RELEASES,
         release_order,
         latest_only,
-        config,
-        &requested_host,
     )
     .await?;
 
@@ -442,7 +394,7 @@ pub(crate) async fn releases_handler(
     Ok(ViewReleases {
         releases: releases
             .into_iter()
-            .map(|release| ReleaseStatus::Available(Box::new(release)))
+            .map(ReleaseStatus::Available)
             .collect::<Vec<_>>(),
         description: description.into(),
         release_type,
@@ -457,15 +409,12 @@ pub(crate) async fn recent_releases_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
     State(config): State<Arc<Config>>,
-    requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::Recent,
         config.release_lists_max_page,
-        &config,
-        requested_host,
     )
     .await
 }
@@ -474,15 +423,12 @@ pub(crate) async fn releases_by_stars_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
     State(config): State<Arc<Config>>,
-    requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::Stars,
         config.release_lists_max_page,
-        &config,
-        requested_host,
     )
     .await
 }
@@ -491,15 +437,12 @@ pub(crate) async fn releases_recent_failures_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
     State(config): State<Arc<Config>>,
-    requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::RecentFailures,
         config.release_lists_max_page,
-        &config,
-        requested_host,
     )
     .await
 }
@@ -508,15 +451,12 @@ pub(crate) async fn releases_failures_by_stars_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
     State(config): State<Arc<Config>>,
-    requested_host: RequestedHost,
 ) -> AxumResult<impl IntoResponse> {
     releases_handler(
         &mut conn,
         page.map(|p| p.0),
         ReleaseType::Failures,
         config.release_lists_max_page,
-        &config,
-        requested_host,
     )
     .await
 }
@@ -603,9 +543,6 @@ async fn redirect_to_random_crate(
         otel_metrics.im_feeling_lucky_searches.add(1, &[]);
 
         let params = RustdocParams::new(row.name.clone())
-            .with_config(config)
-            // FIXME: add original uri so we can reuse the original host name?
-            // Or just use a default hostname when we don't have the original uri?
             .with_req_version(ReqVersion::Exact(row.version.clone()))
             .with_maybe_target_name(row.target_name.as_deref());
 
@@ -629,7 +566,6 @@ pub(crate) async fn search_handler(
     State(registry): State<Arc<RegistryApi>>,
     State(otel_metrics): State<Arc<WebMetrics>>,
     Query(mut query_params): Query<HashMap<String, String>>,
-    requested_host: RequestedHost,
 ) -> AxumResult<AxumResponse> {
     let mut query = query_params
         .get("query")
@@ -741,28 +677,14 @@ pub(crate) async fn search_handler(
             sort_by = new_sort_by;
         }
 
-        get_search_results(
-            &mut conn,
-            &registry,
-            search_cursor,
-            &config,
-            &requested_host,
-        )
-        .await
+        get_search_results(&mut conn, &registry, search_cursor).await
     } else if !query.is_empty() {
         let search_query = registry_api::SearchQuery::builder(&query)
             .sort_by(sort_by)
             .per_page(RELEASES_IN_RELEASES as u32)
             .build();
 
-        get_search_results(
-            &mut conn,
-            &registry,
-            search_query.into(),
-            &config,
-            &requested_host,
-        )
-        .await
+        get_search_results(&mut conn, &registry, search_query.into()).await
     } else {
         return Err(AxumNope::NoResults);
     };
@@ -987,11 +909,11 @@ pub(crate) async fn build_queue_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page::web_page::AddCspNonce;
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
     };
+    use crate::{extractors::RequestedHost, page::web_page::AddCspNonce};
     use anyhow::Error;
     use chrono::{Duration, TimeZone};
     use docs_rs_database::releases::{
@@ -1070,16 +992,7 @@ mod tests {
             )
             .await?;
 
-            let releases = get_releases(
-                &mut conn,
-                1,
-                10,
-                Order::ReleaseTime,
-                false,
-                &env.config().clone(),
-                &RequestedHost::test("docs.rs"),
-            )
-            .await?;
+            let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
 
             assert_eq!(
                 vec!["foo"],
@@ -1141,17 +1054,10 @@ mod tests {
                 .create()
                 .await?;
 
-            let releases = get_releases(
-                &mut *db.get_async().await?,
-                1,
-                10,
-                Order::GithubStars,
-                true,
-                &env.config().clone(),
-                &RequestedHost::test("docs.rs"),
-            )
-            .await
-            .unwrap();
+            let releases =
+                get_releases(&mut *db.get_async().await?, 1, 10, Order::GithubStars, true)
+                    .await
+                    .unwrap();
             assert_eq!(
                 vec![
                     "bar", // 20 stars
@@ -2187,7 +2093,6 @@ mod tests {
                 build_time: None,
                 stars: 0,
                 has_unyanked_releases: Some(true),
-                rustdoc_params: RustdocParams::new(FOO).with_req_version(V1),
             }],
         };
 
