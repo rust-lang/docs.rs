@@ -376,8 +376,19 @@ impl S3Backend {
     }
 }
 
+/// S3 looks up `.` / `..` segments literally, but answers keys whose `..` climbs above
+/// the bucket root with a bare `400 Bad Request` instead of `NoSuchKey`.
+/// Our keys never contain these segments.
+fn has_dot_segments(path: &str) -> bool {
+    path.split('/').any(|s| matches!(s, "." | ".."))
+}
+
 impl StorageBackendMethods for S3Backend {
     async fn exists(&self, path: &str) -> Result<bool, Error> {
+        if has_dot_segments(path) {
+            return Ok(false);
+        }
+
         match self
             .client
             .head_object()
@@ -398,6 +409,10 @@ impl StorageBackendMethods for S3Backend {
         path: &str,
         range: Option<FileRange>,
     ) -> Result<StreamingBlob, Error> {
+        if has_dot_segments(path) {
+            return Err(PathNotFoundError.into());
+        }
+
         let res = self
             .client
             .get_object()
@@ -688,7 +703,20 @@ fn is_xml_1_0_compatible(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_xml_1_0_compatible;
+    use super::{has_dot_segments, is_xml_1_0_compatible};
+    use test_case::test_case;
+
+    #[test_case("../secret", true)]
+    #[test_case("/rustdoc-static/../../sources/libc/0.2.150.zip", true)]
+    #[test_case("build-logs/1/./x.txt", true)]
+    #[test_case("build-logs/1/..", true)]
+    #[test_case("/rustdoc-static/main.js", false)]
+    #[test_case("build-logs/1/..log", false)]
+    #[test_case("rustdoc/foo/1.0.0..zip", false)]
+    #[test_case("sources/foo/%2e%2e/bar", false)]
+    fn dot_segments(path: &str, expected: bool) {
+        assert_eq!(has_dot_segments(path), expected);
+    }
 
     #[test]
     fn detects_xml_1_0_incompatible_characters() {
