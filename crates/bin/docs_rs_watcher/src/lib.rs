@@ -26,7 +26,7 @@ use docs_rs_utils::start_async_cron;
 use std::{sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, trace};
+use tracing::{debug, info, trace, warn};
 
 /// Run the registry watcher
 /// Registry polling and consistency checks share a database lock.
@@ -71,7 +71,9 @@ pub async fn watch_registry(
     while !shutdown_token.is_cancelled() {
         if let Err(err) = fetch_from_registry().await {
             metrics.record_poll_error(EventSource::Git);
-            error!(?err, "Failed to get new crates");
+            // usually a transient GitHub timeout, fixed by the next poll.
+            // Longer outages are caught by the "no releases queued" monitor.
+            warn!(?err, "Failed to get new crates");
         }
         tokio::select! {
             _ = shutdown_token.cancelled() => {},
