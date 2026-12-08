@@ -1076,6 +1076,51 @@ mod backend_tests {
         Ok(())
     }
 
+    async fn test_dot_segments_not_found(storage: &AsyncStorage) -> Result<()> {
+        let path = "rustdoc-static/../../sources/foo/1.0.0.zip";
+
+        assert!(!storage.exists(path).await?);
+        assert!(
+            storage
+                .get(path, ByteSize::MAX)
+                .await
+                .unwrap_err()
+                .is::<PathNotFoundError>()
+        );
+
+        Ok(())
+    }
+
+    async fn test_dot_segments_dont_resolve_to_existing_file(storage: &AsyncStorage) -> Result<()> {
+        let path = "sources/foo/1.0.0.zip";
+        storage.store_one(path, "content").await?;
+
+        assert!(storage.exists(path).await?);
+        assert_eq!(
+            storage.get(path, ByteSize::MAX).await?.content,
+            &b"content"[..]
+        );
+
+        for relative in [
+            "sources/foo/./1.0.0.zip",
+            "sources/bar/../foo/1.0.0.zip",
+            "rustdoc-static/../sources/foo/1.0.0.zip",
+            "rustdoc-static/../../sources/foo/1.0.0.zip",
+        ] {
+            assert!(!storage.exists(relative).await?, "{relative}");
+            assert!(
+                storage
+                    .get(relative, ByteSize::MAX)
+                    .await
+                    .unwrap_err()
+                    .is::<PathNotFoundError>(),
+                "{relative}"
+            );
+        }
+
+        Ok(())
+    }
+
     // Remember to add the test name to the macro below when adding a new one.
 
     macro_rules! backend_tests {
@@ -1129,6 +1174,8 @@ mod backend_tests {
         }
 
         tests {
+            test_dot_segments_not_found,
+            test_dot_segments_dont_resolve_to_existing_file,
             test_batched_uploads,
             test_exists,
             test_get_object,
