@@ -948,7 +948,8 @@ impl Index {
     {
         let path = search_for.as_ref();
         if path.is_absolute() {
-            bail!("search path in archive index has to be relative");
+            // archive entries are always relative.
+            return Ok(None);
         }
         let path = path
             .to_str()
@@ -1499,6 +1500,7 @@ mod tests {
         assert_eq!(fi.compression, CompressionAlgorithm::Deflate);
 
         assert!(index.find("some_other_file",).await?.is_none());
+        assert!(index.find("/testfile0").await?.is_none());
         Ok(())
     }
 
