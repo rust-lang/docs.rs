@@ -607,6 +607,9 @@ pub(crate) async fn rustdoc_html_server_handler(
                 && !matches!(err.downcast_ref(), Some(PathNotFoundError))
             {
                 error!("got error serving {}: {}", storage_path, err);
+                // a storage error is no 404, so skip the fallbacks below,
+                // they cache their redirects forever.
+                return Err(err.into());
             }
 
             if !params.path_is_folder() && params.file_extension().is_none() {
@@ -1051,7 +1054,7 @@ mod test {
     use docs_rs_storage::{decompress, testing::check_archive_consistency};
     use docs_rs_types::{
         ByteSize, Duration, Version,
-        testing::{KRATE, V0_1, V2},
+        testing::{DUMMY, KRATE, V0_1, V2},
     };
     use docs_rs_uri::encode_url_path;
     use http::header::CONTENT_LENGTH;
@@ -3014,6 +3017,44 @@ mod test {
                 .expect("should have optional dependency")
                 .any(|el| { el.text_contents().contains("optional") })
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn storage_error_with_target_is_uncached_500() {
+        const PLATFORM: &str = "x86_64-pc-windows-msvc";
+        const PATH: &str = "dummy/struct.Blah.html";
+
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name(DUMMY)
+                .version(V0_1)
+                .add_platform(PLATFORM)
+                .rustdoc_file(PATH)
+                .create()
+                .await?;
+
+            let url = format!("/{DUMMY}/{V0_1}/{PLATFORM}/{PATH}");
+
+            let web = env.web_app().await;
+            web.assert_success(&url).await?;
+
+            // keep the index, but make the zip content undecodable, like an index
+            // pointing into a zip that was just replaced.
+            // 0xff starts a deflate block with the reserved block type.
+            let storage = env.storage()?;
+            let archive = docs_rs_storage::rustdoc_archive_path(&DUMMY, &V0_1);
+            let zip_len = storage.get(&archive, ByteSize::MAX).await?.content.len();
+            storage
+                .store_one_uncompressed(&archive, vec![0xff_u8; zip_len])
+                .await?;
+
+            let response = web.get(&url).await?;
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            response.assert_cache_control(CachePolicy::NoCaching, env.config());
+
             Ok(())
         })
     }
