@@ -28,7 +28,7 @@ const RECENT_SITEMAP_DAYS: u64 = 7;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SitemapIndex {
     sitemaps: &'static [String],
-    recent_sitemaps: Vec<String>,
+    recent_sitemap_days: u64,
 }
 
 impl_axum_webpage! {
@@ -60,14 +60,9 @@ static ALL_BUCKETS: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 pub(crate) async fn sitemapindex_handler() -> impl IntoResponse {
-    let today = Utc::now().date_naive();
-    let recent_sitemaps = (0..RECENT_SITEMAP_DAYS)
-        .map(|days| (today - Days::new(days)).format("%F").to_string())
-        .collect();
-
     SitemapIndex {
         sitemaps: &ALL_BUCKETS,
-        recent_sitemaps,
+        recent_sitemap_days: RECENT_SITEMAP_DAYS,
     }
 }
 
@@ -228,10 +223,24 @@ pub(crate) async fn sitemap_handler(
     }
 }
 
+/// `day` is either a number of days ago, or a date.
+///
+/// The index only lists the days-ago URLs: they are stable, so crawlers that rarely
+/// refetch the index still see new builds. Dates stay for URLs crawlers already know.
 pub(crate) async fn recent_sitemap_handler(
-    Path(date): Path<NaiveDate>,
+    Path(day): Path<String>,
     conn: DbConnection,
 ) -> AxumResult<impl IntoResponse> {
+    let date = match day.parse::<u64>() {
+        Ok(days_ago) => Utc::now()
+            .date_naive()
+            .checked_sub_days(Days::new(days_ago))
+            .ok_or(AxumNope::ResourceNotFound)?,
+        Err(_) => day
+            .parse::<NaiveDate>()
+            .map_err(|err| AxumNope::BadRequest(err.into()))?,
+    };
+
     let next_day = date
         .checked_add_days(Days::new(1))
         .ok_or(AxumNope::ResourceNotFound)?;
@@ -281,7 +290,7 @@ mod tests {
     };
     use anyhow::Result;
     use axum::http::StatusCode;
-    use chrono::{TimeDelta, TimeZone as _, Utc};
+    use chrono::{Days, TimeZone as _, Utc};
     use test_case::test_case;
 
     #[test]
@@ -315,22 +324,33 @@ mod tests {
     }
 
     #[test_case(0, true; "today")]
-    #[test_case(-1, true; "yesterday")]
-    #[test_case(1 - RECENT_SITEMAP_DAYS as i64, true; "oldest")]
-    #[test_case(-(RECENT_SITEMAP_DAYS as i64), false; "too old")]
-    #[test_case(1, false; "tomorrow")]
+    #[test_case(1, true; "yesterday")]
+    #[test_case(RECENT_SITEMAP_DAYS - 1, true; "oldest")]
+    #[test_case(RECENT_SITEMAP_DAYS, false; "too old")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_index_recent(offset_days: i64, listed: bool) -> Result<()> {
+    async fn sitemap_index_recent(days_ago: u64, listed: bool) -> Result<()> {
         let env = TestEnvironment::new().await?;
         let content = sitemap(&env.web_app().await, "/sitemap.xml").await?;
 
-        let date = Utc::now().date_naive() + TimeDelta::days(offset_days);
         assert_eq!(
             content.contains(&format!(
-                "https://docs.rs/-/sitemap/recent/{date}/sitemap.xml"
+                "https://docs.rs/-/sitemap/recent/{days_ago}/sitemap.xml"
             )),
             listed
         );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sitemap_index_without_dated_recent() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let content = sitemap(&env.web_app().await, "/sitemap.xml").await?;
+
+        // dated URLs are only served for crawlers that already know them
+        assert!(!content.contains(&format!(
+            "https://docs.rs/-/sitemap/recent/{}/sitemap.xml",
+            Utc::now().date_naive()
+        )));
         Ok(())
     }
 
@@ -434,13 +454,16 @@ mod tests {
         Ok(())
     }
 
+    #[test_case(0, false, true; "today")]
+    #[test_case(0, true, true; "today dated")]
+    #[test_case(1, false, false; "yesterday")]
+    #[test_case(1, true, false; "yesterday dated")]
+    #[test_case(100_000, false, false; "far past")]
+    #[test_case(100_000, true, false; "far past dated")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_recent_dates() -> Result<()> {
+    async fn sitemap_recent(days_ago: u64, dated: bool, listed: bool) -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
-
-        let now = Utc::now();
-        let today = now.date_naive().to_string();
 
         env.fake_release()
             .await
@@ -454,31 +477,35 @@ mod tests {
             .create()
             .await?;
 
-        let content = sitemap(&web, &format!("/-/sitemap/recent/{today}/sitemap.xml")).await?;
-        assert!(content.contains("recent_sitemap_crate"));
+        let day = if dated {
+            (Utc::now().date_naive() - Days::new(days_ago)).to_string()
+        } else {
+            days_ago.to_string()
+        };
+        let content = sitemap(&web, &format!("/-/sitemap/recent/{day}/sitemap.xml")).await?;
+        assert_eq!(content.contains("recent_sitemap_crate/"), listed);
         assert!(!content.contains("recent_sitemap_crate_failed"));
-
-        let content = sitemap(&web, "/-/sitemap/recent/1970-01-01/sitemap.xml").await?;
-        assert!(!content.contains("recent_sitemap_crate"));
 
         Ok(())
     }
 
-    #[test_case("invalid-date")]
-    #[test_case("2024-13-40")]
+    #[test_case("invalid-date", StatusCode::BAD_REQUEST)]
+    #[test_case("2024-13-40", StatusCode::BAD_REQUEST)]
+    #[test_case("-1", StatusCode::BAD_REQUEST)]
+    #[test_case("99999999999999999999999", StatusCode::BAD_REQUEST; "beyond u64")]
+    #[test_case("18446744073709551615", StatusCode::NOT_FOUND; "u64 max days ago")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_recent_invalid_dates(invalid_date: &str) -> Result<()> {
+    async fn sitemap_recent_invalid(day: &str, expected: StatusCode) -> Result<()> {
         let env = TestEnvironment::new().await?;
 
-        let web = env.web_app().await;
-
         assert_eq!(
-            web.get(&format!("/-/sitemap/recent/{invalid_date}/sitemap.xml"))
+            env.web_app()
+                .await
+                .get(&format!("/-/sitemap/recent/{day}/sitemap.xml"))
                 .await?
                 .status(),
-            StatusCode::BAD_REQUEST
+            expected
         );
-
         Ok(())
     }
 }

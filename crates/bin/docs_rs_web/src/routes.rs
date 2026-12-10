@@ -201,7 +201,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
             get_internal(metrics, sitemap::sitemapindex_handler),
         )
         .route_with_tsr(
-            "/-/sitemap/recent/{date}/sitemap.xml",
+            "/-/sitemap/recent/{day}/sitemap.xml",
             get_internal(metrics, sitemap::recent_sitemap_handler),
         )
         .route_with_tsr(
