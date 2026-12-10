@@ -282,7 +282,8 @@ where
          SET
              build_status = $1,
              errors = $2,
-             error_kind = $3
+             error_kind = $3,
+             build_finished = NOW()
          WHERE id = $4
          RETURNING rid as "rid: ReleaseId" "#,
         BuildStatus::Failure as BuildStatus,
@@ -678,6 +679,7 @@ mod test {
                 rustc_version,
                 docsrs_version,
                 build_started,
+                build_finished,
                 build_status as "build_status: BuildStatus",
                 errors,
                 error_kind
@@ -691,9 +693,18 @@ mod test {
         assert!(row.rustc_version.is_none());
         assert!(row.docsrs_version.is_none());
         assert!(row.build_started.is_some());
+        assert!(row.build_finished.is_some());
         assert_eq!(row.build_status, BuildStatus::Failure);
         assert_eq!(row.errors, Some("build error: error message".into()));
         assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
+
+        let last_build_time = sqlx::query_scalar!(
+            "SELECT last_build_time FROM release_build_status WHERE rid = $1",
+            release_id.0,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!(last_build_time, row.build_finished);
 
         Ok(())
     }

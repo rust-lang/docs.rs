@@ -16,7 +16,9 @@ mod version_impl {
     /// NewType around semver::Version to be able to use it with sqlx.
     ///
     /// Represented as string in the database.
-    #[derive(Clone, Debug, DeserializeFromStr, Eq, Hash, PartialEq, SerializeDisplay)]
+    #[derive(
+        Clone, Debug, DeserializeFromStr, Eq, PartialOrd, Ord, Hash, PartialEq, SerializeDisplay,
+    )]
     pub struct Version(pub semver::Version);
 
     impl Version {
