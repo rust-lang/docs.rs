@@ -20,9 +20,12 @@ use axum::{
     response::{IntoResponse, Redirect},
     routing::{MethodRouter, get, post},
 };
-use axum_extra::routing::RouterExt;
+use axum_extra::{headers::ContentType, routing::RouterExt, typed_header::TypedHeader};
 use std::{convert::Infallible, sync::Arc};
 use tracing::{debug, instrument};
+
+pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
+const LLMS_TXT: &str = include_str!("../templates/core/llms.md");
 
 const INTERNAL_PREFIXES: &[&str] = &["-", "about", "crate", "releases", "sitemap.xml"];
 
@@ -143,6 +146,22 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         .route(
             "/robots.txt",
             get_static(metrics, || async { cached_static_redirect("robots.txt") }),
+        )
+        .route(
+            LLMS_TXT_PATH,
+            get_static(metrics, || async {
+                // Served directly, see https://llmstxt.org/
+                // * we don't know if agents follow redirects, so we serve directly.
+                // * the scope of one `llms.txt` is the path where it's served, and below.
+                // * so this file is for all of docs.rs
+                (
+                    Extension(CachePolicy::ForeverInCdn(
+                        SURROGATE_KEY_DOCSRS_STATIC.into(),
+                    )),
+                    TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
+                    LLMS_TXT,
+                )
+            }),
         )
         .route(
             "/favicon.ico",
@@ -440,6 +459,7 @@ async fn fallback() -> impl IntoResponse {
 
 #[cfg(test)]
 mod tests {
+    use super::LLMS_TXT_PATH;
     use crate::cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC};
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
@@ -478,6 +498,43 @@ mod tests {
             .await?;
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn llms_txt() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env
+            .web_app()
+            .await
+            .assert_success_cached(
+                LLMS_TXT_PATH,
+                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                env.config(),
+            )
+            .await?;
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert!(response.text().await?.starts_with("# docs.rs\n"));
+        Ok(())
+    }
+
+    #[test_case("/")]
+    #[test_case("/about")]
+    #[test_case(LLMS_TXT_PATH; "llms.txt")]
+    #[test_case("/robots.txt"; "redirect")]
+    #[test_case("/-/static/style.css"; "static file")]
+    #[test_case("/crate/does-not-exist"; "not found")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn llms_txt_link_header(path: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env.web_app().await.get(path).await?;
+        assert_eq!(
+            response.headers().get("link").unwrap().to_str()?,
+            format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#)
+        );
         Ok(())
     }
 
