@@ -606,10 +606,12 @@ pub(crate) async fn rustdoc_html_server_handler(
             if !matches!(err.downcast_ref(), Some(AxumNope::ResourceNotFound))
                 && !matches!(err.downcast_ref(), Some(PathNotFoundError))
             {
-                error!("got error serving {}: {}", storage_path, err);
                 // a storage error is no 404, so skip the fallbacks below,
                 // they cache their redirects forever.
-                return Err(err.into());
+                // Logged once when the `InternalError` response is rendered.
+                return Err(err
+                    .context(format!("got error serving {storage_path}"))
+                    .into());
             }
 
             if !params.path_is_folder() && params.file_extension().is_none() {
