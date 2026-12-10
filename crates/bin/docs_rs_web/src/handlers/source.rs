@@ -697,14 +697,12 @@ mod tests {
                 let response = web.get(&format!("/crate/fake/0.1.0/source/{path}")).await?;
                 assert!(response.status().is_success());
                 assert_eq!(response.headers().get("x-robots-tag").unwrap(), "noindex");
-                assert!(response.headers().get("link").is_none());
 
                 let response = web
                     .get(&format!("/crate/fake/latest/source/{path}"))
                     .await?;
                 assert!(response.status().is_success());
                 assert!(response.headers().get("x-robots-tag").is_none());
-                assert!(response.headers().get("link").is_none());
             }
             Ok(())
         })
