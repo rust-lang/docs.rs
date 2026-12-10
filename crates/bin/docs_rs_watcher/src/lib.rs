@@ -128,7 +128,7 @@ pub async fn start_background_queue_rebuild(config: Arc<Config>, context: &Conte
     let pool = context.pool()?.clone();
     let build_queue = context.build_queue()?.clone();
 
-    if config.max_queued_rebuilds.is_none() {
+    if config.max_queued_latest_rebuilds.is_none() && config.max_queued_old_rebuilds.is_none() {
         info!("rebuild config incomplete, skipping rebuild queueing");
         return Ok(());
     }

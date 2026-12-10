@@ -2,77 +2,123 @@ use crate::Config;
 use anyhow::Result;
 use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_CONTINUOUS};
 use docs_rs_types::{KrateName, Version};
-use futures_util::StreamExt;
 use tracing::{info, instrument};
 
-/// Queue rebuilds as configured.
+/// Queue continuous rebuilds for
+/// * the latest release of each crate, and
+/// * all other releases.
 ///
-/// The idea is to rebuild:
-/// * the latest release of each crate
-/// * when the nightly version is older than our configured threshold
-/// * and there was a successful build for that release, that included documentation.
-/// * starting with the oldest nightly versions.
-/// * also checking if there is already a build queued.
+/// The queue holds up to `max_queued_latest_rebuilds + max_queued_old_rebuilds`
+/// rebuilds. Free slots are split between the two in proportion to their limits.
 ///
-/// This might exclude releases from rebuilds that
-/// * previously failed but would succeed with a newer nightly version
-/// * previously failed but would succeed just with a retry.
+/// Only releases that previously built documentation and aren't queued already are
+/// considered, longest-unbuilt first.
+///
+/// The queries are shaped so Postgres walks `release_build_status_last_build_time_idx`
+/// backwards and stops at the limit; `ASC` (= `NULLS LAST`) is needed for that.
 #[instrument(skip_all)]
 pub async fn queue_rebuilds(
     conn: &mut sqlx::PgConnection,
     config: &Config,
     queue: &AsyncBuildQueue,
 ) -> Result<()> {
-    let already_queued_rebuilds: usize = queue
+    let queued: i64 = queue
         .pending_count_by_priority()
         .await?
         .iter()
-        .filter_map(|(priority, count)| (*priority >= PRIORITY_CONTINUOUS).then_some(count))
+        .filter_map(|(priority, count)| (*priority >= PRIORITY_CONTINUOUS).then_some(*count as i64))
         .sum();
 
-    let rebuilds_to_queue = config
-        .max_queued_rebuilds
-        .expect("config.max_queued_rebuilds not set") as i64
-        - already_queued_rebuilds as i64;
-
-    if rebuilds_to_queue <= 0 {
+    let (latest_to_queue, old_to_queue) = rebuild_slots(
+        config.max_queued_latest_rebuilds.unwrap_or(0).into(),
+        config.max_queued_old_rebuilds.unwrap_or(0).into(),
+        queued,
+    );
+    if latest_to_queue == 0 && old_to_queue == 0 {
         info!("not queueing rebuilds; queue limit reached");
         return Ok(());
     }
 
-    let mut results = sqlx::query!(
-        r#"SELECT i.* FROM (
-             SELECT
-                 c.name as "name: KrateName",
-                 r.version as "version: Version",
-                 (
-                    SELECT MAX(COALESCE(b.build_finished, b.build_started))
-                    FROM builds AS b
-                    WHERE b.rid = r.id
-                 ) AS last_build_attempt
-             FROM crates AS c
-             INNER JOIN releases AS r ON c.latest_version_id = r.id
+    if latest_to_queue > 0 {
+        let releases = sqlx::query!(
+            r#"SELECT
+                   c.name as "name: KrateName",
+                   r.version as "version: Version"
+               FROM release_build_status AS rbs
+               INNER JOIN releases AS r ON r.id = rbs.rid
+               INNER JOIN crates AS c ON c.latest_version_id = r.id
+               WHERE
+                   r.rustdoc_status = TRUE
+                   AND NOT EXISTS (
+                       SELECT 1 FROM queue AS q
+                       WHERE q.name = c.name AND q.version = r.version
+                   )
+               ORDER BY rbs.last_build_time ASC
+               LIMIT $1"#,
+            latest_to_queue,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
 
-             WHERE
-                 r.rustdoc_status = TRUE
-         ) as i
-         ORDER BY i.last_build_attempt ASC
-         LIMIT $1"#,
-        rebuilds_to_queue,
-    )
-    .fetch(&mut *conn);
-
-    while let Some(row) = results.next().await {
-        let row = row?;
-
-        if !queue.has_build_queued(&row.name, &row.version).await? {
-            info!("queueing rebuild for {} {}...", &row.name, &row.version);
-            queue
-                .add_crate(&row.name, &row.version, PRIORITY_CONTINUOUS)
-                .await?;
-        }
+        queue_rebuilds_for(queue, releases.into_iter().map(|r| (r.name, r.version))).await?;
     }
 
+    if old_to_queue > 0 {
+        let releases = sqlx::query!(
+            r#"SELECT
+                   c.name as "name: KrateName",
+                   r.version as "version: Version"
+               FROM release_build_status AS rbs
+               INNER JOIN releases AS r ON r.id = rbs.rid
+               INNER JOIN crates AS c ON c.id = r.crate_id
+               WHERE
+                   r.rustdoc_status = TRUE AND
+                   r.id IS DISTINCT FROM c.latest_version_id
+                   AND NOT EXISTS (
+                       SELECT 1 FROM queue AS q
+                       WHERE q.name = c.name AND q.version = r.version
+                   )
+               ORDER BY rbs.last_build_time ASC
+               LIMIT $1"#,
+            old_to_queue,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+
+        queue_rebuilds_for(queue, releases.into_iter().map(|r| (r.name, r.version))).await?;
+    }
+
+    Ok(())
+}
+
+/// Split the free rebuild slots into `(latest, old)`, in proportion to their limits.
+///
+/// latest & old rebuilds share a priority, so we can't count them separately in the queue.
+fn rebuild_slots(max_latest: i64, max_old: i64, queued: i64) -> (i64, i64) {
+    let max_total = max_latest + max_old;
+    let free = max_total - queued;
+    if free <= 0 {
+        return (0, 0);
+    }
+
+    let mut old = (free * max_old + max_total / 2) / max_total;
+    // otherwise rounding starves the smaller side when only a few slots are free each run.
+    if free >= 2 && max_old > 0 && max_latest > 0 {
+        old = old.clamp(1, free - 1);
+    }
+    (free - old, old)
+}
+
+async fn queue_rebuilds_for(
+    queue: &AsyncBuildQueue,
+    releases: impl IntoIterator<Item = (KrateName, Version)>,
+) -> Result<()> {
+    for (name, version) in releases {
+        info!("queueing rebuild for {} {}...", &name, &version);
+        queue
+            .add_crate(&name, &version, PRIORITY_CONTINUOUS)
+            .await?;
+    }
     Ok(())
 }
 
@@ -80,81 +126,111 @@ pub async fn queue_rebuilds(
 mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
+    use docs_rs_build_queue::PRIORITY_DEFAULT;
     use docs_rs_config::AppConfig as _;
-    use docs_rs_test_fakes::FakeBuild;
-    use docs_rs_types::testing::{BAR, BAZ, FOO, V1};
+    use docs_rs_types::Duration;
+    use docs_rs_types::testing::{BAR, BAZ, FOO, V0_1, V1, V2};
     use pretty_assertions::assert_eq;
+    use test_case::test_case;
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_rebuild_when_old() -> Result<()> {
+    async fn env_with_rebuild_limits(
+        latest: Option<u16>,
+        old: Option<u16>,
+    ) -> Result<TestEnvironment> {
         let mut config = Config::test_config()?;
-        config.max_queued_rebuilds = Some(100);
-        let env = TestEnvironment::builder().config(config).build().await?;
+        config.max_queued_latest_rebuilds = latest;
+        config.max_queued_old_rebuilds = old;
+        TestEnvironment::builder().config(config).build().await
+    }
 
-        env.fake_release()
-            .await
-            .name(&FOO)
-            .version(V1)
-            .builds(vec![FakeBuild::default().rustc_version_date(2020, 10, 15)])
-            .create()
-            .await?;
-
-        let build_queue = env.build_queue()?;
-        assert!(build_queue.queued_crates().await?.is_empty());
-
-        let mut conn = env.async_conn().await?;
-        queue_rebuilds(&mut conn, env.config(), build_queue).await?;
-
-        let queue = build_queue.queued_crates().await?;
-        assert_eq!(queue.len(), 1);
-        assert_eq!(queue[0].name, FOO);
-        assert_eq!(queue[0].version, V1);
-        assert_eq!(queue[0].priority, PRIORITY_CONTINUOUS);
-
+    async fn create_releases(
+        env: &TestEnvironment,
+        name: &KrateName,
+        versions: &[Version],
+    ) -> Result<()> {
+        for version in versions {
+            env.fake_release()
+                .await
+                .name(name)
+                .version(version.clone())
+                .create()
+                .await?;
+        }
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_still_rebuild_when_full_with_failed() -> Result<()> {
-        let mut config = Config::test_config()?;
-        config.max_queued_rebuilds = Some(1);
-        let env = TestEnvironment::builder().config(config).build().await?;
+    async fn queued_releases(env: &TestEnvironment) -> Result<Vec<(KrateName, Version)>> {
+        let mut queued: Vec<_> = env
+            .build_queue()?
+            .queued_crates()
+            .await?
+            .into_iter()
+            .map(|c| (c.name, c.version))
+            .collect();
+        queued.sort_unstable();
+        Ok(queued)
+    }
 
-        let build_queue = env.build_queue()?;
-        build_queue
-            .add_crate(&FOO, &V1, PRIORITY_CONTINUOUS)
-            .await?;
-        build_queue
-            .add_crate(&BAR, &V1, PRIORITY_CONTINUOUS)
-            .await?;
-
+    async fn run_queue_rebuilds(env: &TestEnvironment) -> Result<()> {
         let mut conn = env.async_conn().await?;
-        sqlx::query!("DELETE FROM queue")
-            .execute(&mut *conn)
-            .await?;
+        queue_rebuilds(&mut conn, env.config(), env.build_queue()?).await
+    }
 
-        assert_eq!(build_queue.queued_crates().await?.len(), 0);
+    async fn set_last_build_time(
+        env: &TestEnvironment,
+        name: &KrateName,
+        version: &Version,
+        age: Duration,
+    ) -> Result<()> {
+        let mut conn = env.async_conn().await?;
+        sqlx::query(
+            "UPDATE release_build_status AS rbs
+             SET last_build_time = NOW() - $3
+             FROM releases AS r
+             INNER JOIN crates AS c ON c.id = r.crate_id
+             WHERE rbs.rid = r.id AND c.name = $1 AND r.version = $2",
+        )
+        .bind(name)
+        .bind(version)
+        .bind(age)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
 
-        env.fake_release()
-            .await
-            .name(&FOO)
-            .version(V1)
-            .builds(vec![FakeBuild::default().rustc_version_date(2020, 10, 15)])
-            .create()
-            .await?;
+    #[test_case(0, 0, 0, (0, 0); "nothing configured")]
+    #[test_case(10, 0, 0, (10, 0); "only latest")]
+    #[test_case(0, 10, 0, (0, 10); "only old")]
+    #[test_case(10, 10, 20, (0, 0); "full")]
+    #[test_case(10, 10, 25, (0, 0); "over full")]
+    #[test_case(1, 3, 0, (1, 3); "empty queue, split by limits")]
+    #[test_case(2, 2, 2, (1, 1); "partially full queue")]
+    #[test_case(10, 1, 8, (2, 1); "old would round to 0")]
+    #[test_case(1, 10, 8, (1, 2); "latest would round to 0")]
+    #[test_case(10, 10, 19, (0, 1); "single free slot is rounded")]
+    fn test_rebuild_slots(max_latest: i64, max_old: i64, queued: i64, expected: (i64, i64)) {
+        assert_eq!(rebuild_slots(max_latest, max_old, queued), expected);
+    }
 
-        queue_rebuilds(&mut conn, env.config(), build_queue).await?;
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_rebuilds_use_continuous_priority() -> Result<()> {
+        let env = env_with_rebuild_limits(Some(100), None).await?;
+        create_releases(&env, &FOO, &[V1]).await?;
 
-        assert_eq!(build_queue.queued_crates().await?.len(), 1);
+        run_queue_rebuilds(&env).await?;
+
+        assert_eq!(queued_releases(&env).await?, vec![(FOO, V1)]);
+        assert_eq!(
+            env.build_queue()?.queued_crates().await?[0].priority,
+            PRIORITY_CONTINUOUS
+        );
 
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_dont_rebuild_when_full() -> Result<()> {
-        let mut config = Config::test_config()?;
-        config.max_queued_rebuilds = Some(1);
-        let env = TestEnvironment::builder().config(config).build().await?;
+        let env = env_with_rebuild_limits(Some(1), None).await?;
 
         let build_queue = env.build_queue()?;
         build_queue
@@ -164,22 +240,107 @@ mod tests {
             .add_crate(&BAR, &V1, PRIORITY_CONTINUOUS)
             .await?;
 
+        create_releases(&env, &BAZ, &[V1]).await?;
+
+        run_queue_rebuilds(&env).await?;
+
+        assert_eq!(queued_releases(&env).await?, vec![(BAR, V1), (FOO, V1)]);
+
+        Ok(())
+    }
+
+    #[test_case(Some(10), Some(10), vec![(FOO, V1), (FOO, V2)]; "latest and old")]
+    #[test_case(Some(10), None, vec![(FOO, V2)]; "only latest")]
+    #[test_case(None, Some(10), vec![(FOO, V1)]; "only old")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_rebuild_limits(
+        latest: Option<u16>,
+        old: Option<u16>,
+        expected: Vec<(KrateName, Version)>,
+    ) -> Result<()> {
+        let env = env_with_rebuild_limits(latest, old).await?;
+        create_releases(&env, &FOO, &[V1, V2]).await?;
+
+        run_queue_rebuilds(&env).await?;
+
+        assert_eq!(queued_releases(&env).await?, expected);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_old_rebuilds_oldest_build_first() -> Result<()> {
+        let env = env_with_rebuild_limits(None, Some(1)).await?;
+        create_releases(&env, &FOO, &[V0_1, V1, V2]).await?;
+
+        set_last_build_time(&env, &FOO, &V0_1, Duration::from_hours(1)).await?;
+        set_last_build_time(&env, &FOO, &V1, Duration::from_days(1)).await?;
+
+        run_queue_rebuilds(&env).await?;
+
+        assert_eq!(queued_releases(&env).await?, vec![(FOO, V1)]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_skip_old_releases_without_docs() -> Result<()> {
+        let env = env_with_rebuild_limits(None, Some(10)).await?;
         env.fake_release()
             .await
-            .name(&BAZ)
+            .name(&FOO)
+            .version(V0_1)
+            .binary(true)
+            .create()
+            .await?;
+        create_releases(&env, &FOO, &[V1, V2]).await?;
+
+        run_queue_rebuilds(&env).await?;
+
+        assert_eq!(queued_releases(&env).await?, vec![(FOO, V1)]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_fully_yanked_crate_is_rebuilt_as_old_release() -> Result<()> {
+        let env = env_with_rebuild_limits(None, Some(10)).await?;
+        env.fake_release()
+            .await
+            .name(&FOO)
             .version(V1)
-            .builds(vec![FakeBuild::default().rustc_version_date(2020, 10, 15)])
+            .yanked(true)
             .create()
             .await?;
 
-        let build_queue = env.build_queue()?;
-        assert_eq!(build_queue.queued_crates().await?.len(), 2);
+        run_queue_rebuilds(&env).await?;
 
-        let mut conn = env.async_conn().await?;
-        queue_rebuilds(&mut conn, env.config(), build_queue).await?;
+        assert_eq!(queued_releases(&env).await?, vec![(FOO, V1)]);
+        Ok(())
+    }
 
-        assert_eq!(build_queue.queued_crates().await?.len(), 2);
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_already_queued_releases_dont_use_up_the_limit() -> Result<()> {
+        let env = env_with_rebuild_limits(Some(1), None).await?;
+        create_releases(&env, &FOO, &[V1]).await?;
+        create_releases(&env, &BAR, &[V1]).await?;
+        set_last_build_time(&env, &FOO, &V1, Duration::from_days(1)).await?;
+        set_last_build_time(&env, &BAR, &V1, Duration::from_hours(1)).await?;
 
+        // oldest build, but already queued for another reason
+        env.build_queue()?
+            .add_crate(&FOO, &V1, PRIORITY_DEFAULT)
+            .await?;
+
+        run_queue_rebuilds(&env).await?;
+
+        let queued: Vec<_> = env
+            .build_queue()?
+            .queued_crates()
+            .await?
+            .into_iter()
+            .map(|c| (c.name, c.priority))
+            .collect();
+        assert_eq!(queued.len(), 2);
+        assert!(queued.contains(&(FOO, PRIORITY_DEFAULT)));
+        assert!(queued.contains(&(BAR, PRIORITY_CONTINUOUS)));
         Ok(())
     }
 }
