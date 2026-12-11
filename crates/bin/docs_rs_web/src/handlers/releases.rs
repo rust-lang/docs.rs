@@ -1034,6 +1034,17 @@ mod tests {
             )
             .await?;
 
+            // releases without a `release_time` are hidden when sorting by release time
+            let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
+            assert!(releases.is_empty());
+
+            // set a dummy release time so that can check the handling of the other empty fields
+            sqlx::query("UPDATE releases SET release_time = NOW() WHERE id = $1")
+                .bind(release_id.0)
+                .execute(&mut *conn)
+                .await?;
+
+            // the otherwise incomplete release is listed once it has a `release_time`
             let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
 
             assert_eq!(
