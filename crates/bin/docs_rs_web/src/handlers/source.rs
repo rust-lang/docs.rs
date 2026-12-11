@@ -121,7 +121,8 @@ pub(crate) async fn source_browser_handler(
             )
         })?;
     let params = params.apply_matched_release(&matched_release);
-    let version = &matched_release.release.version;
+    let metadata = matched_release.metadata();
+    let version = &metadata.version;
 
     let inner_path = params.inner_path();
 
@@ -130,14 +131,6 @@ pub(crate) async fn source_browser_handler(
         .map(|last_slash_pos| &inner_path[..last_slash_pos + 1]);
 
     let show_parent_link = current_folder.is_some();
-
-    let metadata = MetaData::from_crate(
-        &mut conn,
-        params.name(),
-        version,
-        Some(params.req_version().clone()),
-    )
-    .await?;
 
     // NOTE: we want to give back the db connection to the pool
     // before we do the long S3 requests.
