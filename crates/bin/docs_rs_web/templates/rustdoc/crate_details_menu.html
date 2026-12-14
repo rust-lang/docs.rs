@@ -4,7 +4,9 @@
 <ul class="pure-menu-list menu-item-divided">
     <li class="pure-menu-heading" id="crate-title">
         {{ krate.metadata.name }} {{ krate.metadata.version }}
-        <span id="clipboard" class="svg-clipboard" title="Copy crate name and version information"></span>
+        <span id="clipboard" title="Copy crate name and version information">
+            {{- crate::icons::IconCopy.render_regular(false, false, "") -}}
+        </span>
     </li>
 
     {%- if krate.metadata.req_version.to_string() == "latest" -%}
