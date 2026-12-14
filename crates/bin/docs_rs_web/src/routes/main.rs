@@ -24,7 +24,7 @@ use std::{convert::Infallible, sync::Arc};
 use tracing::{debug, instrument};
 
 pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
-const LLMS_TXT: &str = include_str!("../templates/core/llms.md");
+const LLMS_TXT: &str = include_str!("../../templates/core/llms.md");
 
 const INTERNAL_PREFIXES: &[&str] = &["-", "about", "crate", "releases", "sitemap.xml"];
 

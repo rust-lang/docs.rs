@@ -19,7 +19,7 @@ use crate::middleware::csp;
 use crate::page::{self, TemplateData};
 use crate::state::AppState;
 use crate::{Config, impl_axum_webpage};
-use crate::{cache, routes, routes::host_dispatch::HostDispatchService, routes::LLMS_TXT_PATH};
+use crate::{cache, routes, routes::LLMS_TXT_PATH, routes::host_dispatch::HostDispatchService};
 use anyhow::{Context as _, Error, Result, anyhow, bail};
 use askama::Template;
 use axum::{
