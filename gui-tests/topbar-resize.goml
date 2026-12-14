@@ -148,10 +148,10 @@ define-function: (
 // from the right-most first.
 go-to: |DOC_PATH| + "/smallvec/0.6.4/smallvec/"
 
-store-value: (min_width, 50)
-store-value: (max_right1_width, 169)
-store-value: (max_right2_width, 102)
-store-value: (max_right3_width, 123)
+store-value: (min_width, 53)
+store-value: (max_right1_width, 172)
+store-value: (max_right2_width, 105)
+store-value: (max_right3_width, 128)
 
 call-function: ("check-topbar-items", {
     "width": 1400,
@@ -161,19 +161,19 @@ call-function: ("check-topbar-items", {
 })
 call-function: ("check-topbar-items", {
     "width": 1345,
-    "right1_width": |max_right1_width| - 22,
+    "right1_width": |max_right1_width| - 45,
     "right2_width": |max_right2_width|,
     "right3_width": |max_right3_width|,
 })
 call-function: ("check-topbar-items", {
     "width": 1226,
     "right1_width": |min_width|,
-    "right2_width": |max_right2_width| - 22,
-    "right3_width": |max_right3_width|,
+    "right2_width": |max_right2_width| - 44,
+    "right3_width": |max_right3_width| - 1,
 })
 call-function: ("check-topbar-items", {
     "width": 1124,
     "right1_width": |min_width|,
     "right2_width": |min_width|,
-    "right3_width": |max_right3_width| - 36,
+    "right3_width": |max_right3_width| - 48,
 })
