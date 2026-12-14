@@ -1,3 +1,22 @@
+{%- macro advisories(advisories, one, many) -%}
+{%- if let [advisory] = advisories.as_slice() -%}
+<li class="pure-menu-item crate-warning">
+    <a href="https://rustsec.org/advisories/{{ advisory.id }}.html" class="pure-menu-link warn" title="{{ advisory.id }}: {{ advisory.title }}">
+        {{- crate::icons::IconTriangleExclamation.render_solid(false, false, "") }}
+        <span class="title">{{ one }}</span>
+    </a>
+</li>
+{%- else if !advisories.is_empty() -%}
+<li class="pure-menu-item crate-warning">
+    <a href="https://rustsec.org/packages/{{ name }}.html" class="pure-menu-link warn" title="
+        {%- for advisory in advisories %}{{ advisory.id }}: {{ advisory.title }}{% if !loop.last %}&#10;{% endif %}{% endfor -%}
+    ">
+        {{- crate::icons::IconTriangleExclamation.render_solid(false, false, "") }}
+        <span class="title">{{ advisories.len() }} {{ many }}</span>
+    </a>
+</li>
+{%- endif -%}
+{%- endmacro -%}
 {%- if let Some(replacement) = replacement -%}
 <li class="pure-menu-item crate-warning">
     <a href="{{ replacement.url() }}" class="pure-menu-link warn" title="{{ replacement.description() }}">
@@ -14,3 +33,6 @@
     </a>
 </li>
 {%- endif -%}
+
+{%- call advisories(unsound, "Unsound", "unsound advisories") %}{% endcall -%}
+{%- call advisories(vulnerabilities, "Security advisory", "security advisories") %}{% endcall -%}

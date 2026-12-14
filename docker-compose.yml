@@ -137,7 +137,8 @@ x-registry-watcher: &registry-watcher
         # Also on a native docker volume for performance
         REGISTRY_INDEX_PATH: /opt/docsrs/crates.io-index
         # configure the rebuild-queuer,
-        DOCSRS_MAX_QUEUED_REBUILDS: ${DOCSRS_MAX_QUEUED_REBUILDS:-10}
+        DOCSRS_MAX_QUEUED_LATEST_REBUILDS: ${DOCSRS_MAX_QUEUED_LATEST_REBUILDS:-${DOCSRS_MAX_QUEUED_REBUILDS:-10}}
+        DOCSRS_MAX_QUEUED_OLD_REBUILDS: ${DOCSRS_MAX_QUEUED_OLD_REBUILDS:-0}
     env_file:
         - .env
 

@@ -19,3 +19,4 @@ pub mod testing;
 
 pub use api::{RustsecClient, RustsecDatabase};
 pub use config::{Config, ConfigBuilder};
+pub use rustsec::Advisory;

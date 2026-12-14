@@ -19,13 +19,13 @@ use crate::middleware::csp;
 use crate::page::{self, TemplateData};
 use crate::state::AppState;
 use crate::{Config, impl_axum_webpage};
-use crate::{cache, routes, routes::host_dispatch::HostDispatchService};
+use crate::{cache, routes, routes::host_dispatch::HostDispatchService, routes::LLMS_TXT_PATH};
 use anyhow::{Context as _, Error, Result, anyhow, bail};
 use askama::Template;
 use axum::{
     Router as AxumRouter,
     extract::{MatchedPath, Request as AxumRequest},
-    http::{HeaderName, HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue, StatusCode, header::LINK},
     middleware,
     middleware::Next,
     response::{IntoResponse, Response as AxumResponse},
@@ -39,7 +39,10 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use tower::ServiceBuilder;
-use tower_http::{catch_panic::CatchPanicLayer, timeout::TimeoutLayer, trace::TraceLayer};
+use tower_http::{
+    catch_panic::CatchPanicLayer, set_header::SetResponseHeaderLayer, timeout::TimeoutLayer,
+    trace::TraceLayer,
+};
 use tracing::{info, instrument};
 
 const DEFAULT_BIND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 3000);
@@ -136,6 +139,11 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                 .layer(sentry_tower::NewSentryLayer::new_from_top())
                 .layer(sentry_tower::SentryHttpLayer::new())
                 .layer(middleware::from_fn(set_route_header))
+                .layer(SetResponseHeaderLayer::appending(
+                    LINK,
+                    HeaderValue::from_str(&format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#))
+                        .expect("valid header value"),
+                ))
                 .layer(CatchPanicLayer::new())
                 .layer(option_layer(
                     config

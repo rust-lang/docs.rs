@@ -63,6 +63,7 @@ struct SourcePage {
     file: Option<FolderEntry>,
     file_content: Option<String>,
     is_file_too_large: bool,
+    is_file_empty: bool,
     is_latest_url: bool,
     params: RustdocParams,
 }
@@ -173,6 +174,7 @@ pub(crate) async fn source_browser_handler(
     let search_indexing = SearchIndexing::latest_only(is_latest_url);
 
     let mut is_file_too_large = false;
+    let mut is_file_empty = false;
 
     let (file, file_content) = if let Some(stream) = stream {
         let is_text = stream.mime.type_() == mime::TEXT || stream.mime == mime::APPLICATION_JSON;
@@ -189,6 +191,10 @@ pub(crate) async fn source_browser_handler(
 
             // otherwise we'll now download the content to render it into our template.
             match stream.materialize(max_file_size).await {
+                Ok(blob) if blob.content.is_empty() => {
+                    is_file_empty = true;
+                    (None, None)
+                }
                 Ok(blob) => {
                     let path = blob
                         .path
@@ -227,6 +233,7 @@ pub(crate) async fn source_browser_handler(
             file,
             file_content,
             is_file_too_large,
+            is_file_empty,
             is_latest_url,
             params,
         },
@@ -690,14 +697,12 @@ mod tests {
                 let response = web.get(&format!("/crate/fake/0.1.0/source/{path}")).await?;
                 assert!(response.status().is_success());
                 assert_eq!(response.headers().get("x-robots-tag").unwrap(), "noindex");
-                assert!(response.headers().get("link").is_none());
 
                 let response = web
                     .get(&format!("/crate/fake/latest/source/{path}"))
                     .await?;
                 assert!(response.status().is_success());
                 assert!(response.headers().get("x-robots-tag").is_none());
-                assert!(response.headers().get("link").is_none());
             }
             Ok(())
         })
@@ -737,5 +742,29 @@ mod tests {
                 .contains("This file is too large to display")
         );
         Ok(())
+    }
+
+    #[test]
+    fn empty_file_test() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("fake")
+                .version("0.1.0")
+                .source_file("empty.rs", b"")
+                .create()
+                .await?;
+
+            let web = env.web_app().await;
+            let response = web.get("/crate/fake/0.1.0/source/empty.rs").await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.text().await?;
+            assert!(body.contains("This file is empty."));
+            assert!(!body.contains("source.js"));
+
+            let dom = kuchikiki::parse_html().one(body);
+            assert!(dom.select_first("#source-code-container").is_err());
+            Ok(())
+        });
     }
 }

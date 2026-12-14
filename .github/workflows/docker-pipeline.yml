@@ -43,7 +43,7 @@ jobs:
 
       - name: Configure AWS credentials
         if: inputs.cluster != ''
-        uses: aws-actions/configure-aws-credentials@v6.3.1
+        uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           role-to-assume: arn:aws:iam::${{ inputs.aws-iam }}
           aws-region: us-east-1

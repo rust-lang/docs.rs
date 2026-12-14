@@ -12,3 +12,11 @@ pub async fn match_version(
         .map_err(|err| anyhow::anyhow!("{err:?}"))?
         .into_version())
 }
+
+pub async fn web_app(
+    config: std::sync::Arc<crate::Config>,
+    context: std::sync::Arc<docs_rs_context::Context>,
+) -> anyhow::Result<axum::Router> {
+    let template_data = std::sync::Arc::new(crate::page::TemplateData::new(1)?);
+    crate::handlers::build_axum_app(config, context, template_data).await
+}

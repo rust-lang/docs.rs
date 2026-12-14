@@ -5,6 +5,7 @@ use docs_rs_utils::{retry_async, spawn_blocking};
 use sqlx::Acquire as _;
 use std::path::PathBuf;
 use tokio::{fs, io};
+use tokio_util::io::StreamReader;
 use tracing::{info, instrument};
 
 /// Rewrite the bzip2 rustdoc & source archives of a release with deflate,
@@ -64,9 +65,9 @@ async fn repackage_archive(storage: &AsyncStorage, archive_path: &str) -> Result
     let extract_dir = tempdir.path().join("content");
 
     {
-        let mut stream = storage.get_stream(archive_path).await?;
+        let stream = storage.get_stream(archive_path).await?;
         let mut file = io::BufWriter::new(fs::File::create(&zip_path).await?);
-        io::copy(&mut stream.content, &mut file).await?;
+        io::copy_buf(&mut StreamReader::new(stream.content), &mut file).await?;
         use tokio::io::AsyncWriteExt as _;
         file.flush().await?;
     }

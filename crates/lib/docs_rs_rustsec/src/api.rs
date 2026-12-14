@@ -8,16 +8,6 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tracing::{error, info, instrument, warn};
 
-fn crate_query(name: &KrateName) -> rustsec::database::Query {
-    rustsec::database::Query::new()
-        .collection(rustsec::Collection::Crates)
-        .package_name(
-            name.as_str()
-                .parse()
-                .expect("will never fail because we use KrateName"),
-        )
-}
-
 /// and opened & loaded rustsec advisory db.
 ///
 /// NOTE: While the real advisory db is a git repo and stored locally on
@@ -26,27 +16,59 @@ fn crate_query(name: &KrateName) -> rustsec::database::Query {
 pub struct RustsecDatabase(pub(crate) Arc<rustsec::Database>);
 
 impl RustsecDatabase {
-    /// Fetch the first non-withdrawn unmaintained advisory that affects the
-    /// given version.
-    ///
-    /// Returns `None` when the database has not loaded or no advisory matches.
-    #[instrument(skip(self), fields(krate = %name))]
+    /// all non-withdrawn advisories affecting this version whose `informational` kind
+    /// (`None` = vulnerability) matches, ordered by id.
+    fn find<'a>(
+        &'a self,
+        name: &KrateName,
+        version: &Version,
+        matches: fn(Option<&Informational>) -> bool,
+    ) -> impl Iterator<Item = &'a rustsec::Advisory> + use<'a> {
+        let query = rustsec::database::Query::new()
+            .collection(rustsec::Collection::Crates)
+            .package_name(
+                name.as_str()
+                    .parse()
+                    .expect("will never fail because we use KrateName"),
+            )
+            .package_version(version.0.clone())
+            .withdrawn(false);
+
+        let mut advisories = self.0.query(&query);
+        advisories.retain(|advisory| matches(advisory.metadata.informational.as_ref()));
+        advisories.sort_by_key(|advisory| advisory.id());
+        advisories.into_iter()
+    }
+
+    /// Fetch the first unmaintained advisory that affects the given version.
     pub fn find_unmaintained(
         &self,
         name: &KrateName,
         version: &Version,
     ) -> Option<&rustsec::Advisory> {
-        let query = crate_query(name)
-            .package_version(version.0.clone())
-            .withdrawn(false)
-            .informational(true);
+        self.find(name, version, |kind| {
+            kind == Some(&Informational::Unmaintained)
+        })
+        .next()
+    }
 
-        self.0
-            .query(&query)
-            .into_iter()
-            .filter(|advisory| advisory.metadata.informational == Some(Informational::Unmaintained))
-            // `min_by_key` instead of `find` so the order is deterministic
-            .min_by_key(|advisory| advisory.id())
+    /// Fetch all unsound advisories that affect the given version.
+    pub fn find_unsound<'a>(
+        &'a self,
+        name: &KrateName,
+        version: &Version,
+    ) -> impl Iterator<Item = &'a rustsec::Advisory> + use<'a> {
+        self.find(name, version, |kind| kind == Some(&Informational::Unsound))
+    }
+
+    /// Fetch all vulnerabilities (non-informational advisories) that affect
+    /// the given version.
+    pub fn find_vulnerabilities<'a>(
+        &'a self,
+        name: &KrateName,
+        version: &Version,
+    ) -> impl Iterator<Item = &'a rustsec::Advisory> + use<'a> {
+        self.find(name, version, |kind| kind.is_none())
     }
 }
 
@@ -306,5 +328,35 @@ mod tests {
             ],
             Some(ID),
         )
+    }
+
+    #[test]
+    fn separates_unsound_from_vulnerabilities() -> Result<()> {
+        let first = advisory(&OWNED_ALLOC).build();
+        let second = advisory(&OWNED_ALLOC).build();
+        let unsound = advisory(&OWNED_ALLOC)
+            .informational(Informational::Unsound)
+            .build();
+
+        let database = database([
+            second.clone(),
+            unsound.clone(),
+            first.clone(),
+            advisory(&OWNED_ALLOC)
+                .informational(Informational::Unmaintained)
+                .build(),
+        ])?;
+
+        assert_eq!(
+            database.find_unsound(&OWNED_ALLOC, &V1).collect::<Vec<_>>(),
+            [&unsound]
+        );
+        assert_eq!(
+            database
+                .find_vulnerabilities(&OWNED_ALLOC, &V1)
+                .collect::<Vec<_>>(),
+            [&first, &second]
+        );
+        Ok(())
     }
 }

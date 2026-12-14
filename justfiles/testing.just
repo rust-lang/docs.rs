@@ -25,6 +25,7 @@ prepare-gui-tests:
     just _builder build crate lazy_static 1.5.0
     just _builder build crate owned-alloc 0.2.0
     just _builder build crate zbus 5.15.0
+    just _builder build crate smallvec 0.6.4
     just _builder build add-essential-files
     just cli database alert set --alert-id 123 'Scheduled <em>maintenance</em>'
 

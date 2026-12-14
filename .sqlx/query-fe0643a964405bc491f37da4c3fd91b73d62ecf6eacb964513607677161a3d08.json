@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                rustc_version,\n                docsrs_version,\n                build_started,\n                build_status as \"build_status: BuildStatus\",\n                errors,\n                error_kind\n               FROM builds\n               WHERE id = $1",
+  "query": "SELECT\n                rustc_version,\n                docsrs_version,\n                build_started,\n                build_finished,\n                build_status as \"build_status: BuildStatus\",\n                errors,\n                error_kind\n               FROM builds\n               WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "build_finished",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "build_finished"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "build_status: BuildStatus",
         "type_info": {
           "Custom": {
@@ -60,7 +71,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "errors",
         "type_info": "Text",
         "origin": {
@@ -71,7 +82,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "error_kind",
         "type_info": "Text",
         "origin": {
@@ -91,10 +102,11 @@
       true,
       true,
       true,
+      true,
       false,
       true,
       true
     ]
   },
-  "hash": "587beee6aca99144cce9aec29b3321a560ce522b241a0c3a66d203711fa6af30"
+  "hash": "fe0643a964405bc491f37da4c3fd91b73d62ecf6eacb964513607677161a3d08"
 }

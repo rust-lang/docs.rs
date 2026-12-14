@@ -32,7 +32,7 @@ use tokio::{
     sync::{Mutex, mpsc, oneshot},
     task::JoinHandle,
 };
-use tokio_util::io::SyncIoBridge;
+use tokio_util::io::{StreamReader, SyncIoBridge};
 use tracing::{Instrument as _, debug, error, info, info_span, instrument, trace, warn};
 use url::Url;
 
@@ -43,9 +43,9 @@ const DUMMY_FILE_SIZE: ByteSize = ByteSize::mib(1);
 /// self-repair attempts
 const REPAIR_ATTEMPTS: usize = 5;
 
-/// Size buckets for downloaded and evicted archive-index files, doubling from 512 KiB to 16 GiB.
-const ARCHIVE_INDEX_SIZE_BUCKETS: &[ByteSize; 16] = &{
-    let mut buckets = [ByteSize::kib(512); 16];
+/// Size buckets for downloaded and evicted archive-index files, doubling from 16 KiB to 2 GiB.
+const ARCHIVE_INDEX_SIZE_BUCKETS: &[ByteSize; 18] = &{
+    let mut buckets = [ByteSize::kib(16); 18];
     let mut i = 1;
     while i < buckets.len() {
         buckets[i] = ByteSize::b(buckets[i - 1].as_u64() * 2);
@@ -717,12 +717,12 @@ impl Cache {
 
         // Download into temp file.
         let mut temp_file = fs::File::from_std(temp_file);
-        let mut stream = downloader
+        let stream = downloader
             .fetch_archive_index(remote_index_path)
             .await?
             .content;
         let copied = async {
-            let copied = io::copy(&mut stream, &mut temp_file).await?;
+            let copied = io::copy_buf(&mut StreamReader::new(stream), &mut temp_file).await?;
             temp_file.flush().await?;
             Ok::<_, std::io::Error>(copied)
         }
@@ -948,7 +948,8 @@ impl Index {
     {
         let path = search_for.as_ref();
         if path.is_absolute() {
-            bail!("search path in archive index has to be relative");
+            // archive entries are always relative.
+            return Ok(None);
         }
         let path = path
             .to_str()
@@ -1102,13 +1103,15 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{blob::StreamingBlob, storage::non_blocking::ZIP_BUFFER_SIZE};
+    use crate::{
+        blob::{StreamingBlob, bytes_stream},
+        storage::non_blocking::ZIP_BUFFER_SIZE,
+    };
     use chrono::Utc;
     use docs_rs_config::AppConfig as _;
     use docs_rs_opentelemetry::testing::TestMetrics;
     use std::{
         collections::{HashMap, HashSet},
-        io::Cursor,
         ops::Deref,
         pin::Pin,
         sync::{Arc, LazyLock},
@@ -1385,7 +1388,7 @@ mod tests {
                     etag: None,
                     compression: None,
                     content_length: Some(content.len()),
-                    content: Box::new(Cursor::new(content)),
+                    content: bytes_stream(content),
                 })
             })
         }
@@ -1440,7 +1443,7 @@ mod tests {
                     etag: None,
                     compression: None,
                     content_length: Some(content.len()),
-                    content: Box::new(Cursor::new(content)),
+                    content: bytes_stream(content),
                 })
             })
         }
@@ -1497,6 +1500,7 @@ mod tests {
         assert_eq!(fi.compression, CompressionAlgorithm::Deflate);
 
         assert!(index.find("some_other_file",).await?.is_none());
+        assert!(index.find("/testfile0").await?.is_none());
         Ok(())
     }
 

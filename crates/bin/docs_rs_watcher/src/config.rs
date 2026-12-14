@@ -18,8 +18,9 @@ pub struct Config {
     // Time between 'git gc --auto' calls in seconds
     pub registry_gc_interval: Duration,
 
-    // automatic rebuild configuration
-    pub max_queued_rebuilds: Option<u16>,
+    // automatic rebuild configuration (latest releases, all other releases)
+    pub max_queued_latest_rebuilds: Option<u16>,
+    pub max_queued_old_rebuilds: Option<u16>,
 
     /// Maximum time to wait for queue row locks when deleting crates/releases.
     pub delete_lock_timeout: Duration,
@@ -42,7 +43,9 @@ impl AppConfig for Config {
                 Duration::from_mins(1),
             )?,
             registry_gc_interval: env("DOCSRS_REGISTRY_GC_INTERVAL", Duration::from_hours(1))?,
-            max_queued_rebuilds: maybe_env("DOCSRS_MAX_QUEUED_REBUILDS")?,
+            max_queued_latest_rebuilds: maybe_env("DOCSRS_MAX_QUEUED_LATEST_REBUILDS")?
+                .or(maybe_env("DOCSRS_MAX_QUEUED_REBUILDS")?),
+            max_queued_old_rebuilds: maybe_env("DOCSRS_MAX_QUEUED_OLD_REBUILDS")?,
             delete_lock_timeout: env(
                 "DOCSRS_DELETE_LOCK_TIMEOUT_SECONDS",
                 Duration::from_mins(20),

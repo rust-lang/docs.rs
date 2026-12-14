@@ -5,9 +5,9 @@
             <loc>https://docs.rs/-/sitemap/{{ which }}/sitemap.xml</loc>
         </sitemap>
     {%- endfor %}
-    {% for which in recent_sitemaps -%}
+    {% for days_ago in 0..recent_sitemap_days -%}
         <sitemap>
-            <loc>https://docs.rs/-/sitemap/recent/{{ which }}/sitemap.xml</loc>
+            <loc>https://docs.rs/-/sitemap/recent/{{ days_ago }}/sitemap.xml</loc>
         </sitemap>
     {%- endfor %}
 </sitemapindex>
