@@ -73,7 +73,9 @@ impl MetaData {
             default_target: row.default_target,
             doc_targets: row.doc_targets.as_ref().map(parse_doc_targets),
             yanked: row.yanked,
-            rustdoc_css_file: row.rustc_nightly_date.map(get_correct_docsrs_style_file),
+            rustdoc_css_file: row
+                .rustc_nightly_date
+                .map(|date| get_correct_docsrs_style_file(date.to_jiff())),
             latest_build_id: row.latest_build_id,
         })
     }
@@ -118,7 +120,9 @@ impl MetaData {
             default_target: release.default_target.clone(),
             doc_targets: release.doc_targets(),
             yanked: release.yanked,
-            rustdoc_css_file: row.rustc_nightly_date.map(get_correct_docsrs_style_file),
+            rustdoc_css_file: row
+                .rustc_nightly_date
+                .map(|date| get_correct_docsrs_style_file(date.to_jiff())),
             latest_build_id: row.latest_build_id,
         })
     }

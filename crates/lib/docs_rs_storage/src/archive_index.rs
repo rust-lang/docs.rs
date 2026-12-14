@@ -1107,9 +1107,9 @@ mod tests {
         blob::{StreamingBlob, bytes_stream},
         storage::non_blocking::ZIP_BUFFER_SIZE,
     };
-    use chrono::Utc;
     use docs_rs_config::AppConfig as _;
     use docs_rs_opentelemetry::testing::TestMetrics;
+    use jiff::Timestamp;
     use std::{
         collections::{HashMap, HashSet},
         ops::Deref,
@@ -1384,7 +1384,7 @@ mod tests {
                 Ok(StreamingBlob {
                     path: remote_index_path.to_string(),
                     mime: mime::APPLICATION_OCTET_STREAM,
-                    date_updated: Utc::now(),
+                    date_updated: Timestamp::now(),
                     etag: None,
                     compression: None,
                     content_length: Some(content.len()),
@@ -1439,7 +1439,7 @@ mod tests {
                 Ok(StreamingBlob {
                     path: remote_index_path.to_string(),
                     mime: mime::APPLICATION_OCTET_STREAM,
-                    date_updated: Utc::now(),
+                    date_updated: Timestamp::now(),
                     etag: None,
                     compression: None,
                     content_length: Some(content.len()),

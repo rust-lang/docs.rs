@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Result, bail};
-use chrono::NaiveDate;
 use docs_rs_types::{RustcVersion, Version};
 use docs_rs_utils::retry;
 use docsrs_metadata::{DEFAULT_TARGETS, HOST_TARGET};
+use jiff::civil::date;
 use rustwide::{Toolchain, Workspace, cmd::Command, toolchain::ToolchainError};
 use std::{
     collections::HashSet,
@@ -230,7 +230,7 @@ fn ci_rustc_version(sha: &str) -> RustcVersion {
     RustcVersion::new(
         Version::parse("1.9999.0-nightly").expect("valid semver"),
         sha,
-        NaiveDate::from_ymd_opt(2999, 12, 29).expect("valid date"),
+        date(2999, 12, 29),
     )
 }
 

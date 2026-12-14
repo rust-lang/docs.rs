@@ -1047,13 +1047,13 @@ mod test {
     use super::*;
     use crate::{Config, cache::CachePolicy, testing::*};
     use anyhow::{Context, Result};
-    use chrono::{NaiveDate, Utc};
     use docs_rs_cargo_metadata::Dependency;
     use docs_rs_registry_api::{CrateOwner, OwnerKind};
     use docs_rs_rustdoc_json::{
         RUSTDOC_JSON_COMPRESSION_ALGORITHMS, read_format_version_from_rustdoc_json,
     };
     use docs_rs_storage::{decompress, testing::check_archive_consistency};
+    use docs_rs_types::timestamp;
     use docs_rs_types::{
         ByteSize, Duration, Version,
         testing::{DUMMY, KRATE, V0_1, V2},
@@ -2632,28 +2632,14 @@ mod test {
                 .await
                 .name("hexponent")
                 .version("0.3.0")
-                .release_time(
-                    NaiveDate::from_ymd_opt(2021, 1, 12)
-                        .unwrap()
-                        .and_hms_milli_opt(0, 0, 0, 0)
-                        .unwrap()
-                        .and_local_timezone(Utc)
-                        .unwrap(),
-                )
+                .release_time(timestamp(2021, 1, 12, 0, 0, 0))
                 .create()
                 .await?;
             env.fake_release()
                 .await
                 .name("hexponent")
                 .version("0.2.0")
-                .release_time(
-                    NaiveDate::from_ymd_opt(2020, 12, 1)
-                        .unwrap()
-                        .and_hms_milli_opt(0, 0, 0, 0)
-                        .unwrap()
-                        .and_local_timezone(Utc)
-                        .unwrap(),
-                )
+                .release_time(timestamp(2020, 12, 1, 0, 0, 0))
                 .create()
                 .await?;
             let web = env.web_app().await;

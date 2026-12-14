@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use docs_rs_utils::APP_USER_AGENT;
+use jiff::Timestamp;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
@@ -270,7 +270,7 @@ struct GraphProjectNode {
 struct GraphProject {
     id: String,
     full_path: String,
-    last_activity_at: Option<DateTime<Utc>>,
+    last_activity_at: Option<Timestamp>,
     description: Option<String>,
     star_count: i64,
     forks_count: i64,

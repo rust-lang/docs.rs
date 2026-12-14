@@ -1,5 +1,6 @@
 mod duration_impl {
     use derive_more::{Add, AddAssign, Sum};
+    use jiff::{SignedDuration, Span, SpanRelativeTo, fmt::friendly::SpanPrinter};
     use sqlx::postgres::types::PgInterval;
     use sqlx::{
         Postgres,
@@ -12,8 +13,8 @@ mod duration_impl {
 
     /// A duration with human-readable parsing and display, plus SQLx interval encoding and decoding.
     ///
-    /// Wraps [`std::time::Duration`]. Parses human-readable units such as `4m`,
-    /// or an unsigned integer as seconds. Display preserves full precision;
+    /// Wraps [`std::time::Duration`]. Parses human-readable units such as `4m` or `2d`
+    /// (days are 24 hours; months and years are rejected), or an unsigned integer as seconds. Display preserves full precision;
     /// use [`Self::round_to_millis`] for rounded millisecond precision.
     /// PostgreSQL encoding requires whole microseconds that fit in an `i64`.
     #[derive(Clone, Debug, Eq, Hash, PartialEq, PartialOrd, Sum, Ord, Copy, Add, AddAssign)]
@@ -87,6 +88,14 @@ mod duration_impl {
         }
     }
 
+    impl TryFrom<SignedDuration> for Duration {
+        type Error = jiff::Error;
+
+        fn try_from(duration: SignedDuration) -> Result<Self, Self::Error> {
+            Ok(Self(duration.try_into()?))
+        }
+    }
+
     impl Type<Postgres> for Duration {
         fn type_info() -> PgTypeInfo {
             <PgInterval as Type<Postgres>>::type_info()
@@ -124,20 +133,23 @@ mod duration_impl {
     }
 
     impl FromStr for Duration {
-        type Err = humantime::DurationError;
+        type Err = jiff::Error;
 
         fn from_str(s: &str) -> Result<Duration, Self::Err> {
             if let Ok(secs) = s.parse::<u64>() {
                 Ok(Duration::from_secs(secs))
             } else {
-                humantime::parse_duration(s).map(Duration)
+                // through `Span`, because jiff only allows days and weeks there.
+                let span: Span = s.parse()?;
+                let duration = span.to_duration(SpanRelativeTo::days_are_24_hours())?;
+                Ok(Duration(duration.try_into()?))
             }
         }
     }
 
     impl fmt::Display for Duration {
         fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            humantime::format_duration(self.0).fmt(f)
+            f.write_str(&SpanPrinter::new().unsigned_duration_to_string(&self.0))
         }
     }
 
@@ -159,6 +171,7 @@ pub use duration_impl::Duration;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::SignedDuration;
     use test_case::test_case;
 
     #[test_case(0; "zero")]
@@ -213,6 +226,38 @@ mod tests {
                 Duration::from_nanos(expected)
             );
         }
+    }
+
+    #[test_case("2d", Duration::from_days(2); "days")]
+    #[test_case("1 week 1day", Duration::from_days(8); "weeks and days")]
+    #[test_case("1h 30m", Duration::from_mins(90); "multiple units")]
+    #[test_case("250ms", Duration::from_millis(250); "milliseconds")]
+    fn parses_units(input: &str, expected: Duration) {
+        assert_eq!(input.parse::<Duration>().unwrap(), expected);
+    }
+
+    #[test_case("1month"; "months have no fixed length")]
+    #[test_case("1y"; "years have no fixed length")]
+    #[test_case("-1h"; "negative")]
+    #[test_case("eventually"; "garbage")]
+    fn rejects(input: &str) {
+        assert!(input.parse::<Duration>().is_err());
+    }
+
+    #[test_case(Duration::ZERO)]
+    #[test_case(Duration::from_mins(15))]
+    #[test_case(Duration::from_nanos(90_061_001_002_003))]
+    fn display_can_be_parsed_again(duration: Duration) {
+        assert_eq!(duration.to_string().parse::<Duration>().unwrap(), duration);
+    }
+
+    #[test]
+    fn converts_only_non_negative_signed_durations() {
+        assert_eq!(
+            Duration::try_from(SignedDuration::from_millis(1_500)).unwrap(),
+            Duration::from_millis(1_500)
+        );
+        assert!(Duration::try_from(SignedDuration::from_nanos(-1)).is_err());
     }
 
     #[test]

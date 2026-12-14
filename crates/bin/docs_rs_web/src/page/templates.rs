@@ -92,7 +92,8 @@ impl TemplateData {
 pub mod filters {
     use askama::Values;
     use askama::filters::Safe;
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
+    use jiff::fmt::friendly::SpanPrinter;
     use std::borrow::Cow;
     use std::fmt::Display;
     use std::time::Duration;
@@ -151,33 +152,18 @@ pub mod filters {
     }
 
     /// Prettily format a timestamp
-    // TODO: This can be replaced by chrono
     #[askama::filter_fn]
-    pub fn timeformat(value: &DateTime<Utc>, _: &dyn Values) -> askama::Result<String> {
+    pub fn timeformat(value: &Timestamp, _: &dyn Values) -> askama::Result<String> {
         Ok(crate::utils::duration_to_str(*value))
     }
 
     #[askama::filter_fn]
     pub fn format_duration(duration: &Duration, _: &dyn Values) -> askama::Result<Safe<String>> {
-        let mut secs = duration.as_secs();
+        let whole_secs = Duration::from_secs(duration.as_secs());
 
-        let hours = secs / 3_600;
-        secs %= 3_600;
-        let minutes = secs / 60;
-        let seconds = secs % 60;
-
-        let mut parts = Vec::new();
-        if hours > 0 {
-            parts.push(format!("{hours}h"));
-        }
-        if minutes > 0 {
-            parts.push(format!("{minutes}m"));
-        }
-        if seconds > 0 || parts.is_empty() {
-            parts.push(format!("{seconds}s"));
-        }
-
-        Ok(Safe(parts.join(" ")))
+        Ok(Safe(
+            SpanPrinter::new().unsigned_duration_to_string(&whole_secs),
+        ))
     }
 
     /// Dedent a string by removing all leading whitespace

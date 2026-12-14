@@ -209,7 +209,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "unicode-ident",
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -699,7 +699,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0f70007233e586a768f2ce64eb6446d968eefd89e6bfc389a865c94e3c1866ca"
 dependencies = [
  "aws-smithy-types",
- "chrono",
+ "jiff 1.1.0",
 ]
 
 [[package]]
@@ -947,15 +947,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bs58"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
-dependencies = [
- "tinyvec",
-]
-
-[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1017,7 +1008,7 @@ checksum = "50524592e6bfbb1bf6f94e8184a786f637faeaf1cf37bbe65502b9a2c5c48939"
 dependencies = [
  "semver",
  "serde",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "url",
 ]
 
@@ -1078,18 +1069,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "chrono"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
-dependencies = [
- "iana-time-zone",
- "num-traits",
- "serde",
- "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1375,7 +1354,7 @@ dependencies = [
  "serde_json",
  "smol_str",
  "thiserror",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -1819,7 +1798,6 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "bon",
- "chrono",
  "clap",
  "docs_rs_build_limits",
  "docs_rs_build_queue",
@@ -1837,6 +1815,8 @@ dependencies = [
  "docs_rs_uri",
  "docs_rs_utils",
  "futures-util",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "pretty_assertions",
  "sqlx",
  "tempfile",
@@ -1859,7 +1839,7 @@ dependencies = [
  "docs_rs_types",
  "rustwide",
  "tempfile",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1886,7 +1866,6 @@ name = "docs_rs_build_queue"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "chrono",
  "docs_rs_config",
  "docs_rs_database",
  "docs_rs_env_vars",
@@ -1898,6 +1877,8 @@ dependencies = [
  "docs_rs_uri",
  "docs_rs_utils",
  "futures-util",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "opentelemetry",
  "pretty_assertions",
  "regex",
@@ -2004,7 +1985,7 @@ dependencies = [
 name = "docs_rs_crates_io"
 version = "0.1.0"
 dependencies = [
- "chrono",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "test-case",
@@ -2016,7 +1997,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-stream",
- "chrono",
  "docs_rs_cargo_metadata",
  "docs_rs_config",
  "docs_rs_env_vars",
@@ -2027,6 +2007,8 @@ dependencies = [
  "docs_rs_utils",
  "futures-util",
  "hostname",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "opentelemetry",
  "rand 0.10.4",
  "serde",
@@ -2054,7 +2036,6 @@ name = "docs_rs_fastly"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "chrono",
  "docs_rs_config",
  "docs_rs_env_vars",
  "docs_rs_headers",
@@ -2063,6 +2044,7 @@ dependencies = [
  "docs_rs_utils",
  "http",
  "itertools 0.15.0",
+ "jiff 1.1.0",
  "mockito",
  "opentelemetry",
  "reqwest",
@@ -2179,7 +2161,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bon",
- "chrono",
  "crates-index",
  "docs_rs_config",
  "docs_rs_crate_archive",
@@ -2190,6 +2171,7 @@ dependencies = [
  "futures-util",
  "gix 0.91.0",
  "http",
+ "jiff 1.1.0",
  "mime",
  "mockito",
  "opentelemetry",
@@ -2216,7 +2198,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "chrono",
  "docs_rs_cargo_metadata",
  "docs_rs_config",
  "docs_rs_database",
@@ -2227,6 +2208,8 @@ dependencies = [
  "docs_rs_types",
  "docs_rs_utils",
  "futures-util",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "mime",
  "mockito",
  "pretty_assertions",
@@ -2272,7 +2255,7 @@ dependencies = [
  "tempfile",
  "test-case",
  "tokio",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
 
@@ -2282,7 +2265,6 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "bon",
- "chrono",
  "clap",
  "docs_rs_build_limits",
  "docs_rs_cargo_metadata",
@@ -2290,6 +2272,7 @@ dependencies = [
  "docs_rs_types",
  "docs_rs_utils",
  "docsrs-metadata",
+ "jiff 1.1.0",
  "log",
  "pretty_assertions",
  "rustwide",
@@ -2299,7 +2282,7 @@ dependencies = [
  "tempfile",
  "test-case",
  "thiserror",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2341,7 +2324,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "bzip2",
- "chrono",
  "crc32fast",
  "criterion",
  "dashmap",
@@ -2357,6 +2339,7 @@ dependencies = [
  "futures-util",
  "http",
  "itertools 0.15.0",
+ "jiff 1.1.0",
  "mime",
  "moka",
  "opentelemetry",
@@ -2384,13 +2367,13 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "bon",
- "chrono",
  "docs_rs_cargo_metadata",
  "docs_rs_database",
  "docs_rs_registry_api",
  "docs_rs_rustdoc_json",
  "docs_rs_storage",
  "docs_rs_types",
+ "jiff 1.1.0",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -2402,10 +2385,10 @@ name = "docs_rs_types"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "crates_io_validation",
  "derive_more 2.1.1",
- "humantime",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "pretty_assertions",
  "semver",
  "serde",
@@ -2447,7 +2430,6 @@ name = "docs_rs_watcher"
 version = "0.6.0"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
  "crates-index",
  "crates-index-diff",
@@ -2469,6 +2451,8 @@ dependencies = [
  "docs_rs_utils",
  "futures-util",
  "itertools 0.15.0",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "opentelemetry",
  "pretty_assertions",
  "rayon",
@@ -2492,7 +2476,6 @@ dependencies = [
  "base64 0.23.1",
  "bon",
  "bytes",
- "chrono",
  "clap",
  "comrak",
  "constant_time_eq",
@@ -2524,6 +2507,8 @@ dependencies = [
  "http",
  "http-body-util",
  "indoc",
+ "jiff 1.1.0",
+ "jiff-sqlx",
  "kuchikiki",
  "listenfd",
  "lol_html",
@@ -2549,7 +2534,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -2564,7 +2549,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -2604,12 +2589,6 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
-
-[[package]]
-name = "dyn-clone"
-version = "1.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "either"
@@ -4915,12 +4894,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5004,30 +4977,6 @@ dependencies = [
  "tower-service",
  "tracing",
  "windows-registry",
-]
-
-[[package]]
-name = "iana-time-zone"
-version = "0.1.65"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -5148,7 +5097,6 @@ checksum = "bd070e393353796e801d209ad339e89596eb4c8d430d18ede6a1cced8fafbd99"
 dependencies = [
  "autocfg",
  "hashbrown 0.12.3",
- "serde",
 ]
 
 [[package]]
@@ -5159,8 +5107,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -5272,6 +5218,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "jiff-sqlx"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4996ad290ff7f7081becdda47e28556fbebb81618c599eac5d09182b5a60e38"
+dependencies = [
+ "jiff 1.1.0",
+ "sqlx",
 ]
 
 [[package]]
@@ -6916,26 +6872,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ref-cast"
-version = "1.0.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
-dependencies = [
- "ref-cast-impl",
-]
-
-[[package]]
-name = "ref-cast-impl"
-version = "1.0.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7244,7 +7180,7 @@ dependencies = [
  "tame-index",
  "thiserror",
  "time",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "url",
 ]
 
@@ -7277,7 +7213,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-stream",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",
  "walkdir",
@@ -7306,30 +7242,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9cb23c424d8ee841bb4d813677ca237e2a610067d594fec130f87d6093495ab5"
 dependencies = [
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "schemars"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cd191f9397d57d581cddd31014772520aa448f65ef991055d7f61582c65165f"
-dependencies = [
- "dyn-clone",
- "ref-cast",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "schemars"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
-dependencies = [
- "dyn-clone",
- "ref-cast",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -7577,6 +7489,15 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde_spanned"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
@@ -7602,20 +7523,8 @@ version = "3.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56cb1ca7c93ae63d6439b5250f6b6b040f7e121f32e5dd2f5d523dd4149b3204"
 dependencies = [
- "base64 0.23.1",
- "bs58",
- "chrono",
- "hex",
- "indexmap 1.9.3",
- "indexmap 2.14.2",
- "jiff 0.2.46",
- "jiff 1.1.0",
- "schemars 0.9.0",
- "schemars 1.2.3",
  "serde_core",
- "serde_json",
  "serde_with_macros",
- "time",
 ]
 
 [[package]]
@@ -7835,7 +7744,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -7858,6 +7766,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-stream",
+ "toml 0.8.23",
  "tracing",
  "url",
  "webpki-roots",
@@ -7911,7 +7820,6 @@ dependencies = [
  "bitflags 2.13.2",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -7939,7 +7847,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -7972,7 +7879,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
- "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",
@@ -8441,17 +8347,29 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
+dependencies = [
+ "serde",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
+ "toml_edit",
+]
+
+[[package]]
+name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
  "indexmap 2.14.2",
  "serde_core",
- "serde_spanned",
- "toml_datetime",
+ "serde_spanned 1.1.3",
+ "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
  "toml_writer",
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -8465,6 +8383,15 @@ dependencies = [
 
 [[package]]
 name = "toml_datetime"
+version = "0.6.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "toml_datetime"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
@@ -8473,13 +8400,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_edit"
+version = "0.22.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
+dependencies = [
+ "indexmap 2.14.2",
+ "serde",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
+ "toml_write",
+ "winnow 0.7.15",
+]
+
+[[package]]
 name = "toml_parser"
 version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow",
+ "winnow 1.0.5",
 ]
+
+[[package]]
+name = "toml_write"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "toml_writer"
@@ -9368,6 +9315,15 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "winnow"

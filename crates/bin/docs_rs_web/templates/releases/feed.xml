@@ -12,7 +12,7 @@
     <updated>
     {%- if let Some(first_release) = recent_releases.get(0) -%}
         {%- if let Some(build_time) = first_release.build_time -%}
-            {{ build_time.format("%+") }}
+            {{ build_time }}
         {%- endif -%}
     {%- endif -%}
     </updated>
@@ -32,7 +32,7 @@
             <id>urn:docs-rs:{{ release.name }}:{{ release.version }}</id>
             <updated>
             {% if let Some(build_time) = release.build_time -%}
-                {{ build_time.format("%+") }}
+                {{ build_time }}
             {%- endif -%}
             </updated>
 

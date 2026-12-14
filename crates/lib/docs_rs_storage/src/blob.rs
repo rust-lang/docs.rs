@@ -1,13 +1,13 @@
 use crate::{compression::wrap_reader_for_decompression, errors::SizeLimitReached};
 use anyhow::Result;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use docs_rs_headers::{ETag, compute_etag};
 use docs_rs_types::{ByteSize, CompressionAlgorithm};
 use futures_util::{
     StreamExt as _, TryStreamExt as _,
     stream::{self, BoxStream},
 };
+use jiff::Timestamp;
 use mime::Mime;
 use std::{fmt, io, path::PathBuf};
 use tokio_util::io::{ReaderStream, StreamReader};
@@ -75,7 +75,7 @@ impl From<Blob> for BlobUpload {
 pub struct Blob {
     pub path: String,
     pub mime: Mime,
-    pub date_updated: DateTime<Utc>,
+    pub date_updated: Timestamp,
     pub etag: Option<ETag>,
     pub content: Bytes,
     pub compression: Option<CompressionAlgorithm>,
@@ -86,7 +86,7 @@ impl From<BlobUpload> for Blob {
         Self {
             path: value.path,
             mime: value.mime,
-            date_updated: Utc::now(),
+            date_updated: Timestamp::now(),
             etag: compute_etag(&value.content).into(),
             content: value.content,
             compression: value.compression,
@@ -97,7 +97,7 @@ impl From<BlobUpload> for Blob {
 pub struct StreamingBlob {
     pub path: String,
     pub mime: Mime,
-    pub date_updated: DateTime<Utc>,
+    pub date_updated: Timestamp,
     pub etag: Option<ETag>,
     pub compression: Option<CompressionAlgorithm>,
     /// The original content length on S3, either of the full object, or the range we fetched.
@@ -220,7 +220,7 @@ mod test {
         StreamingBlob {
             path: "some_path.db".into(),
             mime: mime::APPLICATION_OCTET_STREAM,
-            date_updated: Utc::now(),
+            date_updated: Timestamp::now(),
             compression: alg,
             etag: Some(compute_etag(&content)),
             content_length: Some(content.len()),

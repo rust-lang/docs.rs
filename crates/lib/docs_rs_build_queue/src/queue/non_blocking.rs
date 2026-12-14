@@ -7,7 +7,7 @@ use docs_rs_database::{
     service_config::{Abnormality, ConfigName, get_config, set_config},
 };
 use docs_rs_opentelemetry::AnyMeterProvider;
-use docs_rs_types::{KrateName, Version};
+use docs_rs_types::{KrateName, NullableTimestamp, Version};
 use docs_rs_uri::EscapedURI;
 use futures_util::TryStreamExt as _;
 use std::{collections::HashMap, sync::Arc};
@@ -178,7 +178,7 @@ impl AsyncBuildQueue {
                 version as "version: Version",
                 priority,
                 attempt,
-                enqueued_at
+                enqueued_at as "enqueued_at!: NullableTimestamp"
              FROM queue
              ORDER BY priority ASC, attempt ASC, id ASC"#,
         )
@@ -363,6 +363,19 @@ mod tests {
 
     const FAILED_KRATE: KrateName = KrateName::from_static("failed_crate");
     const REPO: &str = "owner1/repo1";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn queued_crates_reads_null_enqueued_at() -> Result<()> {
+        let env = TestEnv::new().await?;
+        let queue = env.queue();
+        queue.add_crate(&KRATE, &V1, 0).await?;
+        sqlx::query("UPDATE queue SET enqueued_at = NULL")
+            .execute(&mut *env.db.async_conn().await?)
+            .await?;
+
+        assert!(queue.queued_crates().await?[0].enqueued_at.is_none());
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn duplicate_enqueue_preserves_timestamp() -> Result<()> {

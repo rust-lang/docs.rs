@@ -13,9 +13,11 @@ use axum::{
 };
 use axum_extra::{TypedHeader, headers::ContentType};
 use bytes::BytesMut;
-use chrono::{Days, NaiveDate, TimeZone, Utc};
 use docs_rs_mimes as mimes;
+use docs_rs_types::timestamp;
 use futures_util::{StreamExt as _, pin_mut, stream::BoxStream};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff_sqlx::ToSqlx as _;
 use std::{iter, sync::LazyLock};
 use tracing::{Span, error};
 use tracing_futures::Instrument as _;
@@ -72,7 +74,7 @@ pub(crate) async fn sitemapindex_handler() -> impl IntoResponse {
 struct SitemapItem {
     crate_name: String,
     target_name: String,
-    last_build_time: chrono::DateTime<Utc>,
+    last_build_time: Timestamp,
 }
 
 impl SitemapItem {
@@ -80,10 +82,14 @@ impl SitemapItem {
         self.last_build_time
             // On Aug 27 2022 we added `<link rel="canonical">` to all pages,
             // so they should all get recrawled if they haven't been since then.
-            .max(Utc.with_ymd_and_hms(2022, 8, 28, 0, 0, 0).unwrap())
-            .format("%+")
+            .max(timestamp(2022, 8, 28, 0, 0, 0))
             .to_string()
     }
+}
+
+/// Current date in UTC.
+fn today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
 const SITEMAP_HEADER: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>
@@ -231,30 +237,23 @@ pub(crate) async fn recent_sitemap_handler(
     Path(day): Path<String>,
     conn: DbConnection,
 ) -> AxumResult<impl IntoResponse> {
-    let date = match day.parse::<u64>() {
-        Ok(days_ago) => Utc::now()
-            .date_naive()
-            .checked_sub_days(Days::new(days_ago))
+    let date = match day.parse::<u32>() {
+        Ok(days_ago) => jiff::Span::new()
+            .try_days(days_ago)
+            .ok()
+            .and_then(|days| today().checked_sub(days).ok())
             .ok_or(AxumNope::ResourceNotFound)?,
         Err(_) => day
-            .parse::<NaiveDate>()
+            .parse::<Date>()
             .map_err(|err| AxumNope::BadRequest(err.into()))?,
     };
 
-    let next_day = date
-        .checked_add_days(Days::new(1))
-        .ok_or(AxumNope::ResourceNotFound)?;
-
-    let day_start = Utc.from_utc_datetime(
-        &date
-            .and_hms_opt(0, 0, 0)
-            .expect("00:00:00 is always a valid time"),
-    );
-    let day_end = Utc.from_utc_datetime(
-        &next_day
-            .and_hms_opt(0, 0, 0)
-            .expect("00:00:00 is always a valid time"),
-    );
+    let start_of = |date: Date| TimeZone::UTC.to_timestamp(date.at(0, 0, 0, 0));
+    let day_start = start_of(date).map_err(|_| AxumNope::ResourceNotFound)?;
+    let day_end = date
+        .tomorrow()
+        .and_then(start_of)
+        .map_err(|_| AxumNope::ResourceNotFound)?;
 
     Ok(stream_sitemap(conn, move |conn| {
         Box::pin(
@@ -274,8 +273,8 @@ pub(crate) async fn recent_sitemap_handler(
                          release_build_status.last_build_time < $2
                      ORDER BY release_build_status.last_build_time DESC
                       "#,
-                day_start,
-                day_end,
+                day_start.to_sqlx(),
+                day_end.to_sqlx(),
             )
             .fetch(&mut **conn),
         )
@@ -284,13 +283,15 @@ pub(crate) async fn recent_sitemap_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::RECENT_SITEMAP_DAYS;
+    use super::{RECENT_SITEMAP_DAYS, today};
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
     };
     use anyhow::Result;
     use axum::http::StatusCode;
-    use chrono::{Days, TimeZone as _, Utc};
+    use docs_rs_types::timestamp;
+    use jiff::ToSpan as _;
+    use jiff_sqlx::ToSqlx as _;
     use test_case::test_case;
 
     #[test]
@@ -349,7 +350,7 @@ mod tests {
         // dated URLs are only served for crawlers that already know them
         assert!(!content.contains(&format!(
             "https://docs.rs/-/sitemap/recent/{}/sitemap.xml",
-            Utc::now().date_naive()
+            today()
         )));
         Ok(())
     }
@@ -429,10 +430,12 @@ mod tests {
         let web = env.web_app().await;
         let db = env.pool()?;
 
+        let ts = timestamp(2020, 1, 1, 0, 0, 0);
+
         env.fake_release()
             .await
             .name("some_random_crate")
-            .release_time(Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap())
+            .release_time(ts)
             .create()
             .await?;
 
@@ -443,14 +446,14 @@ mod tests {
                    INNER JOIN crates ON crates.id = releases.crate_id
                    WHERE release_build_status.rid = releases.id
                      AND crates.name = $2"#,
-            Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap(),
+            ts.to_sqlx(),
             "some_random_crate",
         )
         .execute(&mut *db.get_async().await?)
         .await?;
 
         let content = sitemap(&web, "/-/sitemap/so/sitemap.xml").await?;
-        assert!(content.contains("2022-08-28T00:00:00+00:00"));
+        assert!(content.contains("2022-08-28T00:00:00Z"));
         Ok(())
     }
 
@@ -461,7 +464,7 @@ mod tests {
     #[test_case(100_000, false, false; "far past")]
     #[test_case(100_000, true, false; "far past dated")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn sitemap_recent(days_ago: u64, dated: bool, listed: bool) -> Result<()> {
+    async fn sitemap_recent(days_ago: i64, dated: bool, listed: bool) -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
 
@@ -478,7 +481,7 @@ mod tests {
             .await?;
 
         let day = if dated {
-            (Utc::now().date_naive() - Days::new(days_ago)).to_string()
+            (today() - days_ago.days()).to_string()
         } else {
             days_ago.to_string()
         };
@@ -492,8 +495,8 @@ mod tests {
     #[test_case("invalid-date", StatusCode::BAD_REQUEST)]
     #[test_case("2024-13-40", StatusCode::BAD_REQUEST)]
     #[test_case("-1", StatusCode::BAD_REQUEST)]
-    #[test_case("99999999999999999999999", StatusCode::BAD_REQUEST; "beyond u64")]
-    #[test_case("18446744073709551615", StatusCode::NOT_FOUND; "u64 max days ago")]
+    #[test_case("9999999999", StatusCode::BAD_REQUEST; "beyond u32")]
+    #[test_case("4294967295", StatusCode::NOT_FOUND; "u32 max days ago")]
     #[tokio::test(flavor = "multi_thread")]
     async fn sitemap_recent_invalid(day: &str, expected: StatusCode) -> Result<()> {
         let env = TestEnvironment::new().await?;

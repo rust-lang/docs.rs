@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                    id,\n                    name as \"name: KrateName\",\n                    version as \"version: Version\",\n                    priority,\n                    attempt,\n                    enqueued_at\n                 FROM queue\n                 WHERE\n                    (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)\n                    AND priority <= $2\n                 ORDER BY priority ASC, attempt ASC, id ASC\n                 LIMIT 1\n                 FOR UPDATE SKIP LOCKED",
+  "query": "SELECT\n                    id,\n                    name as \"name: KrateName\",\n                    version as \"version: Version\",\n                    priority,\n                    attempt,\n                    enqueued_at as \"enqueued_at!: NullableTimestamp\"\n                 FROM queue\n                 WHERE\n                    (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)\n                    AND priority <= $2\n                 ORDER BY priority ASC, attempt ASC, id ASC\n                 LIMIT 1\n                 FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -60,7 +60,7 @@
       },
       {
         "ordinal": 5,
-        "name": "enqueued_at",
+        "name": "enqueued_at!: NullableTimestamp",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
@@ -85,5 +85,5 @@
       true
     ]
   },
-  "hash": "6044bec52ecbee64511f81c05e65704cee9b8c177ac94a251a7f3292cd2e4713"
+  "hash": "eb1c0dbe3a990ce8ce417e44f67d4be64f33d7fa9be8e361a2e640cb0621638b"
 }

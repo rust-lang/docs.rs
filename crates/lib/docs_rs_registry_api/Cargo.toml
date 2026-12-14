@@ -11,7 +11,6 @@ testing = ["dep:mockito", "dep:gix"]
 [dependencies]
 anyhow = { workspace = true }
 bon = { workspace = true }
-chrono = { workspace = true }
 crates-index = { workspace = true, default-features = false, features = ["sparse"] }
 docs_rs_config = { path = "../docs_rs_config" }
 docs_rs_crate_archive = { path = "../docs_rs_crate_archive" }
@@ -22,6 +21,7 @@ docs_rs_utils = { path = "../docs_rs_utils" }
 futures-util = { workspace = true }
 gix = { workspace = true, features = ["parallel", "sha1"], optional = true }
 http = { workspace = true }
+jiff = { workspace = true }
 mime = { workspace = true }
 mockito = { workspace = true, optional = true }
 opentelemetry = { workspace = true }

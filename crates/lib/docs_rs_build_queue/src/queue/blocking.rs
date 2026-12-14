@@ -1,7 +1,8 @@
 use crate::{AsyncBuildQueue, QueuedCrate, types::BuildPackageSummary};
 use anyhow::Result;
-use docs_rs_types::{KrateName, Version};
+use docs_rs_types::{Duration, KrateName, NullableTimestamp, Version};
 use docs_rs_utils::Handle;
+use jiff::Timestamp;
 use sqlx::Connection as _;
 #[cfg(test)]
 use std::collections::HashMap;
@@ -97,7 +98,7 @@ impl BuildQueue {
                     version as "version: Version",
                     priority,
                     attempt,
-                    enqueued_at
+                    enqueued_at as "enqueued_at!: NullableTimestamp"
                  FROM queue
                  WHERE
                     (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)
@@ -116,11 +117,11 @@ impl BuildQueue {
 
         if to_process.attempt == 0
             && let Some(enqueued_at) = to_process.enqueued_at
-            && let Ok(elapsed) = (chrono::Utc::now() - enqueued_at).to_std()
+            && let Ok(elapsed) = Duration::try_from(Timestamp::now().duration_since(enqueued_at))
         {
             self.inner
                 .queue_metrics
-                .record_queue_time(elapsed.into(), to_process.priority);
+                .record_queue_time(elapsed, to_process.priority);
         }
 
         let res = f(&to_process);
@@ -195,8 +196,9 @@ impl BuildQueue {
 mod tests {
     use super::*;
     use crate::{Config, testing::test_env::BlockingTestEnv};
-    use chrono::Utc;
     use docs_rs_types::testing::{BAR, BAZ, FOO, KRATE, V1, V2};
+    use jiff::{SignedDuration, Timestamp};
+    use jiff_sqlx::ToSqlx as _;
     use pretty_assertions::assert_eq;
     use std::time::Duration;
 
@@ -278,7 +280,7 @@ mod tests {
             // fake the build-attempt timestamp so it's older
             sqlx::query!(
                 "UPDATE queue SET last_attempt = $1",
-                Utc::now() - chrono::Duration::try_seconds(60).unwrap()
+                (Timestamp::now() - SignedDuration::from_secs(60)).to_sqlx()
             )
             .execute(&mut *conn)
             .await?;

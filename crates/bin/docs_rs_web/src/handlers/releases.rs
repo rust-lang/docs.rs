@@ -20,7 +20,6 @@ use axum::{
     response::{IntoResponse, Response as AxumResponse},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as b64};
-use chrono::{DateTime, Utc};
 use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_CONTINUOUS, QueuedCrate};
 use docs_rs_database::service_config::{ConfigName, DocumentationStatistics, get_config};
 use docs_rs_registry_api::{self as registry_api, RegistryApi};
@@ -28,6 +27,7 @@ use docs_rs_types::{Duration, KrateName, ReqVersion, Version};
 use docs_rs_uri::encode_url_path;
 use futures_util::stream::TryStreamExt;
 use http::StatusCode;
+use jiff::Timestamp;
 use serde::Deserialize;
 use sqlx::Row;
 use std::{
@@ -53,7 +53,7 @@ pub struct Release {
     pub(crate) description: Option<String>,
     pub(crate) target_name: Option<String>,
     pub(crate) rustdoc_status: bool,
-    pub(crate) build_time: Option<DateTime<Utc>>,
+    pub(crate) build_time: Option<Timestamp>,
     pub(crate) stars: i32,
     pub(crate) has_unyanked_releases: Option<bool>,
 }
@@ -130,7 +130,9 @@ pub(crate) async fn get_releases(
             description: row.get(2),
             target_name: row.get(3),
             rustdoc_status: row.get::<Option<bool>, _>(4).unwrap_or(false),
-            build_time: row.get(5),
+            build_time: row
+                .get::<Option<jiff_sqlx::Timestamp>, _>(5)
+                .map(jiff_sqlx::Timestamp::to_jiff),
             stars: row.get::<Option<i32>, _>(6).unwrap_or(0),
             has_unyanked_releases: None,
         })
@@ -216,7 +218,7 @@ async fn get_search_results(
                 name: row.name,
                 version: row.version,
                 description: row.description,
-                build_time: row.last_build_time,
+                build_time: row.last_build_time.map(jiff_sqlx::Timestamp::to_jiff),
                 target_name: row.target_name,
                 rustdoc_status: row.rustdoc_status.unwrap_or(false),
                 stars: row.stars.unwrap_or(0),
@@ -791,7 +793,7 @@ pub(crate) async fn activity_handler(mut conn: DbConnection) -> AxumResult<impl 
         description: "Monthly release activity",
         dates: rows
             .iter()
-            .map(|row| row.date.format("%d %b").to_string())
+            .map(|row| row.date.to_jiff().strftime("%d %b").to_string())
             .collect(),
         counts: rows.iter().map(|rows| rows.counts).collect(),
         failures: rows.iter().map(|rows| rows.failures).collect(),
@@ -915,17 +917,18 @@ mod tests {
         async_wrapper,
     };
     use anyhow::Error;
-    use chrono::{Duration, TimeZone};
     use docs_rs_database::releases::{
         finish_build, initialize_build, initialize_crate, initialize_release,
     };
     use docs_rs_database::service_config::set_config;
     use docs_rs_registry_api::{CrateOwner, OwnerKind, SearchQuery, testing::TestRegistry};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
+    use docs_rs_types::timestamp;
     use docs_rs_types::{
         BuildStatus, SimpleBuildError,
         testing::{BAR, BAZ, FOO, V0_1, V1, V2, V3},
     };
+    use jiff::SignedDuration;
     use kuchikiki::traits::TendrilSink;
     use reqwest::StatusCode;
     use std::collections::HashSet;
@@ -1564,7 +1567,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
 
@@ -1573,14 +1576,14 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.2.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 20, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 20, 4, 33, 50))
                 .create()
                 .await?;
 
             env.fake_release()
                 .await
                 .name("crate_that_succeeded_without_github")
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1590,7 +1593,7 @@ mod tests {
                 .name("crate_that_failed_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1617,7 +1620,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
 
@@ -1626,14 +1629,14 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.2.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 20, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 20, 4, 33, 50))
                 .create()
                 .await?;
 
             env.fake_release()
                 .await
                 .name("crate_that_succeeded_without_github")
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1643,7 +1646,7 @@ mod tests {
                 .name("crate_that_failed_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1666,7 +1669,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
             // make sure that crates get at most one release shown, so they don't crowd the page
@@ -1674,7 +1677,7 @@ mod tests {
                 .await
                 .name("crate_that_succeeded_with_github")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1682,7 +1685,7 @@ mod tests {
                 .await
                 .name("crate_that_failed")
                 .version("0.1.0")
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1705,7 +1708,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
             env.fake_release()
@@ -1713,7 +1716,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.2.0-rc")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 8, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 8, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1721,7 +1724,7 @@ mod tests {
                 .await
                 .name("crate_that_succeeded_with_github")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1729,7 +1732,7 @@ mod tests {
                 .await
                 .name("crate_that_failed")
                 .version("0.1.0")
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1791,14 +1794,14 @@ mod tests {
             env.fake_release()
                 .await
                 .name("some_random_crate_yesterday")
-                .release_time(Utc::now() - Duration::try_days(1).unwrap())
+                .release_time(Timestamp::now() - SignedDuration::from_hours(24))
                 .create()
                 .await?;
             env.fake_release()
                 .await
                 .name("some_random_crate_that_failed_yesterday")
                 .build_result_failed()
-                .release_time(Utc::now() - Duration::try_days(1).unwrap())
+                .release_time(Timestamp::now() - SignedDuration::from_hours(24))
                 .create()
                 .await?;
 
@@ -2110,10 +2113,7 @@ mod tests {
         set_config(
             &mut conn,
             ConfigName::DocumentationStatistics,
-            DocumentationStatistics::new_at(
-                1_234_567_890,
-                Utc.with_ymd_and_hms(2020, 1, 2, 3, 4, 5).unwrap(),
-            ),
+            DocumentationStatistics::new_at(1_234_567_890, timestamp(2020, 1, 2, 3, 4, 5)),
         )
         .await?;
         drop(conn);

@@ -9,7 +9,6 @@ testing = ["dep:tokio"]
 
 [dependencies]
 anyhow = { workspace = true }
-chrono = { workspace = true }
 docs_rs_config = { path = "../docs_rs_config" }
 docs_rs_env_vars = { path = "../docs_rs_env_vars" }
 docs_rs_headers = { path = "../docs_rs_headers" }
@@ -18,6 +17,7 @@ docs_rs_types = { path = "../docs_rs_types" }
 docs_rs_utils = { path = "../docs_rs_utils" }
 http = { workspace = true }
 itertools = { workspace = true }
+jiff = { workspace = true }
 opentelemetry = { workspace = true }
 reqwest = { workspace = true }
 reqwest-middleware = { workspace = true }
