@@ -568,6 +568,7 @@ pub(crate) async fn get_crate_details_menu(
     let params = params.with_page_kind(PageKind::Rustdoc);
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
+        .into_exactly_named()
         .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
     let params = params.apply_matched_release(&matched_release);
 

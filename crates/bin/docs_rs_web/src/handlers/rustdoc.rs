@@ -779,6 +779,7 @@ pub(crate) async fn target_redirect_handler(
 
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
+        .into_exactly_named()
         .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
     let params = params.apply_matched_release(&matched_release);
     trace!(?params, "parsed params");
@@ -1883,6 +1884,41 @@ mod test {
     }
 
     #[test]
+    fn subdomain_menu_and_target_redirect_use_exact_crate_name() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("dummy_underscore")
+                .version("0.1.0")
+                .rustdoc_file("dummy_underscore/index.html")
+                .create()
+                .await?;
+            let web = env.web_app().await;
+            let get = async |path: &str| {
+                web.get_with_headers(path, |h| {
+                    h.insert(
+                        http::header::HOST,
+                        "dummy-underscore.docs.rs".parse().unwrap(),
+                    );
+                })
+                .await
+            };
+
+            let response = get("/crate/0.1.0/target-redirect/dummy_underscore/").await?;
+            assert_eq!(response.redirect_target(), Some("/0.1.0/dummy_underscore/"));
+
+            let response = get("/crate/0.1.0/menus/details/dummy_underscore/").await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let menu = response.text().await?;
+            assert!(menu.contains(r#"href="https://docs.rs/crate/dummy_underscore/0.1.0""#));
+            assert!(
+                menu.contains(r#"href="https://docs.rs/crate/dummy_underscore/0.1.0/source/""#)
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
     fn subdomain_topbar_links() {
         async_wrapper(|env| async move {
             env.fake_release()
@@ -2472,7 +2508,7 @@ mod test {
             let web = env.web_app().await;
             web.assert_redirect_unchecked(
                 "/crate/foo-ab/0.0.1/target-redirect/x86_64-unknown-linux-gnu",
-                "/foo-ab/0.0.1/foo_ab/",
+                "/foo_ab/0.0.1/foo_ab/",
             )
             .await?;
             // `-` becomes `_` but we keep the query arguments.
