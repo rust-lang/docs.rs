@@ -139,11 +139,6 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                 .layer(sentry_tower::NewSentryLayer::new_from_top())
                 .layer(sentry_tower::SentryHttpLayer::new())
                 .layer(middleware::from_fn(set_route_header))
-                .layer(SetResponseHeaderLayer::appending(
-                    LINK,
-                    HeaderValue::from_str(&format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#))
-                        .expect("valid header value"),
-                ))
                 .layer(CatchPanicLayer::new())
                 .layer(option_layer(
                     config
@@ -179,7 +174,13 @@ pub(crate) async fn build_axum_app(
     let main_router = apply_middleware(
         routes::main::build_main_axum_routes(state.metrics())?,
         state.clone(),
-    );
+    )
+    // only the apex domain serves `llms.txt`
+    .layer(SetResponseHeaderLayer::appending(
+        LINK,
+        HeaderValue::from_str(&format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#))
+            .expect("valid header value"),
+    ));
     let subdomain_router = apply_middleware(
         routes::subdomain::build_subdomain_axum_routes(state.metrics())?,
         state,

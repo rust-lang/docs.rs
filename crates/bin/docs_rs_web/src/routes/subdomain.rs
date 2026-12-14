@@ -157,7 +157,10 @@ mod tests {
         AxumResponseTestExt as _, AxumRouterTestExt as _, TestEnvironment, TestEnvironmentExt as _,
     };
     use docs_rs_headers::X_ROBOTS_TAG;
-    use http::{StatusCode, header::HOST};
+    use http::{
+        StatusCode,
+        header::{HOST, LINK},
+    };
 
     #[tokio::test(flavor = "multi_thread")]
     async fn subdomain_responses_are_not_indexed() -> anyhow::Result<()> {
@@ -174,6 +177,8 @@ mod tests {
             response.headers().get(&X_ROBOTS_TAG).unwrap(),
             "noindex, nofollow, noarchive"
         );
+        // `llms.txt` only exists on the apex domain
+        assert!(response.headers().get(LINK).is_none());
         assert_eq!(response.text().await?, "User-agent: *\nDisallow: /");
 
         Ok(())
