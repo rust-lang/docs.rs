@@ -65,10 +65,7 @@ where
 }
 
 #[instrument(skip_all)]
-pub(crate) fn post_internal<H, T, S>(
-    metrics: &Arc<WebMetrics>,
-    handler: H,
-) -> MethodRouter<S, Infallible>
+fn post_internal<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
 where
     H: AxumHandler<T, S>,
     T: 'static,

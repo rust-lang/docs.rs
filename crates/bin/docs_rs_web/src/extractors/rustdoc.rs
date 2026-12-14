@@ -26,7 +26,7 @@ pub(crate) const ROOT_RUSTDOC_HTML_FILES: &[&str] = &[
     "scrape-examples-help.html",
 ];
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) enum PageKind {
     Rustdoc,
     Source,
@@ -151,8 +151,6 @@ where
         })?;
 
         let params = if let Some(subdomain) = requested_host.subdomain() {
-            // TODO: should we validate the parent? so it's something like `docs.rs`?
-            // The hostname do privately access the server might also have a subdomain.
             let name: KrateName = subdomain.parse().map_err(|err| {
                 AxumNope::BadRequest(anyhow!(
                     "invalid crate name in subdomain: {subdomain}: {err}"
@@ -1019,7 +1017,6 @@ mod tests {
     use test_case::test_case;
 
     const KRATE: KrateName = KrateName::from_static("krate");
-
     const DUMMY: KrateName = KrateName::from_static("dummy");
     const CLAP: KrateName = KrateName::from_static("clap");
     const VERSION: Version = Version::new(0, 1, 0);
@@ -1243,7 +1240,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_extract_rustdoc_params_from_request_rejects_invalid_subdomain_name()
+    async fn test_extract_rustdoc_params_from_request_treats_nested_subdomain_as_apex()
     -> anyhow::Result<()> {
         let app = Router::new().route(
             "/{version}/{target}/{*path}",

@@ -14,10 +14,6 @@ const SEP: u8 = b',';
 pub struct XForwardedHost(Vec<Authority>);
 
 impl XForwardedHost {
-    pub fn hosts(&self) -> &[Authority] {
-        &self.0
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = &Authority> {
         self.0.iter()
     }

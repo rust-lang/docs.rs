@@ -215,7 +215,7 @@ pub(crate) async fn rustdoc_redirector_handler(
 
     // edge case 1:
     // global static assets for older builds are served from the root, which ends up
-    // in this handler as `params.name`.
+    // in this handler as the first path element.
     if let Some(first_path_element) = params.first_path_element()
         && let Some((_, extension)) = first_path_element.rsplit_once('.')
         && ["css", "js", "png", "svg", "woff", "woff2"]

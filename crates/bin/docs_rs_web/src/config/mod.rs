@@ -5,7 +5,7 @@ use docs_rs_types::{ByteSize, Duration};
 use tracing::warn;
 use url::Url;
 
-#[derive(Debug, Eq, PartialEq, bon::Builder)]
+#[derive(Debug, bon::Builder)]
 #[builder(on(_, overwritable))]
 pub struct Config {
     // Access token for APIs for crates.io
