@@ -6,8 +6,8 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use docs_rs_utils::APP_USER_AGENT;
+use jiff::Timestamp;
 use reqwest::{
     StatusCode,
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
@@ -281,7 +281,7 @@ struct GraphRepositoryNode {
 struct GraphRepository {
     id: String,
     name_with_owner: String,
-    pushed_at: Option<DateTime<Utc>>,
+    pushed_at: Option<Timestamp>,
     description: Option<String>,
     stargazer_count: i64,
     fork_count: i64,

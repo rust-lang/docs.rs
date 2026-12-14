@@ -5,14 +5,14 @@ use crate::{
     metrics::{EventSource, WatcherMetrics},
 };
 use anyhow::{Context as _, Result};
-use chrono::{DateTime, Utc};
 use crates_index_diff::Change;
 use docs_rs_build_queue::PRIORITY_MANUAL_FROM_CRATES_IO;
 use docs_rs_context::Context;
 use docs_rs_crates_io::events::ChangeKind;
 use docs_rs_database::crate_details::update_latest_version_id;
 use docs_rs_fastly::{Cdn, CdnBehaviour as _};
-use docs_rs_types::{CrateId, KrateName, Version};
+use docs_rs_types::{CrateId, Duration, KrateName, Version};
+use jiff::Timestamp;
 use std::{collections::HashSet, time::Instant};
 use tracing::{debug, error, info, instrument};
 
@@ -56,7 +56,7 @@ impl ChangeExt for Change {
 pub(crate) struct CrateVersion {
     pub name: KrateName,
     pub version: Version,
-    pub publish_time: Option<DateTime<Utc>>,
+    pub publish_time: Option<Timestamp>,
     pub yanked: bool,
 }
 
@@ -81,7 +81,7 @@ impl TryFrom<crates_index_diff::CrateVersion> for CrateVersion {
             version: value.version.parse()?,
             publish_time: value
                 .publish_time
-                .and_then(|publish_time| publish_time.parse::<DateTime<Utc>>().ok()),
+                .and_then(|publish_time| publish_time.parse::<Timestamp>().ok()),
             yanked: value.yanked,
         })
     }
@@ -94,7 +94,7 @@ impl From<CrateVersion> for crates_index_diff::CrateVersion {
             name: value.name.to_string().into(),
             version: value.version.to_string().into(),
             yanked: value.yanked,
-            publish_time: value.publish_time.map(|time| time.to_rfc3339().into()),
+            publish_time: value.publish_time.map(|time| time.to_string().into()),
             ..Default::default()
         }
     }
@@ -279,12 +279,12 @@ async fn process_version_added(
             )
         })?;
 
-    let enqueued_at = Utc::now();
+    let enqueued_at = Timestamp::now();
 
     if let Some(publish_time) = release.publish_time
-        && let Ok(elapsed) = (enqueued_at - publish_time).to_std()
+        && let Ok(elapsed) = Duration::try_from(enqueued_at.duration_since(publish_time))
     {
-        metrics.record_release_enqueue_latency(elapsed.into());
+        metrics.record_release_enqueue_latency(elapsed);
     }
 
     debug!(
@@ -473,12 +473,12 @@ mod tests {
         already_queued: bool,
     ) -> Result<()> {
         let env = TestEnvironment::new().await?;
-        let publish_time =
-            publish_offset_seconds.map(|offset| Utc::now() + chrono::Duration::seconds(offset));
+        let publish_time = publish_offset_seconds
+            .map(|offset| Timestamp::now() + jiff::SignedDuration::from_secs(offset));
         let index_release = crates_index_diff::CrateVersion {
             name: KRATE.to_string().into(),
             version: V1.to_string().into(),
-            publish_time: publish_time.map(|time| time.to_rfc3339().into()),
+            publish_time: publish_time.map(|time| time.to_string().into()),
             ..Default::default()
         };
         if already_queued {

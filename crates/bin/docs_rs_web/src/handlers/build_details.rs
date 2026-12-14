@@ -11,10 +11,10 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use chrono::{DateTime, Utc};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus, RustcVersion};
 use futures_util::TryStreamExt;
+use jiff::Timestamp;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ pub(crate) struct BuildDetails {
     rustc_version: Option<RustcVersion>,
     docsrs_version: Option<String>,
     build_status: BuildStatus,
-    build_time: Option<DateTime<Utc>>,
+    build_time: Option<Timestamp>,
     output: String,
     errors: Option<String>,
     error_kind: Option<String>,
@@ -200,7 +200,7 @@ pub(crate) async fn build_details_handler(
             rustc_version: row.rustc_version,
             docsrs_version: row.docsrs_version,
             build_status: row.build_status,
-            build_time: row.build_time,
+            build_time: row.build_time.map(jiff_sqlx::Timestamp::to_jiff),
             output,
             errors: row.errors,
             error_kind: row.error_kind,

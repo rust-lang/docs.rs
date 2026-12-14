@@ -1,7 +1,7 @@
 use crate::Krate;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
-use docs_rs_types::{BuildStatus, CrateId, KrateName, ReleaseId, Version};
+use docs_rs_types::{BuildStatus, CrateId, KrateName, NullableTimestamp, ReleaseId, Version};
+use jiff::Timestamp;
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -29,7 +29,7 @@ pub struct Release {
     pub target_name: Option<String>,
     pub default_target: Option<String>,
     pub doc_targets: Option<Value>,
-    pub release_time: Option<DateTime<Utc>>,
+    pub release_time: Option<Timestamp>,
     pub is_latest: bool,
 }
 
@@ -59,7 +59,7 @@ pub async fn releases_for_crate(
              releases.yanked,
              releases.is_library,
              releases.rustdoc_status,
-             releases.release_time,
+             releases.release_time as "release_time!: NullableTimestamp",
              releases.target_name,
              releases.default_target,
              releases.doc_targets,
@@ -137,7 +137,7 @@ pub async fn release_and_latest(
             target_name: row.target_name,
             default_target: row.default_target,
             doc_targets: row.doc_targets,
-            release_time: row.release_time,
+            release_time: row.release_time.map(jiff_sqlx::Timestamp::to_jiff),
             is_latest: row.is_latest,
         })
         .collect();

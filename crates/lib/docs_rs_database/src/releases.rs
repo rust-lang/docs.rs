@@ -6,6 +6,7 @@ use docs_rs_types::{
     BuildError, BuildId, BuildStatus, ByteSize, CompressionAlgorithm, CrateId, DocCoverage,
     Feature, KrateName, ReleaseId, RustcVersion, Version,
 };
+use jiff_sqlx::ToSqlx as _;
 use std::{
     fmt, fs,
     io::{BufRead, BufReader},
@@ -76,7 +77,7 @@ pub async fn finish_release(
                source_file_count = $21
            WHERE id = $1"#,
         release_id.0,
-        registry_data.release_time,
+        registry_data.release_time.map(|time| time.to_sqlx()),
         serde_json::to_value(&dependencies)?,
         metadata_pkg.package_name(),
         registry_data.yanked,
@@ -253,7 +254,7 @@ where
         hostname.to_str().unwrap_or(""),
         build_error.map(|err| err.to_string()),
         documentation_size as _,
-        rustc_version.date(),
+        rustc_version.date().to_sqlx(),
         build_error.map(|err| err.kind()),
         memory_peak as _,
         build_id as _,
@@ -557,7 +558,6 @@ pub async fn add_build_logs(
 mod test {
     use super::*;
     use crate::testing::TestDatabase;
-    use chrono::NaiveDate;
     use docs_rs_cargo_metadata::CargoMetadata;
     use docs_rs_registry_api::OwnerKind;
     use docs_rs_types::{
@@ -565,6 +565,7 @@ mod test {
         testing::{DEFAULT_TARGET, KRATE, V0_1, V1},
     };
     use futures_util::stream::TryStreamExt;
+    use jiff::civil::date;
     use std::{collections::BTreeMap, iter, slice};
     use test_case::test_case;
 
@@ -749,10 +750,7 @@ mod test {
         assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
         assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
         assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(
-            row.rustc_nightly_date,
-            Some(NaiveDate::from_ymd_opt(2024, 10, 15).unwrap())
-        );
+        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
         assert!(row.errors.is_none());
         assert!(row.error_kind.is_none());
 
@@ -805,10 +803,7 @@ mod test {
         assert_eq!(row.documentation_size, Some(42));
         assert_eq!(row.documentation_file_count, Some(7));
         assert_eq!(row.memory_peak, Some(23));
-        assert_eq!(
-            row.rustc_nightly_date,
-            Some(NaiveDate::from_ymd_opt(2024, 10, 15).unwrap())
-        );
+        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
         assert!(row.errors.is_none());
         assert!(row.error_kind.is_none());
 

@@ -19,7 +19,6 @@ use axum::{
     extract::{RawQuery, State},
     response::{IntoResponse, Response as AxumResponse},
 };
-use chrono::{DateTime, Utc};
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
 use docs_rs_registry_api::OwnerKind;
@@ -29,6 +28,7 @@ use docs_rs_types::{
 };
 use docs_rs_uri::EscapedURI;
 use futures_util::stream::TryStreamExt;
+use jiff::Timestamp;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -42,7 +42,7 @@ pub(crate) struct CrateDetails {
     pub(crate) dependencies: Vec<Dependency>,
     readme: Option<String>,
     rustdoc: Option<String>, // this is description_long in database
-    release_time: Option<DateTime<Utc>>,
+    release_time: Option<Timestamp>,
     build_status: BuildStatus,
     pub latest_build_id: Option<BuildId>,
     last_successful_build: Option<Version>,
@@ -188,7 +188,9 @@ impl CrateDetails {
             default_target: krate.default_target,
             doc_targets: krate.doc_targets.as_ref().map(parse_doc_targets),
             yanked: krate.yanked,
-            rustdoc_css_file: krate.rustc_nightly_date.map(get_correct_docsrs_style_file),
+            rustdoc_css_file: krate
+                .rustc_nightly_date
+                .map(|date| get_correct_docsrs_style_file(date.to_jiff())),
             latest_build_id: krate.latest_build_id,
         };
 
@@ -231,7 +233,7 @@ impl CrateDetails {
             dependencies,
             readme: None,
             rustdoc: krate.description_long,
-            release_time: krate.release_time,
+            release_time: krate.release_time.map(jiff_sqlx::Timestamp::to_jiff),
             build_status: krate.build_status,
             latest_build_id: krate.latest_build_id,
             last_successful_build: None,

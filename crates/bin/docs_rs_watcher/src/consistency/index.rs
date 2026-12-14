@@ -1,9 +1,9 @@
 use super::data::{Crate, Crates, Release, Releases};
 use crate::Index;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use crates_index_diff::gix::ObjectId;
 use docs_rs_types::{KrateName, Version};
+use jiff::Timestamp;
 use rayon::iter::ParallelIterator;
 use std::collections::HashSet;
 
@@ -77,7 +77,7 @@ fn releases_from_index(krate: &crates_index::Crate) -> Releases {
                     yanked: Some(index_version.is_yanked()),
                     release_time: index_version
                         .pubtime()
-                        .and_then(|time| time.parse::<DateTime<Utc>>().ok()),
+                        .and_then(|time| time.parse::<Timestamp>().ok()),
                 })
         })
         .collect();
@@ -88,7 +88,7 @@ fn releases_from_index(krate: &crates_index::Crate) -> Releases {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
+    use docs_rs_types::timestamp;
 
     #[test]
     fn releases_include_index_pubtime() {
@@ -99,7 +99,7 @@ mod tests {
 
         assert_eq!(
             releases_from_index(&krate)[0].release_time,
-            Some("2024-01-02T03:04:05Z".parse::<DateTime<Utc>>().unwrap())
+            Some(timestamp(2024, 1, 2, 3, 4, 5))
         );
     }
 }

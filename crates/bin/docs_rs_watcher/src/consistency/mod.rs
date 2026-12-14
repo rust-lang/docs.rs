@@ -1,10 +1,11 @@
 use crate::{Config, Index, db::delete, index_watcher::set_yanked};
 use anyhow::{Context as _, Result};
-use chrono::{DateTime, Utc};
 use docs_rs_build_queue::PRIORITY_CONSISTENCY_CHECK;
 use docs_rs_context::Context;
 use docs_rs_types::{KrateName, Version};
 use itertools::Itertools;
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx as _;
 use tracing::{info, warn};
 
 mod data;
@@ -210,7 +211,7 @@ async fn set_release_time(
     conn: &mut sqlx::PgConnection,
     name: &KrateName,
     version: &Version,
-    release_time: DateTime<Utc>,
+    release_time: Timestamp,
 ) -> Result<()> {
     sqlx::query!(
         r#"UPDATE releases
@@ -221,7 +222,7 @@ async fn set_release_time(
              AND releases.version = $2"#,
         name as _,
         version as _,
-        release_time,
+        release_time.to_sqlx(),
     )
     .execute(conn)
     .await?;
@@ -233,7 +234,7 @@ mod tests {
     use super::diff::Difference;
     use super::*;
     use crate::testing::{TestEnvironment, registry_history};
-    use chrono::DateTime;
+    use docs_rs_types::timestamp;
     use docs_rs_types::{
         Version,
         testing::{KRATE, V1, V2},
@@ -469,8 +470,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_wrong_release_time() -> Result<()> {
         let env = TestEnvironment::new().await?;
-        let original = "2024-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
-        let expected = "2024-01-02T00:00:00Z".parse::<DateTime<Utc>>()?;
+        let original = timestamp(2024, 1, 1, 0, 0, 0);
+        let expected = timestamp(2024, 1, 2, 0, 0, 0);
         env.fake_release()
             .await
             .name("krate")
@@ -483,14 +484,14 @@ mod tests {
 
         handle_diff(env.config(), &env, diff.iter(), true).await?;
         assert_eq!(
-            single_row::<DateTime<Utc>>(&env, "SELECT release_time FROM releases").await?,
-            vec![original]
+            single_row::<jiff_sqlx::Timestamp>(&env, "SELECT release_time FROM releases").await?,
+            vec![original.to_sqlx()]
         );
 
         handle_diff(env.config(), &env, diff.iter(), false).await?;
         assert_eq!(
-            single_row::<DateTime<Utc>>(&env, "SELECT release_time FROM releases").await?,
-            vec![expected]
+            single_row::<jiff_sqlx::Timestamp>(&env, "SELECT release_time FROM releases").await?,
+            vec![expected.to_sqlx()]
         );
 
         Ok(())

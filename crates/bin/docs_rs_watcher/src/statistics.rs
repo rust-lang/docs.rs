@@ -1,9 +1,9 @@
 use crate::Config;
 use anyhow::Result;
-use chrono::{Duration, Utc};
 use docs_rs_database::service_config::{
     ConfigName, DocumentationStatistics, get_config, set_config,
 };
+use jiff::{SignedDuration, Timestamp};
 use sqlx::Connection as _;
 use tracing::{info, instrument};
 
@@ -16,7 +16,9 @@ pub async fn gather_documentation_statistics(
     let cached: Option<DocumentationStatistics> =
         get_config(conn, ConfigName::DocumentationStatistics).await?;
 
-    if cached.is_some_and(|stats| Utc::now() - stats.last_updated() < Duration::hours(12)) {
+    if cached.is_some_and(|stats| {
+        Timestamp::now().duration_since(stats.last_updated()) < SignedDuration::from_hours(12)
+    }) {
         return Ok(());
     }
 
@@ -130,14 +132,18 @@ mod tests {
     async fn refreshes_only_when_needed(age_hours: Option<i64>, expected: u64) -> Result<()> {
         let env = TestEnvironment::builder().build().await?;
         let mut conn = env.async_conn().await?;
-        let cached = age_hours
-            .map(|hours| DocumentationStatistics::new_at(42, Utc::now() - Duration::hours(hours)));
+        let cached = age_hours.map(|hours| {
+            DocumentationStatistics::new_at(
+                42,
+                Timestamp::now() - SignedDuration::from_hours(hours),
+            )
+        });
 
         if let Some(cached) = &cached {
             set_config(&mut conn, ConfigName::DocumentationStatistics, cached).await?;
         }
 
-        let before = Utc::now();
+        let before = Timestamp::now();
         gather_documentation_statistics(&mut conn, env.config()).await?;
 
         let stats: DocumentationStatistics =

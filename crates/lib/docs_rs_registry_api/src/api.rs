@@ -449,10 +449,10 @@ mod tests {
         models::{ApiError, SearchCrate, SearchMeta, SearchQuery, SearchSort},
         testing::{TestRegistry, registry_entry},
     };
-    use chrono::{DateTime, Utc};
     use crates_index::IndexConfig;
     use docs_rs_crate_archive::testing::create_source_tarball;
     use docs_rs_types::testing::{KRATE, V1, V2};
+    use docs_rs_types::timestamp;
     use reqwest::{StatusCode, header::CONTENT_TYPE};
     use serde::Serialize;
     use test_case::test_case;
@@ -854,11 +854,7 @@ mod tests {
         assert_eq!(
             release_data,
             ReleaseData {
-                release_time: Some(
-                    DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
-                        .unwrap()
-                        .with_timezone(&Utc)
-                ),
+                release_time: Some(timestamp(2024, 1, 1, 0, 0, 0)),
                 yanked: false,
             }
         );

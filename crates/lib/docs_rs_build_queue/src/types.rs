@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use docs_rs_types::{KrateName, Version};
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct QueuedCrate {
@@ -8,7 +8,7 @@ pub struct QueuedCrate {
     pub version: Version,
     pub priority: i32,
     pub attempt: i32,
-    pub enqueued_at: Option<DateTime<Utc>>,
+    pub enqueued_at: Option<Timestamp>,
 }
 
 #[derive(Debug)]

@@ -19,7 +19,6 @@ testing = []
 [dependencies]
 anyhow = { workspace = true }
 bon = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true, optional = true }
 docs_rs_build_limits = { path = "../docs_rs_build_limits", default-features = false }
 docs_rs_cargo_metadata = { path = "../docs_rs_cargo_metadata" }
@@ -27,6 +26,7 @@ docs_rs_rustdoc_json = { path = "../docs_rs_rustdoc_json" }
 docs_rs_types = { path = "../docs_rs_types" }
 docs_rs_utils = { path = "../docs_rs_utils" }
 docsrs-metadata = { path = "../metadata" }
+jiff = { workspace = true }
 log = "0.4"
 rustwide = { workspace = true }
 strum  = { workspace = true }

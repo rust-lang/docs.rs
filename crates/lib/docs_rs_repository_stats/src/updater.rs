@@ -4,11 +4,12 @@ use crate::{
 };
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use docs_rs_cargo_metadata::MetadataPackage;
 use docs_rs_config::AppConfig as _;
 use docs_rs_database::Pool;
 use futures_util::stream::TryStreamExt;
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx as _;
 use regex::Regex;
 use sqlx::Connection as _;
 use std::collections::{HashMap, HashSet};
@@ -41,7 +42,7 @@ pub struct Repository {
     pub id: String,
     pub name_with_owner: String,
     pub description: Option<String>,
-    pub last_activity_at: Option<DateTime<Utc>>,
+    pub last_activity_at: Option<Timestamp>,
     pub stars: i64,
     pub forks: i64,
     pub issues: i64,
@@ -287,7 +288,7 @@ impl RepositoryStatsUpdater {
             repo.id,
             repo.name_with_owner,
             repo.description,
-            repo.last_activity_at,
+            repo.last_activity_at.map(|time| time.to_sqlx()),
             (repo.stars as i32),
             (repo.forks as i32),
             (repo.issues as i32),
