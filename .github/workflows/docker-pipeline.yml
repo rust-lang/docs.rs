@@ -51,7 +51,7 @@ jobs:
       - name: Login to Amazon ECR
         if: inputs.cluster != ''
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2.2.0
+        uses: aws-actions/amazon-ecr-login@v2.2.1
 
       - name: Build, smoke-test, and optionally publish Docker images
         uses: docker/bake-action@v7.5.0
