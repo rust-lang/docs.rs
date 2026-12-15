@@ -3,7 +3,6 @@ use docs_rs_storage::{AsyncStorage, rustdoc_archive_path, source_archive_path};
 use docs_rs_types::{CompressionAlgorithm, KrateName, ReleaseId, Version};
 use docs_rs_utils::{retry_async, spawn_blocking};
 use sqlx::Acquire as _;
-use std::path::PathBuf;
 use tokio::{fs, io};
 use tokio_util::io::StreamReader;
 use tracing::{info, instrument};
@@ -13,6 +12,7 @@ use tracing::{info, instrument};
 ///
 /// Archives are overwritten in place, `compression_rels` is updated afterwards,
 /// so an interrupted run just repeats the release.
+/// This includes archives that are already deflate, their index might be stale.
 #[instrument(skip_all, fields(rid=%rid, name=%name, version=%version))]
 pub async fn repackage_bzip2(
     conn: &mut sqlx::PgConnection,
@@ -72,20 +72,19 @@ async fn repackage_archive(storage: &AsyncStorage, archive_path: &str) -> Result
         file.flush().await?;
     }
 
-    let extracted = spawn_blocking({
+    spawn_blocking({
         let zip_path = zip_path.clone();
         let extract_dir = extract_dir.clone();
-        move || extract_if_bzip2(zip_path, extract_dir)
+        move || {
+            let file = std::io::BufReader::new(std::fs::File::open(zip_path)?);
+            zip::ZipArchive::new(file)?.extract(extract_dir)?;
+            Ok(())
+        }
     })
     .await?;
 
     // not needed after extraction, free the disk space early.
     fs::remove_file(&zip_path).await?;
-
-    if !extracted {
-        info!("archive has no bzip2 entries, skipping");
-        return Ok(());
-    }
 
     info!("uploading deflate archive...");
     retry_async(
@@ -95,25 +94,6 @@ async fn repackage_archive(storage: &AsyncStorage, archive_path: &str) -> Result
     .await?;
 
     Ok(())
-}
-
-/// Extracts the zip into `target` when any entry uses bzip2, returns whether it did.
-fn extract_if_bzip2(zip_path: PathBuf, target: PathBuf) -> Result<bool> {
-    let mut archive =
-        zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(zip_path)?))?;
-
-    let mut has_bzip2 = false;
-    for i in 0..archive.len() {
-        if archive.by_index_raw(i)?.compression() == zip::CompressionMethod::Bzip2 {
-            has_bzip2 = true;
-            break;
-        }
-    }
-
-    if has_bzip2 {
-        archive.extract(target)?;
-    }
-    Ok(has_bzip2)
 }
 
 #[cfg(test)]
@@ -225,7 +205,7 @@ mod tests {
             );
         }
 
-        // second run is a no-op on the archives.
+        // a second run is harmless.
         repackage_bzip2(&mut conn, storage, rid, &KRATE, &V1).await?;
 
         Ok(())
