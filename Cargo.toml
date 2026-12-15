@@ -42,7 +42,7 @@ flate2 = "1.1.5"
 futures-util = "0.3.5"
 gix = { version = "0.91.0", default-features = false }
 http = "1.0.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 jiff = { version = "1", default-features = false, features = ["serde", "std"] }
 jiff-sqlx = { version = "1", features = ["postgres"] }
 mime = "0.3.16"
