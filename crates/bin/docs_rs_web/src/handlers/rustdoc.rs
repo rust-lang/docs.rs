@@ -5,8 +5,9 @@ use crate::{
     cache::{CachePolicy, STATIC_ASSET_CACHE_POLICY},
     error::{AxumNope, AxumResult},
     extractors::{
-        DbConnection, Path, WantedCompression,
+        DbConnection, Path, RequestedHost, WantedCompression,
         rustdoc::{PageKind, RustdocParams, UrlParams},
+        rustdoc_redirector::RustdocRedirectorParams,
     },
     file::StreamingFile,
     handlers::axum_cached_redirect,
@@ -170,25 +171,12 @@ async fn try_serve_legacy_toolchain_asset(
         .into_response(if_none_match, STATIC_ASSET_CACHE_POLICY))
 }
 
-/// Intermediate struct to accept more variants than
-/// `RustdocParams` would accept.
-///
-/// After we handled the edge cases we convert this struct
-/// into `RustdocParams`.
-#[derive(Debug, Deserialize)]
-pub(crate) struct RustdocRedirectorParams {
-    name: String,
-    #[serde(default)]
-    version: ReqVersion,
-    target: Option<String>,
-}
-
 /// Handler called for `/:crate` and `/:crate/:version` URLs. Automatically redirects to the docs
 /// or crate details page based on whether the given crate version was successfully built.
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip(storage, pool))]
 pub(crate) async fn rustdoc_redirector_handler(
-    Path(params): Path<RustdocRedirectorParams>,
+    params: RustdocRedirectorParams,
     original_uri: Uri,
     matched_path: MatchedPath,
     State(storage): State<Arc<AsyncStorage>>,
@@ -227,15 +215,20 @@ pub(crate) async fn rustdoc_redirector_handler(
 
     // edge case 1:
     // global static assets for older builds are served from the root, which ends up
-    // in this handler as `params.name`.
-    if let Some((_, extension)) = params.name.rsplit_once('.')
+    // in this handler as the first path element.
+    if let Some(first_path_element) = params.first_path_element()
+        && let Some((_, extension)) = first_path_element.rsplit_once('.')
         && ["css", "js", "png", "svg", "woff", "woff2"]
             .binary_search(&extension)
             .is_ok()
     {
-        return try_serve_legacy_toolchain_asset(storage, &params.name, if_none_match.as_deref())
-            .instrument(info_span!("serve static asset"))
-            .await;
+        return try_serve_legacy_toolchain_asset(
+            storage,
+            first_path_element,
+            if_none_match.as_deref(),
+        )
+        .instrument(info_span!("serve static asset"))
+        .await;
     }
 
     // edge case 2:
@@ -273,17 +266,27 @@ pub(crate) async fn rustdoc_redirector_handler(
         );
     }
 
+    let version: ReqVersion = params
+        .version
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .context("couldn't parse version")
+        .map_err(AxumNope::BadRequest)?
+        .unwrap_or_default();
+
     // after we handled the edge cases above we can generate our "normal"
     // `RustdocParam`.
     let params = RustdocParams::from_parts(
         UrlParams {
             name: crate_name.clone(),
-            version: params.version,
+            version,
             target: params.target,
             path: None,
         },
         original_uri.clone(),
         matched_path,
+        params.requested_host,
     )
     .map_err(AxumNope::BadRequest)?
     .with_page_kind(PageKind::Rustdoc);
@@ -442,6 +445,7 @@ impl RustdocPage {
     #[instrument(skip_all)]
     async fn into_response(
         self: &Arc<Self>,
+        requested_host: RequestedHost,
         template_data: Arc<TemplateData>,
         otel_metrics: Arc<WebMetrics>,
         rustdoc_html: StreamingBlob,
@@ -481,6 +485,7 @@ impl RustdocPage {
                 Extension(cache_policy),
                 TypedHeader(ContentType::from(mime::TEXT_HTML_UTF_8)),
                 Body::from_stream(utils::html_rewrite::rewrite_rustdoc_html_stream(
+                    requested_host,
                     template_data,
                     rustdoc_html.content,
                     max_parse_memory,
@@ -505,6 +510,7 @@ impl RustdocPage {
 #[instrument(skip_all)]
 pub(crate) async fn rustdoc_html_server_handler(
     params: RustdocParams,
+    requested_host: RequestedHost,
     State(otel_metrics): State<Arc<WebMetrics>>,
     State(templates): State<Arc<TemplateData>>,
     State(storage): State<Arc<AsyncStorage>>,
@@ -528,9 +534,12 @@ pub(crate) async fn rustdoc_html_server_handler(
     // * If both the name and the version are an exact match, return the version of the crate.
     // * If there is an exact match, but the requested crate name was corrected (dashes vs. underscores), redirect to the corrected name.
     // * If there is a semver (but not exact) match, redirect to the exact version.
-    let matched_release = match_version(&mut conn, params.name(), params.req_version())
-        .await?
-        .into_exactly_named_or_else(|corrected_name, req_version| {
+    let matched_release = match_version(&mut conn, params.name(), params.req_version()).await?;
+    let matched_release = if params.is_on_subdomain() {
+        // the subdomain is always the dashed name, redirecting would loop.
+        matched_release.into_exactly_named()
+    } else {
+        matched_release.into_exactly_named_or_else(|corrected_name, req_version| {
             AxumNope::Redirect(
                 params
                     .clone()
@@ -541,7 +550,9 @@ pub(crate) async fn rustdoc_html_server_handler(
                 CachePolicy::NoCaching,
             )
         })?
-        .into_canonical_req_version_or_else(|confirmed_name, version| {
+    };
+    let matched_release =
+        matched_release.into_canonical_req_version_or_else(|confirmed_name, version| {
             let params = params.clone().with_req_version(version);
             AxumNope::Redirect(
                 params.rustdoc_url(),
@@ -746,6 +757,7 @@ pub(crate) async fn rustdoc_html_server_handler(
     });
     Ok(page
         .into_response(
+            requested_host,
             templates,
             otel_metrics,
             blob,
@@ -767,6 +779,7 @@ pub(crate) async fn target_redirect_handler(
 
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
+        .into_exactly_named()
         .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
     let params = params.apply_matched_release(&matched_release);
     trace!(?params, "parsed params");
@@ -1102,7 +1115,7 @@ mod test {
     async fn try_latest_version_redirect(
         krate: &str,
         path: &str,
-        web: &axum::Router,
+        web: &impl AxumRouterTestExt,
         config: &Config,
     ) -> Result<Option<String>, anyhow::Error> {
         web.assert_success(path).await?;
@@ -1139,7 +1152,7 @@ mod test {
     async fn latest_version_redirect(
         krate: &str,
         path: &str,
-        web: &axum::Router,
+        web: &impl AxumRouterTestExt,
         config: &Config,
     ) -> Result<String, anyhow::Error> {
         try_latest_version_redirect(krate, path, web, config)
@@ -1686,7 +1699,7 @@ mod test {
     fn no_latest_stable_button_when_latest_stable_is_yanked() {
         async fn has_latest_redirect_button(
             path: &str,
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
         ) -> Result<bool, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
@@ -1725,7 +1738,10 @@ mod test {
 
     #[test]
     fn yanked_release_shows_warning_in_nav() {
-        async fn has_yanked_warning(path: &str, web: &axum::Router) -> Result<bool, anyhow::Error> {
+        async fn has_yanked_warning(
+            path: &str,
+            web: &impl AxumRouterTestExt,
+        ) -> Result<bool, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
             Ok(kuchikiki::parse_html()
@@ -1804,6 +1820,159 @@ mod test {
             web.assert_redirect("/fake%2Dcrate", "/fake-crate/latest/fake_crate/")
                 .await?;
 
+            Ok(())
+        });
+    }
+
+    #[test_case("/", "/latest/krate/")]
+    #[test_case("/latest", "/latest/krate/")]
+    #[test_case("/0.1.0/", "/0.1.0/krate/")]
+    #[test_case("/latest/krate", "/latest/krate/")]
+    fn subdomain_base_redirect(path: &str, expected: &str) {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("krate")
+                .version("0.1.0")
+                .create()
+                .await?;
+
+            let response = env
+                .web_app()
+                .await
+                .get_with_headers(path, |h| {
+                    h.insert(http::header::HOST, "krate.docs.rs".parse().unwrap());
+                })
+                .await?;
+            assert!(response.status().is_redirection(), "{}", response.status());
+            assert_eq!(response.redirect_target(), Some(expected));
+            Ok(())
+        });
+    }
+
+    #[test_case("/", StatusCode::FOUND)]
+    #[test_case("/latest/dummy_underscore/", StatusCode::OK)]
+    fn subdomain_serves_crates_with_underscores(path: &str, expected: StatusCode) {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("dummy_underscore")
+                .version("0.1.0")
+                .rustdoc_file("dummy_underscore/index.html")
+                .create()
+                .await?;
+
+            let response = env
+                .web_app()
+                .await
+                .get_with_headers(path, |h| {
+                    h.insert(
+                        http::header::HOST,
+                        "dummy-underscore.docs.rs".parse().unwrap(),
+                    );
+                })
+                .await?;
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::FOUND {
+                assert_eq!(
+                    response.redirect_target(),
+                    Some("/latest/dummy_underscore/")
+                );
+            }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn subdomain_menu_and_target_redirect_use_exact_crate_name() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("dummy_underscore")
+                .version("0.1.0")
+                .rustdoc_file("dummy_underscore/index.html")
+                .create()
+                .await?;
+            let web = env.web_app().await;
+            let get = async |path: &str| {
+                web.get_with_headers(path, |h| {
+                    h.insert(
+                        http::header::HOST,
+                        "dummy-underscore.docs.rs".parse().unwrap(),
+                    );
+                })
+                .await
+            };
+
+            let response = get("/crate/0.1.0/target-redirect/dummy_underscore/").await?;
+            assert_eq!(response.redirect_target(), Some("/0.1.0/dummy_underscore/"));
+
+            let response = get("/crate/0.1.0/menus/details/dummy_underscore/").await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let menu = response.text().await?;
+            assert!(menu.contains(r#"href="https://docs.rs/crate/dummy_underscore/0.1.0""#));
+            assert!(
+                menu.contains(r#"href="https://docs.rs/crate/dummy_underscore/0.1.0/source/""#)
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn subdomain_topbar_links() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("krate")
+                .version("0.1.0")
+                .rustdoc_file("krate/index.html")
+                .create()
+                .await?;
+
+            let response = env
+                .web_app()
+                .await
+                .get_with_headers("/0.1.0/krate/", |h| {
+                    h.insert(http::header::HOST, "krate.docs.rs".parse().unwrap());
+                })
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let page = kuchikiki::parse_html().one(response.text().await?);
+            let attr = |selector: &str, name: &str| {
+                page.select_first(selector)
+                    .unwrap_or_else(|_| panic!("missing {selector}"))
+                    .attributes
+                    .borrow()
+                    .get(name)
+                    .unwrap()
+                    .to_owned()
+            };
+
+            // apex pages
+            assert_eq!(
+                attr("#nav-search-form", "action"),
+                "https://docs.rs/releases/search"
+            );
+            assert_eq!(
+                attr(r#"a[href$="/about"]"#, "href"),
+                "https://docs.rs/about"
+            );
+            // site-wide partials are fetched from the apex
+            assert_eq!(
+                attr("#alerts", "data-url"),
+                "https://docs.rs/-/partial/alerts/"
+            );
+            assert_eq!(
+                attr("#abnormalities", "data-url"),
+                "https://docs.rs/-/partial/abnormalities/"
+            );
+            // the logo stays on the crate
+            assert_eq!(attr(".docsrs-logo", "href"), "/");
+            // crate menus stay on the subdomain
+            assert!(attr("#platforms", "data-url").starts_with("/crate/0.1.0/menus/platforms/"));
+            assert!(
+                attr("#crate-details-menu", "data-url").starts_with("/crate/0.1.0/menus/details/")
+            );
             Ok(())
         });
     }
@@ -1960,7 +2129,7 @@ mod test {
     fn platform_links_go_to_current_path() {
         async fn get_platform_links(
             path: &str,
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
         ) -> Result<Vec<(String, String, String)>, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
@@ -1978,7 +2147,7 @@ mod test {
                 .collect())
         }
         async fn assert_platform_links(
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
             path: &str,
             links: &[(&str, &str)],
         ) -> Result<(), anyhow::Error> {
@@ -2339,7 +2508,7 @@ mod test {
             let web = env.web_app().await;
             web.assert_redirect_unchecked(
                 "/crate/foo-ab/0.0.1/target-redirect/x86_64-unknown-linux-gnu",
-                "/foo-ab/0.0.1/foo_ab/",
+                "/foo_ab/0.0.1/foo_ab/",
             )
             .await?;
             // `-` becomes `_` but we keep the query arguments.

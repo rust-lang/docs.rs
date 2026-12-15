@@ -18,7 +18,13 @@ use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_database::service_config::{Abnormality, Alert};
 use docs_rs_std_replacements::ReplacementDetails;
 use docs_rs_types::{KrateName, Version};
+use http::{HeaderValue, header::ACCESS_CONTROL_ALLOW_ORIGIN};
 use std::sync::Arc;
+
+/// Lets rustdoc pages on crate subdomains fetch the site-wide topbar partials from the apex.
+/// They are public and don't use cookies.
+const ALLOW_ANY_ORIGIN: [(http::HeaderName, HeaderValue); 1] =
+    [(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"))];
 
 #[derive(Debug, Clone, PartialEq, Template)]
 #[template(path = "core/about/status.html")]
@@ -56,10 +62,13 @@ pub(crate) async fn abnormalities(
     State(build_queue): State<Arc<AsyncBuildQueue>>,
     mut conn: DbConnection,
 ) -> AxumResult<AxumResponse> {
-    Ok(Abnormalities {
-        abnormalities: warnings::load_abnormalities(&mut conn, &build_queue).await?,
-    }
-    .into_response())
+    Ok((
+        ALLOW_ANY_ORIGIN,
+        Abnormalities {
+            abnormalities: warnings::load_abnormalities(&mut conn, &build_queue).await?,
+        },
+    )
+        .into_response())
 }
 
 /// subset of `rustsec::Advisory` that we
@@ -157,9 +166,12 @@ impl_axum_webpage! {
 }
 
 pub(crate) async fn alerts(mut conn: DbConnection) -> AxumResult<impl IntoResponse> {
-    Ok(Alerts {
-        alerts: warnings::load_alerts(&mut conn).await?,
-    })
+    Ok((
+        ALLOW_ANY_ORIGIN,
+        Alerts {
+            alerts: warnings::load_alerts(&mut conn).await?,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -177,9 +189,10 @@ mod tests {
     use docs_rs_std_replacements::testing::{StdReplacementMockServer, std_replacement};
     use docs_rs_types::{KrateName, testing::V1};
     use docs_rs_uri::EscapedURI;
-    use http::StatusCode;
+    use http::{StatusCode, header::ACCESS_CONTROL_ALLOW_ORIGIN};
     use kuchikiki::traits::TendrilSink;
     use std::{str::FromStr, sync::Arc};
+    use test_case::test_case;
 
     const OWNED_ALLOC: KrateName = KrateName::from_static("owned-alloc");
 
@@ -189,8 +202,10 @@ mod tests {
         )])?))
     }
 
+    #[test_case("docs.rs")]
+    #[test_case("owned-alloc.docs.rs"; "crate subdomain")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn crate_warnings_renders_separate_menu_items() -> Result<()> {
+    async fn crate_warnings_renders_separate_menu_items(host: &str) -> Result<()> {
         let std_server = StdReplacementMockServer::new()
             .await
             .mock()
@@ -209,10 +224,12 @@ mod tests {
         let html = env
             .web_app()
             .await
-            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
-            .await?
-            .text()
+            .get_with_headers("/-/partial/crate-warnings/owned-alloc/1.0.0/", |h| {
+                h.insert(http::header::HOST, host.parse().unwrap());
+            })
             .await?;
+        assert_eq!(html.status(), StatusCode::OK);
+        let html = html.text().await?;
 
         let page = kuchikiki::parse_html().one(format!("<ul>{html}</ul>"));
         let labels: Vec<_> = page
@@ -413,15 +430,15 @@ mod tests {
     async fn alerts_partial_is_empty_without_alert() -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
-        let html = web
+        let response = web
             .assert_success_cached(
                 "/-/partial/alerts/",
                 CachePolicy::LongerInCdnAndBrowser,
                 env.config(),
             )
-            .await?
-            .text()
             .await?;
+        assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let html = response.text().await?;
 
         assert!(html.trim().is_empty());
         Ok(())
@@ -507,8 +524,23 @@ mod tests {
             .next()
             .expect("missing abnormality");
 
-        assert_eq!(alert.attributes.borrow().get("href"), Some("/-/status/"));
+        assert_eq!(
+            alert.attributes.borrow().get("href"),
+            Some("https://docs.rs/-/status/")
+        );
         assert!(alert.text_contents().trim().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn abnormalities_partial_allows_any_origin() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env
+            .web_app()
+            .await
+            .assert_success("/-/partial/abnormalities/")
+            .await?;
+        assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         Ok(())
     }
 
@@ -544,7 +576,10 @@ mod tests {
             .next()
             .expect("missing queue alert");
 
-        assert_eq!(alert.attributes.borrow().get("href"), Some("/-/status/"));
+        assert_eq!(
+            alert.attributes.borrow().get("href"),
+            Some("https://docs.rs/-/status/")
+        );
         assert!(alert.text_contents().trim().is_empty());
         Ok(())
     }

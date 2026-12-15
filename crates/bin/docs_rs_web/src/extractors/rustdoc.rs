@@ -1,14 +1,19 @@
 //! special rustdoc extractors
-
-use crate::{error::AxumNope, extractors::Path, match_release::MatchedRelease, metadata::MetaData};
-use anyhow::Result;
+use crate::{
+    error::AxumNope,
+    extractors::{Path, RequestedHost},
+    match_release::MatchedRelease,
+    metadata::MetaData,
+};
+use anyhow::{Result, anyhow};
 use axum::{
     RequestPartsExt,
     extract::{FromRequestParts, MatchedPath},
-    http::{Uri, request::Parts},
+    http::request::Parts,
 };
 use docs_rs_types::{BuildId, CompressionAlgorithm, KrateName, ReqVersion};
 use docs_rs_uri::{EscapedURI, url_decode};
+use http::Uri;
 use serde::{Deserialize, Serialize};
 
 const INDEX_HTML: &str = "index.html";
@@ -43,6 +48,7 @@ pub(crate) struct RustdocParams {
     page_kind: Option<PageKind>,
 
     original_uri: Option<EscapedURI>,
+    requested_host: Option<RequestedHost>,
     name: KrateName,
     req_version: ReqVersion,
     doc_target: Option<String>,
@@ -112,6 +118,17 @@ pub(crate) struct UrlParams {
     pub path: Option<String>,
 }
 
+/// Same as UrlParams, but without the crate-name.
+///
+/// For when pages are accessed via subdomain
+#[derive(Debug, Deserialize)]
+pub(crate) struct SubdomainUrlParams {
+    #[serde(default)]
+    pub version: ReqVersion,
+    pub target: Option<String>,
+    pub path: Option<String>,
+}
+
 impl<S> FromRequestParts<S> for RustdocParams
 where
     S: Send + Sync,
@@ -120,7 +137,7 @@ where
 
     /// extract rustdoc parameters from request parts.
     ///
-    /// For now, we're using specifically named path parameters, most are optional:
+    /// For now, we're using specificially named path or subdomain parameters, most are optional:
     /// * `{name}` (mandatory) => crate name
     /// * `{version}` (optional) => request version
     /// * `{target}` (optional) => doc target
@@ -129,19 +146,55 @@ where
     /// We also extract & store the original URI, and also use it to find a potential static
     /// route stuffix (e.g. the `/settings.html` in the `/{krate}/{version}/settings.html` route).
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let Path(params) = parts
-            .extract::<Path<UrlParams>>()
-            .await
-            .map_err(|err| AxumNope::BadRequest(err.into()))?;
+        let requested_host = parts.extract::<RequestedHost>().await.map_err(|err| {
+            AxumNope::BadRequest(anyhow!(err).context("error extracting requested host"))
+        })?;
+
+        let params = if let Some(subdomain) = requested_host.subdomain() {
+            let name: KrateName = subdomain.parse().map_err(|err| {
+                AxumNope::BadRequest(anyhow!(
+                    "invalid crate name in subdomain: {subdomain}: {err}"
+                ))
+            })?;
+
+            let Path(params) =
+                parts
+                    .extract::<Path<SubdomainUrlParams>>()
+                    .await
+                    .map_err(|err| {
+                        AxumNope::BadRequest(
+                            anyhow!(err).context("error parsing subdomain url params"),
+                        )
+                    })?;
+
+            UrlParams {
+                name,
+                version: params.version,
+                target: params.target,
+                path: params.path,
+            }
+        } else {
+            parts
+                .extract::<Path<UrlParams>>()
+                .await
+                .map_err(|err| {
+                    AxumNope::BadRequest(anyhow!(err).context("error parsing full url params"))
+                })?
+                .0
+        };
+
+        let matched_path = parts.extract::<MatchedPath>().await.map_err(|err| {
+            AxumNope::BadRequest(anyhow!(err).context("error extracting matched path"))
+        })?;
 
         let original_uri = parts.extract::<Uri>().await.expect("infallible extractor");
 
-        let matched_path = parts
-            .extract::<MatchedPath>()
-            .await
-            .map_err(|err| AxumNope::BadRequest(err.into()))?;
-
-        Ok(Self::from_parts(params, original_uri, matched_path)?)
+        Ok(Self::from_parts(
+            params,
+            original_uri,
+            matched_path,
+            requested_host,
+        )?)
     }
 }
 
@@ -153,6 +206,7 @@ impl RustdocParams {
             name: name.into(),
             req_version: ReqVersion::default(),
             original_uri: None,
+            requested_host: None,
             doc_target: None,
             inner_path: None,
             page_kind: None,
@@ -172,6 +226,7 @@ impl RustdocParams {
         params: UrlParams,
         original_uri: Uri,
         matched_path: MatchedPath,
+        requested_host: RequestedHost,
     ) -> Result<Self> {
         let static_route_suffix = {
             let uri_path = url_decode(original_uri.path())?;
@@ -185,6 +240,7 @@ impl RustdocParams {
             .with_maybe_doc_target(params.target)
             .with_maybe_inner_path(params.path)
             .with_original_uri(original_uri)
+            .with_requested_host(requested_host)
             .with_maybe_static_route_suffix(static_route_suffix))
     }
 
@@ -282,6 +338,24 @@ impl RustdocParams {
     pub(crate) fn with_maybe_inner_path(self, inner_path: Option<impl Into<String>>) -> Self {
         self.update(|mut params| {
             params.inner_path = inner_path.map(|t| t.into().trim().to_owned());
+            params
+        })
+    }
+
+    pub(crate) fn requested_host(&self) -> Option<&RequestedHost> {
+        self.requested_host.as_ref()
+    }
+    pub(crate) fn is_on_subdomain(&self) -> bool {
+        self.requested_host
+            .as_ref()
+            .is_some_and(|host| host.subdomain().is_some())
+    }
+    pub(crate) fn with_requested_host(self, requested_host: RequestedHost) -> Self {
+        self.with_maybe_requested_host(Some(requested_host))
+    }
+    pub(crate) fn with_maybe_requested_host(self, requested_host: Option<RequestedHost>) -> Self {
+        self.update(|mut params| {
+            params.requested_host = requested_host;
             params
         })
     }
@@ -535,38 +609,71 @@ impl RustdocParams {
 
 /// URL & path generation for the given params.
 impl RustdocParams {
+    /// `path` on the apex domain (`subdomain = None`) or on the given crate subdomain.
+    ///
+    /// Relative when it's the origin of the current request.
+    fn url(&self, subdomain: Option<&str>, path: String) -> EscapedURI {
+        match &self.requested_host {
+            Some(host) => host.url(subdomain, path),
+            // shortcut: without request host we can only generate paths, which is only correct
+            // for apex links from apex pages. Pass the host in when such params link cross-origin.
+            None => EscapedURI::from_path(path),
+        }
+    }
+
+    fn apex_url(&self, path: String) -> EscapedURI {
+        self.url(None, path)
+    }
+
+    /// URL for crate-scoped routes that exist on both origins:
+    /// `{prefix}/{name}/{version}/{rest}` on the apex, `{prefix}/{version}/{rest}` on the crate subdomain.
+    fn crate_scoped_url(&self, prefix: &str, rest: &str) -> EscapedURI {
+        // apex pages never link to subdomains, subdomain pages stay on subdomains.
+        if self.is_on_subdomain() {
+            // hostnames can't contain `_`, and crate names are unique regardless of `-` vs `_`.
+            self.url(
+                Some(&self.name.as_str().replace('_', "-")),
+                format!("{prefix}/{}/{rest}", self.req_version),
+            )
+        } else {
+            self.apex_url(format!(
+                "{prefix}/{}/{}/{rest}",
+                self.name, self.req_version
+            ))
+        }
+    }
+
     pub(crate) fn rustdoc_url(&self) -> EscapedURI {
-        generate_rustdoc_url(&self.name, &self.req_version, &self.path_for_rustdoc_url())
+        self.crate_scoped_url("", &self.path_for_rustdoc_url())
     }
 
     pub(crate) fn crate_details_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!("/crate/{}/{}", self.name, self.req_version))
+        self.apex_url(format!("/crate/{}/{}", self.name, self.req_version))
     }
 
     pub(crate) fn platforms_partial_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!(
-            "/crate/{}/{}/menus/platforms/{}",
-            self.name,
-            self.req_version,
-            self.path_for_rustdoc_url_for_partials()
-        ))
+        self.crate_scoped_url(
+            "/crate",
+            &format!(
+                "menus/platforms/{}",
+                self.path_for_rustdoc_url_for_partials()
+            ),
+        )
     }
 
     pub(crate) fn crate_details_partial_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!(
-            "/crate/{}/{}/menus/details/{}",
-            self.name,
-            self.req_version,
-            self.path_for_rustdoc_url_for_partials()
-        ))
+        self.crate_scoped_url(
+            "/crate",
+            &format!("menus/details/{}", self.path_for_rustdoc_url_for_partials()),
+        )
     }
 
     pub(crate) fn builds_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!("/crate/{}/{}/builds", self.name, self.req_version))
+        self.apex_url(format!("/crate/{}/{}/builds", self.name, self.req_version))
     }
 
     pub(crate) fn build_status_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!(
+        self.apex_url(format!(
             "/crate/{}/{}/status.json",
             self.name, self.req_version
         ))
@@ -580,11 +687,11 @@ impl RustdocParams {
             path.push_str(filename);
         }
 
-        EscapedURI::from_path(path)
+        self.apex_url(path)
     }
 
     pub(crate) fn zip_download_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!(
+        self.apex_url(format!(
             "/crate/{}/{}/download",
             self.name, self.req_version
         ))
@@ -611,11 +718,11 @@ impl RustdocParams {
             path.push_str(&format!(".{}", wanted_compression.file_extension()));
         }
 
-        EscapedURI::from_path(path)
+        self.apex_url(path)
     }
 
     pub(crate) fn features_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!(
+        self.apex_url(format!(
             "/crate/{}/{}/features",
             self.name, self.req_version
         ))
@@ -630,19 +737,17 @@ impl RustdocParams {
         } else {
             ""
         };
-        EscapedURI::from_path(format!(
+        self.apex_url(format!(
             "/crate/{}/{}/source/{}",
             self.name, self.req_version, inner_path
         ))
     }
 
     pub(crate) fn target_redirect_url(&self) -> EscapedURI {
-        EscapedURI::from_path(format!(
-            "/crate/{}/{}/target-redirect/{}",
-            self.name,
-            self.req_version,
-            self.path_for_rustdoc_url(),
-        ))
+        self.crate_scoped_url(
+            "/crate",
+            &format!("target-redirect/{}", self.path_for_rustdoc_url()),
+        )
     }
 
     /// generate a potential storage path where to find the file that is described by these params.
@@ -752,10 +857,6 @@ fn get_file_extension(path: &str) -> Option<&str> {
             Some(ext)
         }
     })
-}
-
-fn generate_rustdoc_url(name: &KrateName, version: &ReqVersion, path: &str) -> EscapedURI {
-    EscapedURI::from_path(format!("/{}/{}/{}", name, version, path))
 }
 
 fn generate_rustdoc_path_for_url(
@@ -910,7 +1011,9 @@ mod tests {
     use super::*;
     use crate::testing::{AxumResponseTestExt, AxumRouterTestExt};
     use axum::{Router, routing::get};
+    use docs_rs_headers::X_FORWARDED_HOST;
     use docs_rs_types::{Version, testing::V1};
+    use http::header::HOST;
     use test_case::test_case;
 
     const KRATE: KrateName = KrateName::from_static("krate");
@@ -1056,6 +1159,106 @@ mod tests {
         let res = app.get(&path).await?;
         assert!(res.status().is_success());
         assert_eq!(res.text().await?, format!("{:?}", expected));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_extract_rustdoc_params_from_request_uses_subdomain_name() -> anyhow::Result<()> {
+        let expected = RustdocParams::new(KRATE)
+            .try_with_req_version("1.2.3")?
+            .try_with_original_uri(format!("/1.2.3/{OTHER_TARGET}/some/path/to/a/file.html"))?
+            .with_doc_target(OTHER_TARGET)
+            .with_inner_path("some/path/to/a/file.html")
+            .with_requested_host(RequestedHost::test("krate.docs.rs"))
+            .with_page_kind(PageKind::Rustdoc);
+
+        let app = Router::new().route(
+            "/{version}/{target}/{*path}",
+            get(|params: RustdocParams| async move {
+                format!("{:?}", params.with_page_kind(PageKind::Rustdoc))
+            }),
+        );
+
+        let res = app
+            .get_with_headers(
+                "/1.2.3/x86_64-pc-windows-msvc/some/path/to/a/file.html",
+                |h| {
+                    h.insert(HOST, "krate.docs.rs".parse().unwrap());
+                },
+            )
+            .await?;
+
+        assert!(res.status().is_success());
+        assert_eq!(res.text().await?, format!("{:?}", expected));
+
+        Ok(())
+    }
+
+    #[test_case("dummy-dash.docs.rs", "/latest/dummy_dash/"; "same crate stays relative")]
+    #[test_case("other.docs.rs", "https://dummy-dash.docs.rs/latest/dummy_dash/"; "other crate")]
+    fn subdomain_label_uses_dashes(host: &'static str, expected: &str) {
+        let params = RustdocParams::new(KrateName::from_static("dummy_dash"))
+            .with_req_version(ReqVersion::Latest)
+            .with_target_name("dummy_dash")
+            .with_requested_host(RequestedHost::test(host));
+        assert_eq!(params.rustdoc_url(), expected);
+    }
+
+    #[tokio::test]
+    async fn test_extract_rustdoc_params_from_request_uses_forwarded_origin() -> anyhow::Result<()>
+    {
+        let expected = RustdocParams::new(KRATE)
+            .try_with_req_version("1.2.3")?
+            .try_with_original_uri(format!("/1.2.3/{OTHER_TARGET}/some/path/to/a/file.html"))?
+            .with_doc_target(OTHER_TARGET)
+            .with_inner_path("some/path/to/a/file.html")
+            .with_requested_host(RequestedHost::test("krate.docs.rs:8443"))
+            .with_page_kind(PageKind::Rustdoc);
+
+        let app = Router::new().route(
+            "/{version}/{target}/{*path}",
+            get(|params: RustdocParams| async move {
+                format!("{:?}", params.with_page_kind(PageKind::Rustdoc))
+            }),
+        );
+
+        let res = app
+            .get_with_headers(
+                "/1.2.3/x86_64-pc-windows-msvc/some/path/to/a/file.html",
+                |h| {
+                    h.insert(HOST, "internal.docs.rs:3000".parse().unwrap());
+                    h.insert(&X_FORWARDED_HOST, "krate.docs.rs:8443".parse().unwrap());
+                },
+            )
+            .await?;
+
+        assert!(res.status().is_success());
+        assert_eq!(res.text().await?, format!("{:?}", expected));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_extract_rustdoc_params_from_request_treats_nested_subdomain_as_apex()
+    -> anyhow::Result<()> {
+        let app = Router::new().route(
+            "/{version}/{target}/{*path}",
+            get(|params: RustdocParams| async move {
+                format!("{:?}", params.with_page_kind(PageKind::Rustdoc))
+            }),
+        );
+
+        let res = app
+            .get_with_headers(
+                "/1.2.3/x86_64-pc-windows-msvc/some/path/to/a/file.html",
+                |h| {
+                    h.insert(HOST, "foo.bar.docs.rs".parse().unwrap());
+                },
+            )
+            .await?;
+
+        assert_eq!(res.status(), http::StatusCode::BAD_REQUEST);
 
         Ok(())
     }

@@ -1,6 +1,7 @@
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
 {%- if abnormalities.len() >= 1 -%}
     <li class="pure-menu-item">
-        <a href="/-/status/" class="pure-menu-link warn">
+        <a href="{{ requested_host.absolute_apex_url("/-/status/") }}" class="pure-menu-link warn">
             {{- crate::icons::IconTriangleExclamation.render_solid(false, false, "") }}
         </a>
     </li>

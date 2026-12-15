@@ -2,8 +2,8 @@ use crate::{
     cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
     error::AxumNope,
     handlers::{
-        about, build_details, build_status, builds, crate_details, features, health, releases,
-        rustdoc, sitemap, source,
+        StorageChangeDetection, about, build_details, build_status, builds, crate_details,
+        features, health, releases, rustdoc, sitemap, source,
         statics::{build_static_router, static_root_dir},
         status,
     },
@@ -11,7 +11,6 @@ use crate::{
     state::AppState,
 };
 use anyhow::Result;
-use askama::Template;
 use axum::{
     Extension, Router as AxumRouter,
     extract::{Request as AxumHttpRequest, State},
@@ -25,7 +24,7 @@ use std::{convert::Infallible, sync::Arc};
 use tracing::{debug, instrument};
 
 pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
-const LLMS_TXT: &str = include_str!("../templates/core/llms.md");
+const LLMS_TXT: &str = include_str!("../../templates/core/llms.md");
 
 const INTERNAL_PREFIXES: &[&str] = &["-", "about", "crate", "releases", "sitemap.xml"];
 
@@ -48,7 +47,10 @@ where
 }
 
 #[instrument(skip_all)]
-fn get_internal<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
+pub(crate) fn get_internal<H, T, S>(
+    metrics: &Arc<WebMetrics>,
+    handler: H,
+) -> MethodRouter<S, Infallible>
 where
     H: AxumHandler<T, S>,
     T: 'static,
@@ -78,7 +80,10 @@ where
 }
 
 #[instrument(skip_all)]
-fn get_rustdoc<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
+pub(crate) fn get_rustdoc<H, T, S>(
+    metrics: &Arc<WebMetrics>,
+    handler: H,
+) -> MethodRouter<S, Infallible>
 where
     H: AxumHandler<T, S>,
     T: 'static,
@@ -123,7 +128,7 @@ pub(crate) fn cached_static_redirect(uri: &str) -> impl IntoResponse {
     )
 }
 
-pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<AppState>> {
+pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<AppState>> {
     // hint for naming axum routes:
     // when routes overlap, the route parameters at the same position
     // have to use the same name:
@@ -350,17 +355,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         )
         .route(
             "/-/storage-change-detection.html",
-            get_internal(metrics, || async {
-                #[derive(Template)]
-                #[template(path = "storage-change-detection.html")]
-                #[derive(Debug, Clone)]
-                struct StorageChangeDetection;
-                crate::impl_axum_webpage!(
-                    StorageChangeDetection,
-                    cache_policy = |_| CachePolicy::ForeverInCdnAndBrowser,
-                );
-                StorageChangeDetection
-            }),
+            get_internal(metrics, || async { StorageChangeDetection }),
         )
         .route_with_tsr(
             "/crate/{name}/{version}/download",
@@ -453,7 +448,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         .fallback(fallback))
 }
 
-async fn fallback() -> impl IntoResponse {
+pub(crate) async fn fallback() -> impl IntoResponse {
     AxumNope::ResourceNotFound
 }
 

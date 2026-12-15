@@ -59,6 +59,11 @@ pub struct Config {
     // This only affects pages that depend on invalidations to work.
     #[builder(default = true)]
     pub(crate) cache_invalidatable_responses: bool,
+
+    /// Only hosts directly below this domain are treated as crate subdomains,
+    /// so internal hostnames (health checks, `www.`) keep hitting the main router.
+    #[builder(default = crate::extractors::DEFAULT_APEX_DOMAIN.to_string())]
+    pub(crate) apex_domain: String,
 }
 
 use config_builder::State;
@@ -91,7 +96,8 @@ impl<S: State> ConfigBuilder<S> {
             )?)
             .maybe_cache_invalidatable_responses(maybe_env(
                 "DOCSRS_CACHE_INVALIDATEABLE_RESPONSES",
-            )?))
+            )?)
+            .maybe_apex_domain(maybe_env("DOCSRS_APEX_DOMAIN")?))
     }
 
     #[cfg(test)]

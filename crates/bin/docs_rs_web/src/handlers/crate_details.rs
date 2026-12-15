@@ -570,6 +570,7 @@ pub(crate) async fn get_crate_details_menu(
     let params = params.with_page_kind(PageKind::Rustdoc);
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
+        .into_exactly_named()
         .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
     let params = params.apply_matched_release(&matched_release);
 
@@ -625,9 +626,12 @@ pub(crate) async fn get_all_platforms_inner(
         params = params.with_page_kind(PageKind::Rustdoc);
     }
 
-    let matched_release = match_version(&mut conn, params.name(), params.req_version())
-        .await?
-        .into_exactly_named_or_else(|corrected_name, req_version| {
+    let matched_release = match_version(&mut conn, params.name(), params.req_version()).await?;
+    let matched_release = if params.is_on_subdomain() {
+        // the subdomain is always the dashed name, redirecting would loop.
+        matched_release.into_exactly_named()
+    } else {
+        matched_release.into_exactly_named_or_else(|corrected_name, req_version| {
             AxumNope::Redirect(
                 params
                     .clone()
@@ -637,7 +641,9 @@ pub(crate) async fn get_all_platforms_inner(
                 CachePolicy::NoCaching,
             )
         })?
-        .into_canonical_req_version_or_else(|confirmed_name, version| {
+    };
+    let matched_release =
+        matched_release.into_canonical_req_version_or_else(|confirmed_name, version| {
             let params = params
                 .clone()
                 .with_name(confirmed_name)

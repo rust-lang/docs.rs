@@ -4,8 +4,10 @@ use axum::{
     middleware::Next,
     response::Response as AxumResponse,
 };
-use axum_extra::headers::HeaderMapExt as _;
-use docs_rs_headers::{SURROGATE_CONTROL, SURROGATE_KEY, SurrogateKey, SurrogateKeys};
+use axum_extra::headers::{HeaderMapExt as _, Vary};
+use docs_rs_headers::{
+    SURROGATE_CONTROL, SURROGATE_KEY, SurrogateKey, SurrogateKeys, X_FORWARDED_HOST,
+};
 use http::{
     HeaderMap, HeaderValue, StatusCode,
     header::{CACHE_CONTROL, ETAG},
@@ -47,6 +49,12 @@ impl ResponseCacheHeaders {
         if let Some(surrogate_keys) = self.surrogate_keys {
             headers.typed_insert(surrogate_keys);
         }
+
+        // in the chain between the browser, CDN, shield POP and our origin, there
+        // will be different host/domain names used.
+        // For the cache (so on the edge POP and the shield POP), we only
+        // need X-Forwarded-Host to be part of the cache key, so we add it to the Vary header.
+        headers.typed_insert(Vary::from(X_FORWARDED_HOST.clone()));
     }
 }
 

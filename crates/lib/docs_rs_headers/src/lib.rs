@@ -1,11 +1,13 @@
 mod etag;
+mod forwarded_host;
 mod if_none_match;
 mod surrogate_key;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use etag::{ETagComputer, compute_etag};
-pub use headers::{Age, CacheControl, ETag, Header, HeaderMapExt, UserAgent};
+pub use forwarded_host::{X_FORWARDED_HOST, XForwardedHost};
+pub use headers::{Age, CacheControl, ETag, Header, HeaderMapExt, Host, UserAgent};
 pub use if_none_match::IfNoneMatch;
 pub use surrogate_key::{SURROGATE_KEY, SurrogateKey, SurrogateKeys};
 

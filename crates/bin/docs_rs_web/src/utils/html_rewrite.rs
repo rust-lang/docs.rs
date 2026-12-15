@@ -1,4 +1,5 @@
 use crate::{
+    extractors::RequestedHost,
     handlers::rustdoc::RustdocPage,
     metrics::WebMetrics,
     page::{
@@ -39,6 +40,7 @@ pub(crate) enum RustdocRewritingError {
 /// In practice, the output should always be valid UTF-8.
 #[instrument(skip_all, fields(memory_limit = max_allowed_memory_usage.as_u64()))]
 pub(crate) fn rewrite_rustdoc_html_stream<S>(
+    requested_host: RequestedHost,
     template_data: Arc<TemplateData>,
     mut source_stream: S,
     max_allowed_memory_usage: ByteSize,
@@ -72,7 +74,8 @@ where
                         let head_html = Head::new(&data).render().unwrap();
                         let vendored_html = Vendored.render().unwrap();
                         let body_html = Body.render().unwrap();
-                        let topbar_html = data.render().unwrap();
+                        let values = [("requested_host", &requested_host as &dyn std::any::Any)];
+                        let topbar_html = data.render_with_values(&values).unwrap();
 
                         // Before: <body> ... rustdoc content ... </body>
                         // After:

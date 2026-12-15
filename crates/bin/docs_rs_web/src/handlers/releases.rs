@@ -911,11 +911,11 @@ pub(crate) async fn build_queue_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page::web_page::AddCspNonce;
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
     };
+    use crate::{extractors::RequestedHost, page::web_page::AddCspNonce};
     use anyhow::Error;
     use docs_rs_database::releases::{
         finish_build, initialize_build, initialize_crate, initialize_release,
@@ -955,8 +955,10 @@ mod tests {
             show_length_warning: false,
             graph_urls: urls.clone(),
         };
-        let html =
-            kuchikiki::parse_html().one(page.render_with_csp_nonce("test-nonce".into()).unwrap());
+        let html = kuchikiki::parse_html().one(
+            page.render_with_request_context("test-nonce".into(), RequestedHost::test("docs.rs"))
+                .unwrap(),
+        );
         let frames: Vec<_> = html
             .select(".build-queue-metrics iframe")
             .unwrap()
@@ -1543,7 +1545,10 @@ mod tests {
         Ok(())
     }
 
-    async fn get_release_links(path: &str, web: &axum::Router) -> Result<Vec<String>, Error> {
+    async fn get_release_links(
+        path: &str,
+        web: &impl AxumRouterTestExt,
+    ) -> Result<Vec<String>, Error> {
         let response = web.get(path).await?;
         assert!(response.status().is_success());
 
@@ -2094,8 +2099,10 @@ mod tests {
             }],
         };
 
-        let html =
-            kuchikiki::parse_html().one(page.render_with_csp_nonce("test-nonce".into()).unwrap());
+        let html = kuchikiki::parse_html().one(
+            page.render_with_request_context("test-nonce".into(), RequestedHost::test("docs.rs"))
+                .unwrap(),
+        );
         let description_element = html
             .select_first(".recent-releases-container .description")
             .expect("missing release description");
@@ -2422,7 +2429,7 @@ mod tests {
 
             async fn inner(
                 registry: &TestRegistry,
-                web: &axum::Router,
+                web: &impl AxumRouterTestExt,
                 krate: &str,
             ) -> Result<(), anyhow::Error> {
                 registry
