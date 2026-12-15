@@ -477,6 +477,8 @@ impl DatabaseSubcommand {
                 .fetch(&mut *list_conn);
 
                 stream
+                    // on Ctrl+C, finish the releases in progress but don't start new ones.
+                    .take_until(tokio::signal::ctrl_c())
                     .err_into::<anyhow::Error>()
                     .try_for_each_concurrent(concurrency, |row| async move {
                         let mut conn = pool.get_async().await?;
