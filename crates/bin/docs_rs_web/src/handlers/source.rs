@@ -1,12 +1,11 @@
 use crate::{
     Config,
-    cache::{CachePolicy, STATIC_ASSET_CACHE_POLICY},
+    cache::CachePolicy,
     error::{AxumNope, AxumResult},
     extractors::{
         DbConnection,
         rustdoc::{PageKind, RustdocParams},
     },
-    file::StreamingFile,
     impl_axum_webpage,
     match_release::match_version,
     metadata::MetaData,
@@ -17,8 +16,6 @@ use crate::{
 use anyhow::{Context as _, Result};
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use axum_extra::TypedHeader;
-use docs_rs_headers::IfNoneMatch;
 use docs_rs_storage::{AsyncStorage, FolderEntry, PathNotFoundError, source_archive_path};
 use docs_rs_types::{BuildId, KrateName, Version};
 use futures_util::TryStreamExt as _;
@@ -64,6 +61,7 @@ struct SourcePage {
     file_content: Option<String>,
     is_file_too_large: bool,
     is_file_empty: bool,
+    is_file_binary: bool,
     is_latest_url: bool,
     params: RustdocParams,
 }
@@ -95,7 +93,6 @@ pub(crate) async fn source_browser_handler(
     State(storage): State<Arc<AsyncStorage>>,
     State(config): State<Arc<Config>>,
     mut conn: DbConnection,
-    if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AxumResult<impl IntoResponse> {
     let params = params.with_page_kind(PageKind::Source);
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
@@ -175,50 +172,44 @@ pub(crate) async fn source_browser_handler(
 
     let mut is_file_too_large = false;
     let mut is_file_empty = false;
+    let mut is_file_binary = false;
 
     let (file, file_content) = if let Some(stream) = stream {
-        let is_text = stream.mime.type_() == mime::TEXT || stream.mime == mime::APPLICATION_JSON;
-        if !is_text {
-            // if the file isn't text, serve it directly to the client
-            let mut response = StreamingFile(stream)
-                .into_response(if_none_match.as_deref(), STATIC_ASSET_CACHE_POLICY);
-            response
-                .extensions_mut()
-                .insert(cache_policy(is_latest_url, matched_release.name));
-            return Ok((search_indexing, response).into_response());
-        } else {
-            let max_file_size = storage.config().max_file_size_for(&stream.path);
+        let max_file_size = storage.config().max_file_size_for(&stream.path);
 
-            // otherwise we'll now download the content to render it into our template.
-            match stream.materialize(max_file_size).await {
-                Ok(blob) if blob.content.is_empty() => {
-                    is_file_empty = true;
-                    (None, None)
-                }
-                Ok(blob) => {
+        // download the content to render it into our template.
+        match stream.materialize(max_file_size).await {
+            Ok(blob) if blob.content.is_empty() => {
+                is_file_empty = true;
+                (None, None)
+            }
+            Ok(blob) => match String::from_utf8(blob.content.into()) {
+                // NUL is valid UTF-8, but only shows up in binary files
+                Ok(content) if !content.contains('\0') => {
                     let path = blob
                         .path
                         .rsplit_once('/')
                         .map(|(_, path)| path)
                         .unwrap_or(&blob.path);
-                    (
-                        Some(FolderEntry::from_path(path)),
-                        Some(String::from_utf8_lossy(&blob.content).to_string()),
-                    )
+                    (Some(FolderEntry::from_path(path)), Some(content))
                 }
-                Err(err)
-                    // if file is too large, set is_file_too_large to true
-                    if err.downcast_ref::<std::io::Error>().is_some_and(|err| {
-                        err.get_ref()
-                            .map(|err| err.is::<docs_rs_storage::SizeLimitReached>())
-                            .unwrap_or(false)
-                    }) =>
-                {
-                    is_file_too_large = true;
+                _ => {
+                    is_file_binary = true;
                     (None, None)
                 }
-                Err(err) => return Err(err.into()),
+            },
+            Err(err)
+                // if file is too large, set is_file_too_large to true
+                if err.downcast_ref::<std::io::Error>().is_some_and(|err| {
+                    err.get_ref()
+                        .map(|err| err.is::<docs_rs_storage::SizeLimitReached>())
+                        .unwrap_or(false)
+                }) =>
+            {
+                is_file_too_large = true;
+                (None, None)
             }
+            Err(err) => return Err(err.into()),
         }
     } else {
         (None, None)
@@ -234,6 +225,7 @@ pub(crate) async fn source_browser_handler(
             file_content,
             is_file_too_large,
             is_file_empty,
+            is_file_binary,
             is_latest_url,
             params,
         },
@@ -251,12 +243,10 @@ mod tests {
         },
     };
     use anyhow::Result;
-    use axum_extra::headers::{ContentType, ETag, HeaderMapExt as _};
-    use docs_rs_headers::IfNoneMatch;
+    use axum_extra::headers::{ContentType, HeaderMapExt as _};
     use docs_rs_storage::StorageKind;
     use docs_rs_types::{ByteSize, KrateName};
     use kuchikiki::traits::TendrilSink;
-    use mime::APPLICATION_PDF;
     use reqwest::StatusCode;
     use std::str::FromStr as _;
     use test_case::test_case;
@@ -273,7 +263,7 @@ mod tests {
             .collect()
     }
 
-    #[test_case("序.pdf", "%E5%BA%8F.pdf"; "utf8 path")]
+    #[test_case("序.txt", "%E5%BA%8F.txt"; "utf8 path")]
     #[test_case(
         "templates/_base_/src-tauri/capabilities/%(v2)%default.json.lte",
         "templates/_base_/src-tauri/capabilities/%25(v2)%25default.json.lte";
@@ -331,27 +321,24 @@ mod tests {
         });
     }
 
-    #[test]
-    fn fetch_binary() {
-        async_wrapper(|env| async move {
+    #[test_case(b"some_random_content\xff"; "invalid utf8")]
+    #[test_case(b"some_random_content\0"; "nul byte")]
+    fn fetch_binary(content: &'static [u8]) {
+        async_wrapper(move |env| async move {
             env.fake_release()
                 .await
                 .name("fake")
                 .version("0.1.0")
-                .source_file("some_file.pdf", b"some_random_content")
+                .source_file("some_file.pdf", content)
                 .create()
                 .await?;
             let web = env.web_app().await;
 
-            const URL: &str = "/crate/fake/0.1.0/source/some_file.pdf";
-
-            // first request, uncached
-            let response = web.get(URL).await?;
+            let response = web.get("/crate/fake/0.1.0/source/some_file.pdf").await?;
             assert!(response.status().is_success());
-            let headers = response.headers();
             assert_eq!(
-                headers.typed_get::<ContentType>().unwrap(),
-                APPLICATION_PDF.into(),
+                response.headers().typed_get::<ContentType>().unwrap(),
+                ContentType::from(mime::TEXT_HTML_UTF_8),
             );
             response.assert_cache_control(
                 CachePolicy::ForeverInCdnAndStaleInBrowser(
@@ -360,23 +347,9 @@ mod tests {
                 env.config(),
             );
 
-            let etag: ETag = headers.typed_get().unwrap();
-
-            assert!(response.text().await?.contains("some_random_content"));
-
-            let response = web
-                .get_with_headers(URL, |headers| {
-                    headers.typed_insert(IfNoneMatch::from(etag));
-                })
-                .await?;
-            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-
-            web.get("/crate/fake/latest/source/some_file.pdf")
-                .await?
-                .assert_cache_control(
-                    CachePolicy::ForeverInCdn(KrateName::from_str("fake").unwrap().into()),
-                    env.config(),
-                );
+            let body = response.text().await?;
+            assert!(body.contains("This file is binary and can't be displayed."));
+            assert!(!body.contains("some_random_content"));
 
             Ok(())
         });
