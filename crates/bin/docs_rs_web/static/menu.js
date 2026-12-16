@@ -1,5 +1,42 @@
 // Allow menus to be opened and used by keyboard.
 (function() {
+    function setupDocsrsClipboardCopyButton() {
+        const clipboard = document.getElementById("clipboard");
+        if (clipboard) {
+            let resetClipboardTimeout = null;
+            const resetClipboardIcon = clipboard.innerHTML;
+
+            clipboard.addEventListener("click", () => {
+                const metadata = JSON.parse(document.getElementById("crate-metadata").innerText);
+
+                const temporaryInput = document.createElement("input");
+                temporaryInput.type = "text";
+                temporaryInput.value = `${metadata.name} = "${metadata.version}"`;
+
+                document.body.append(temporaryInput);
+                temporaryInput.select();
+                document.execCommand("copy");
+                temporaryInput.remove();
+
+                clipboard.textContent = "✓";
+                if (resetClipboardTimeout !== null) {
+                    clearTimeout(resetClipboardTimeout);
+                }
+                resetClipboardTimeout = setTimeout(() => {
+                    resetClipboardTimeout = null;
+                    clipboard.innerHTML = resetClipboardIcon;
+                }, 1000);
+            });
+        }
+
+        for (const e of document.querySelectorAll("a[data-fragment=\"retain\"]")) {
+            e.addEventListener("mouseover", () => {
+                e.hash = document.location.hash;
+            });
+        }
+    }
+    setupDocsrsClipboardCopyButton();
+
     const updateMenuPositionForSubMenu = currentMenuSupplier => {
         const currentMenu = currentMenuSupplier();
         const subMenu = currentMenu?.getElementsByClassName("pure-menu-children")?.[0];
@@ -25,6 +62,9 @@
         const url = listElem.dataset.url;
         try {
             const response = await fetch(url);
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
             listElem.innerHTML = await response.text();
         } catch (ex) {
             console.error(`Failed to load ${msg}: ${ex}`);
@@ -79,13 +119,14 @@
         newMenu.classList.add("pure-menu-active");
         backdrop.style.display = "block";
 
-        if (newMenu.querySelector("#releases-list")) {
+        if (newMenu.querySelector("#crate-details-menu")) {
             loadAjaxMenu(
                 newMenu,
-                "releases-list",
-                "release list",
-            );
-
+                "crate-details-menu",
+                "crate details",
+            ).then(() => {
+                setupDocsrsClipboardCopyButton();
+            });
         } else if (newMenu.querySelector("#platforms")) {
             loadAjaxMenu(
                 newMenu,
@@ -95,9 +136,6 @@
         }
     }
     function menuOnClick(e) {
-        if (this.getAttribute("href") !== "#") {
-            return;
-        }
         if (this.parentNode === currentMenu) {
             closeMenu();
             this.blur();
@@ -305,11 +343,12 @@
     document.documentElement.addEventListener("keydown", menuKeyDown);
     document.documentElement.addEventListener("keydown", ev => {
         if (ev.key === "y" && ev.target.tagName !== "INPUT") {
-            const permalink = document.getElementById("permalink");
-            if (document.location.hash !== "") {
-                permalink.href += document.location.hash;
+            // from the metadata, the dropdown with `#permalink` is lazy-loaded
+            const metadata = document.getElementById("crate-metadata");
+            const permalink = metadata && JSON.parse(metadata.innerText).permalink;
+            if (permalink) {
+                history.replaceState({}, null, permalink + document.location.hash);
             }
-            history.replaceState({}, null, permalink.href);
         }
     });
 

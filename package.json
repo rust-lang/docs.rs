@@ -1,9 +1,9 @@
 {
   "name": "deps",
   "dependencies": {
-    "browser-ui-test": "^0.25.0"
+    "browser-ui-test": "^0.26.0"
   },
   "overrides": {
-    "puppeteer": "25.12.0"
+    "puppeteer": "26.1.0"
   }
 }

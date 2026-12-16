@@ -6,6 +6,7 @@ pub mod index_watcher;
 mod metrics;
 mod rebuilds;
 mod service_metrics;
+mod statistics;
 mod subscriber;
 #[cfg(test)]
 mod testing;
@@ -25,27 +26,23 @@ use docs_rs_context::Context;
 use docs_rs_utils::start_async_cron;
 use std::{sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
-use tracing::{debug, error, info, trace};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, trace, warn};
 
 /// main index-watcher / subscriber loop.
 /// mostly wraps either the git index watcher loop, or the sqs subscriber loop.
 /// Only here so unexpected errors lead to a sentry report & restart instead of
 /// the daemon / watcher just stopping.
-pub async fn watch(config: &Config, context: &Context) {
+pub async fn watch(config: &Config, context: &Context, shutdown_token: &CancellationToken) {
     let metrics = WatcherMetrics::new(context.meter_provider());
 
-    // NOTE: for now we don't have a graceful shutdown.
-    // Since we currently always lock the queue & builds before deploys, that's
-    // not a problem.
-    // But I assume with the new AWS infra we need to solve this at some point so we don't loose
-    // events.
-
-    loop {
+    while !shutdown_token.is_cancelled() {
         if config.crates_io_events_active() {
-            if let Err(err) = crate::subscriber::run_sqs_subscriber(config, context, &metrics).await
+            if let Err(err) =
+                subscriber::run_sqs_subscriber(config, context, &metrics, shutdown_token).await
             {
                 error!(?err, "unexpected error watching SQS, will retry");
-                time::sleep(Duration::from_secs(10)).await;
+                sleep_unless_cancelled(Duration::from_secs(10), shutdown_token).await;
             }
         } else {
             // intermediate mode:
@@ -54,12 +51,12 @@ pub async fn watch(config: &Config, context: &Context) {
             //
             // We don't retry on unespected SQS errors yet.
 
-            let registry_watcher = crate::watch_registry(config, context, &metrics);
+            let registry_watcher = watch_registry(config, context, &metrics, shutdown_token);
             tokio::pin!(registry_watcher);
 
             let registry_result = tokio::select! {
                 result = &mut registry_watcher => result,
-                sqs_result = crate::subscriber::run_sqs_subscriber(config, context, &metrics) => {
+                sqs_result = subscriber::run_sqs_subscriber(config, context, &metrics, shutdown_token) => {
                     // Unexpected SQS errors stop the test subscriber, but the registry watcher
                     // remains the authoritative source and must keep running.
                     if let Err(err) = sqs_result {
@@ -72,19 +69,29 @@ pub async fn watch(config: &Config, context: &Context) {
             if let Err(err) = registry_result {
                 // unexpected index watcher errors lead to a report & retry.
                 error!(?err, "unexpected error watching registry, will retry");
-                time::sleep(Duration::from_secs(10)).await;
+                sleep_unless_cancelled(Duration::from_secs(10), shutdown_token).await;
             }
         }
     }
 }
 
+async fn sleep_unless_cancelled(duration: Duration, shutdown_token: &CancellationToken) {
+    tokio::select! {
+        _ = shutdown_token.cancelled() => {},
+        _ = time::sleep(duration) => {},
+    }
+}
+
 /// Run the registry watcher
-/// NOTE: this should only be run once, otherwise crates would be added
-/// to the queue multiple times.
+/// Registry polling and consistency checks share a database lock.
+///
+/// Stops polling when `shutdown_token` is cancelled, letting an in-flight
+/// fetch finish (including committing the last seen reference) first.
 async fn watch_registry(
     config: &Config,
     context: &Context,
     metrics: &WatcherMetrics,
+    shutdown_token: &CancellationToken,
 ) -> Result<()> {
     let mut last_gc = Instant::now();
     let queue = context.build_queue()?;
@@ -94,32 +101,41 @@ async fn watch_registry(
             debug!("Queue is locked, skipping checking new crates");
         } else {
             debug!("Checking new crates");
-            let index = Index::from_config(config).await?;
+            let mut conn = context.pool()?.get_async().await?;
+            let mut index = Index::from_config(config, &mut conn).await?;
 
-            match get_new_crates(context, &index, config, metrics).await {
-                Ok(n) => debug!("{} crates added to queue", n),
-                Err(e) => {
-                    metrics.record_poll_error(EventSource::Git);
-                    error!(?e, "Failed to get new crates");
-                }
-            }
+            let (added, new_reference) =
+                get_new_crates(context, &mut index, config, metrics).await?;
+            debug!("{} crates added to queue", added);
 
             if last_gc.elapsed() >= *config.registry_gc_interval {
+                debug!("running `git gc`");
+
                 index.run_git_gc().await;
                 last_gc = Instant::now();
             }
+            index.set_last_seen_reference(new_reference).await?;
+            index.commit().await?;
         }
 
         Ok(())
     };
 
-    loop {
+    while !shutdown_token.is_cancelled() {
         if let Err(err) = fetch_from_registry().await {
             metrics.record_poll_error(EventSource::Git);
-            error!(?err, "Failed to get new crates");
+            // usually a transient GitHub timeout, fixed by the next poll.
+            // Longer outages are caught by the "no releases queued" monitor.
+            warn!(?err, "Failed to get new crates");
         }
-        time::sleep(*config.delay_between_registry_fetches).await;
+        tokio::select! {
+            _ = shutdown_token.cancelled() => {},
+            _ = time::sleep(*config.delay_between_registry_fetches) => {},
+        }
     }
+
+    info!("Registry watcher stopped");
+    Ok(())
 }
 
 pub async fn start_background_service_metric_collector(context: &Context) -> Result<()> {
@@ -143,11 +159,29 @@ pub async fn start_background_service_metric_collector(context: &Context) -> Res
     Ok(())
 }
 
+pub async fn start_background_statistics_collector(
+    config: Arc<Config>,
+    context: &Context,
+) -> Result<()> {
+    let pool = context.pool()?.clone();
+
+    start_async_cron("statistics collector", Duration::from_mins(5), move || {
+        let pool = pool.clone();
+        let config = config.clone();
+        async move {
+            let mut conn = pool.get_async().await?;
+            statistics::gather_documentation_statistics(&mut conn, &config).await
+        }
+    });
+
+    Ok(())
+}
+
 pub async fn start_background_queue_rebuild(config: Arc<Config>, context: &Context) -> Result<()> {
     let pool = context.pool()?.clone();
     let build_queue = context.build_queue()?.clone();
 
-    if config.max_queued_rebuilds.is_none() {
+    if config.max_queued_latest_rebuilds.is_none() && config.max_queued_old_rebuilds.is_none() {
         info!("rebuild config incomplete, skipping rebuild queueing");
         return Ok(());
     }

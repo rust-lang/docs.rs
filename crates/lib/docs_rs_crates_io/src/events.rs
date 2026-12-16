@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -130,7 +130,7 @@ pub struct Event<T> {
     /// Unique event identifier for deduplication and tracing.
     pub id: String,
     /// Timestamp when the event occurred.
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     /// The typed payload.
     #[serde(flatten)]
     pub change: T,
@@ -165,9 +165,7 @@ mod tests {
     fn event(change: IndexChangeV1) -> IndexChangeEventV1 {
         IndexChangeEventV1 {
             id: "evt_123".into(),
-            occurred_at: DateTime::parse_from_rfc3339("2026-05-22T12:34:56Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            occurred_at: "2026-05-22T12:34:56Z".parse().unwrap(),
             change,
         }
     }
@@ -295,9 +293,7 @@ mod tests {
 
         assert_eq!(
             event.occurred_at,
-            DateTime::parse_from_rfc3339("2026-05-22T12:34:56Z")
-                .unwrap()
-                .with_timezone(&Utc)
+            "2026-05-22T12:34:56Z".parse::<Timestamp>().unwrap()
         );
     }
 }

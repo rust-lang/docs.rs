@@ -9,22 +9,25 @@ use crate::{
     impl_axum_webpage,
     match_release::match_version,
     metrics::WebMetrics,
+    middleware::csp::Csp,
     page::templates::{RenderBrands, RenderRegular, RenderSolid, filters},
 };
 use anyhow::{Context as _, Result, anyhow};
 use askama::Template;
 use axum::{
+    Extension,
     extract::{Query, State},
     response::{IntoResponse, Response as AxumResponse},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as b64};
-use chrono::{DateTime, Utc};
 use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_CONTINUOUS, QueuedCrate};
+use docs_rs_database::service_config::{ConfigName, DocumentationStatistics, get_config};
 use docs_rs_registry_api::{self as registry_api, RegistryApi};
 use docs_rs_types::{Duration, KrateName, ReqVersion, Version};
 use docs_rs_uri::encode_url_path;
 use futures_util::stream::TryStreamExt;
 use http::StatusCode;
+use jiff::Timestamp;
 use serde::Deserialize;
 use sqlx::Row;
 use std::{
@@ -34,6 +37,7 @@ use std::{
 };
 use strum::IntoEnumIterator;
 use tracing::{error, trace, warn};
+use url::Url;
 
 /// Number of release in home page
 const RELEASES_IN_HOME: i64 = 15;
@@ -49,7 +53,8 @@ pub struct Release {
     pub(crate) description: Option<String>,
     pub(crate) target_name: Option<String>,
     pub(crate) rustdoc_status: bool,
-    pub(crate) build_time: Option<DateTime<Utc>>,
+    pub(crate) build_time: Option<Timestamp>,
+    pub(crate) release_time: Option<Timestamp>,
     pub(crate) stars: i32,
     pub(crate) has_unyanked_releases: Option<bool>,
 }
@@ -60,6 +65,30 @@ impl Release {
             .with_req_version(self.version.clone())
             .with_maybe_target_name(self.target_name.clone())
     }
+
+    fn time_info(&self, ty: &ReleaseType) -> Option<TimeInfo> {
+        let build_time = self.build_time.map(|time| TimeInfo {
+            time,
+            label: "Docs built",
+        });
+        let release_time = self.release_time.map(|time| TimeInfo {
+            time,
+            label: "Published",
+        });
+
+        // return preferred timestamp, falling back to other one if it's empty
+        if ty.prefer_doc_build_time() {
+            build_time.or(release_time)
+        } else {
+            release_time.or(build_time)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimeInfo {
+    time: Timestamp,
+    label: &'static str,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -82,7 +111,7 @@ pub(crate) async fn get_releases(
 
     // WARNING: it is _crucial_ that this always be hard-coded and NEVER be user input
     let (ordering, filter_failed): (&'static str, _) = match order {
-        Order::ReleaseTime => ("release_build_status.last_build_time", false),
+        Order::ReleaseTime => ("releases.release_time", false),
         Order::GithubStars => ("repositories.stars", false),
         Order::RecentFailures => ("release_build_status.last_build_time", true),
         Order::FailuresByGithubStars => ("repositories.stars", true),
@@ -95,7 +124,8 @@ pub(crate) async fn get_releases(
             releases.target_name,
             releases.rustdoc_status,
             release_build_status.last_build_time,
-            repositories.stars
+            repositories.stars,
+            releases.release_time
         FROM crates
         {1}
         INNER JOIN release_build_status ON releases.id = release_build_status.rid
@@ -126,7 +156,12 @@ pub(crate) async fn get_releases(
             description: row.get(2),
             target_name: row.get(3),
             rustdoc_status: row.get::<Option<bool>, _>(4).unwrap_or(false),
-            build_time: row.get(5),
+            build_time: row
+                .get::<Option<jiff_sqlx::Timestamp>, _>(5)
+                .map(jiff_sqlx::Timestamp::to_jiff),
+            release_time: row
+                .get::<Option<jiff_sqlx::Timestamp>, _>(7)
+                .map(jiff_sqlx::Timestamp::to_jiff),
             stars: row.get::<Option<i32>, _>(6).unwrap_or(0),
             has_unyanked_releases: None,
         })
@@ -183,6 +218,7 @@ async fn get_search_results(
                releases.version as "version: Version",
                releases.description,
                release_build_status.last_build_time,
+               releases.release_time,
                releases.target_name,
                releases.rustdoc_status,
                repositories.stars as "stars?",
@@ -212,7 +248,8 @@ async fn get_search_results(
                 name: row.name,
                 version: row.version,
                 description: row.description,
-                build_time: row.last_build_time,
+                build_time: row.last_build_time.map(jiff_sqlx::Timestamp::to_jiff),
+                release_time: row.release_time.map(jiff_sqlx::Timestamp::to_jiff),
                 target_name: row.target_name,
                 rustdoc_status: row.rustdoc_status.unwrap_or(false),
                 stars: row.stars.unwrap_or(0),
@@ -257,6 +294,7 @@ async fn get_search_results(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HomePage {
     recent_releases: Vec<Release>,
+    documentation_statistics: Option<DocumentationStatistics>,
 }
 
 impl_axum_webpage! {
@@ -267,8 +305,13 @@ impl_axum_webpage! {
 pub(crate) async fn home_page(mut conn: DbConnection) -> AxumResult<impl IntoResponse> {
     let recent_releases =
         get_releases(&mut conn, 1, RELEASES_IN_HOME, Order::ReleaseTime, true).await?;
+    let documentation_statistics: Option<DocumentationStatistics> =
+        get_config(&mut conn, ConfigName::DocumentationStatistics).await?;
 
-    Ok(HomePage { recent_releases })
+    Ok(HomePage {
+        recent_releases,
+        documentation_statistics,
+    })
 }
 
 #[derive(Template)]
@@ -334,14 +377,33 @@ impl ReleaseType {
             Self::Search => "search",
         }
     }
+
+    /// Whether templates should show the build time of the release's docs instead of the release
+    /// time.
+    ///
+    /// By default, all pages show the release time instead of the docs build time
+    /// because rebuilds lead to confusing timestamps otherwise (e.g. a release is shown as 3min
+    /// ago after a rebuild even if the crate was not updated in months). The exception are the
+    /// pages that focus on doc build failures, there it makes sense to show the build times of the
+    /// failed builds.
+    fn prefer_doc_build_time(&self) -> bool {
+        match self {
+            ReleaseType::Recent | ReleaseType::Stars | ReleaseType::Search => false,
+            ReleaseType::RecentFailures | ReleaseType::Failures => true,
+        }
+    }
 }
 
 pub(crate) async fn releases_handler(
     conn: &mut sqlx::PgConnection,
     page: Option<i64>,
     release_type: ReleaseType,
+    max_page: i64,
 ) -> AxumResult<impl IntoResponse + use<>> {
     let page_number = page.unwrap_or(1);
+    if !(1..=max_page).contains(&page_number) {
+        return Err(AxumNope::ResourceNotFound);
+    }
 
     let (description, release_order, latest_only) = match release_type {
         ReleaseType::Recent => ("Recently uploaded crates", Order::ReleaseTime, false),
@@ -373,7 +435,7 @@ pub(crate) async fn releases_handler(
 
     // Show next and previous page buttons
     let (show_next_page, show_previous_page) = (
-        releases.len() == RELEASES_IN_RELEASES as usize,
+        page_number < max_page && releases.len() == RELEASES_IN_RELEASES as usize,
         page_number != 1,
     );
 
@@ -394,29 +456,57 @@ pub(crate) async fn releases_handler(
 pub(crate) async fn recent_releases_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
+    State(config): State<Arc<Config>>,
 ) -> AxumResult<impl IntoResponse> {
-    releases_handler(&mut conn, page.map(|p| p.0), ReleaseType::Recent).await
+    releases_handler(
+        &mut conn,
+        page.map(|p| p.0),
+        ReleaseType::Recent,
+        config.release_lists_max_page,
+    )
+    .await
 }
 
 pub(crate) async fn releases_by_stars_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
+    State(config): State<Arc<Config>>,
 ) -> AxumResult<impl IntoResponse> {
-    releases_handler(&mut conn, page.map(|p| p.0), ReleaseType::Stars).await
+    releases_handler(
+        &mut conn,
+        page.map(|p| p.0),
+        ReleaseType::Stars,
+        config.release_lists_max_page,
+    )
+    .await
 }
 
 pub(crate) async fn releases_recent_failures_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
+    State(config): State<Arc<Config>>,
 ) -> AxumResult<impl IntoResponse> {
-    releases_handler(&mut conn, page.map(|p| p.0), ReleaseType::RecentFailures).await
+    releases_handler(
+        &mut conn,
+        page.map(|p| p.0),
+        ReleaseType::RecentFailures,
+        config.release_lists_max_page,
+    )
+    .await
 }
 
 pub(crate) async fn releases_failures_by_stars_handler(
     page: Option<Path<i64>>,
     mut conn: DbConnection,
+    State(config): State<Arc<Config>>,
 ) -> AxumResult<impl IntoResponse> {
-    releases_handler(&mut conn, page.map(|p| p.0), ReleaseType::Failures).await
+    releases_handler(
+        &mut conn,
+        page.map(|p| p.0),
+        ReleaseType::Failures,
+        config.release_lists_max_page,
+    )
+    .await
 }
 
 pub(crate) async fn owner_handler(Path(owner): Path<String>) -> AxumResult<impl IntoResponse> {
@@ -749,7 +839,7 @@ pub(crate) async fn activity_handler(mut conn: DbConnection) -> AxumResult<impl 
         description: "Monthly release activity",
         dates: rows
             .iter()
-            .map(|row| row.date.format("%d %b").to_string())
+            .map(|row| row.date.to_jiff().strftime("%d %b").to_string())
             .collect(),
         counts: rows.iter().map(|rows| rows.counts).collect(),
         failures: rows.iter().map(|rows| rows.failures).collect(),
@@ -766,6 +856,7 @@ struct BuildQueuePage {
     in_progress_builds: Vec<InProgressBuild>,
     expand_rebuild_queue: bool,
     show_length_warning: bool,
+    graph_urls: Vec<Url>,
 }
 
 impl_axum_webpage! { BuildQueuePage }
@@ -784,7 +875,9 @@ pub(crate) struct BuildQueueParams {
 }
 
 pub(crate) async fn build_queue_handler(
+    State(config): State<Arc<Config>>,
     State(build_queue): State<Arc<AsyncBuildQueue>>,
+    Extension(csp): Extension<Arc<Csp>>,
     mut conn: DbConnection,
     Query(params): Query<BuildQueueParams>,
 ) -> AxumResult<impl IntoResponse> {
@@ -846,6 +939,10 @@ pub(crate) async fn build_queue_handler(
         }
     });
 
+    for url in &config.build_queue_graph_urls {
+        csp.allow_frame(url);
+    }
+
     Ok(BuildQueuePage {
         description: "crate documentation scheduled to build & deploy",
         queue,
@@ -853,6 +950,7 @@ pub(crate) async fn build_queue_handler(
         in_progress_builds,
         expand_rebuild_queue: params.expand.is_some(),
         show_length_warning,
+        graph_urls: config.build_queue_graph_urls.clone(),
     })
 }
 
@@ -865,21 +963,59 @@ mod tests {
         async_wrapper,
     };
     use anyhow::Error;
-    use chrono::{Duration, TimeZone};
     use docs_rs_database::releases::{
         finish_build, initialize_build, initialize_crate, initialize_release,
     };
+    use docs_rs_database::service_config::set_config;
     use docs_rs_registry_api::{CrateOwner, OwnerKind, SearchQuery, testing::TestRegistry};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
+    use docs_rs_types::timestamp;
     use docs_rs_types::{
         BuildStatus, SimpleBuildError,
         testing::{BAR, BAZ, FOO, V0_1, V1, V2, V3},
     };
+    use jiff::SignedDuration;
     use kuchikiki::traits::TendrilSink;
     use reqwest::StatusCode;
     use std::collections::HashSet;
     use std::str::FromStr;
     use test_case::test_case;
+
+    #[test_case(0)]
+    #[test_case(1)]
+    #[test_case(3)]
+    fn test_build_queue_optional_graphs(count: usize) {
+        let urls: Vec<url::Url> = (0..count)
+            .map(|index| {
+                format!("https://app.datadoghq.com/graph/embed?token={index}&legend=true")
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let mut page = BuildQueuePage {
+            description: "test",
+            queue: Vec::new(),
+            rebuild_queue: Vec::new(),
+            in_progress_builds: Vec::new(),
+            expand_rebuild_queue: false,
+            show_length_warning: false,
+            graph_urls: urls.clone(),
+        };
+        let html =
+            kuchikiki::parse_html().one(page.render_with_csp_nonce("test-nonce".into()).unwrap());
+        let frames: Vec<_> = html
+            .select(".build-queue-metrics iframe")
+            .unwrap()
+            .collect();
+        assert_eq!(frames.len(), count);
+        for (frame, url) in frames.iter().zip(&urls) {
+            assert_eq!(frame.attributes.borrow().get("src"), Some(url.as_str()));
+        }
+        assert_eq!(
+            html.select(".build-queue-layout").unwrap().count(),
+            usize::from(count > 0)
+        );
+    }
 
     #[test]
     fn test_release_list_with_incomplete_release_and_successful_build() {
@@ -893,15 +1029,27 @@ mod tests {
             finish_build(
                 &mut conn,
                 build_id,
-                "rustc-version",
+                &"rustc 1.0.0-nightly (blabla 2022-01-01)".parse()?,
                 "docs.rs 4.0.0",
                 BuildStatus::Success,
+                None,
                 None,
                 None,
                 None::<&SimpleBuildError>,
             )
             .await?;
 
+            // releases without a `release_time` are hidden when sorting by release time
+            let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
+            assert!(releases.is_empty());
+
+            // set a dummy release time so that can check the handling of the other empty fields
+            sqlx::query("UPDATE releases SET release_time = NOW() WHERE id = $1")
+                .bind(release_id.0)
+                .execute(&mut *conn)
+                .await?;
+
+            // the otherwise incomplete release is listed once it has a `release_time`
             let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
 
             assert_eq!(
@@ -958,7 +1106,7 @@ mod tests {
                 .builds(vec![
                     FakeBuild::default()
                         .build_status(BuildStatus::InProgress)
-                        .rustc_version("rustc (blabla 2022-01-01)")
+                        .rustc_version_date(2022, 1, 1)
                         .docsrs_version("docs.rs 4.0.0"),
                 ])
                 .create()
@@ -1407,7 +1555,7 @@ mod tests {
             .builds(vec![
                 FakeBuild::default()
                     .build_status(BuildStatus::InProgress)
-                    .rustc_version("rustc (blabla 2022-01-01)")
+                    .rustc_version_date(2022, 1, 1)
                     .docsrs_version("docs.rs 4.0.0"),
             ])
             .create()
@@ -1476,7 +1624,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
 
@@ -1485,14 +1633,14 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.2.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 20, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 20, 4, 33, 50))
                 .create()
                 .await?;
 
             env.fake_release()
                 .await
                 .name("crate_that_succeeded_without_github")
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1502,7 +1650,7 @@ mod tests {
                 .name("crate_that_failed_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1529,7 +1677,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
 
@@ -1538,14 +1686,14 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.2.0")
                 .github_stats("some/repo", 66, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 20, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 20, 4, 33, 50))
                 .create()
                 .await?;
 
             env.fake_release()
                 .await
                 .name("crate_that_succeeded_without_github")
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1555,7 +1703,7 @@ mod tests {
                 .name("crate_that_failed_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1578,7 +1726,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
             // make sure that crates get at most one release shown, so they don't crowd the page
@@ -1586,7 +1734,7 @@ mod tests {
                 .await
                 .name("crate_that_succeeded_with_github")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1594,7 +1742,7 @@ mod tests {
                 .await
                 .name("crate_that_failed")
                 .version("0.1.0")
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1617,7 +1765,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.1.0")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 4, 33, 50))
                 .create()
                 .await?;
             env.fake_release()
@@ -1625,7 +1773,7 @@ mod tests {
                 .name("crate_that_succeeded_with_github")
                 .version("0.2.0-rc")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 4, 16, 8, 33, 50).unwrap())
+                .release_time(timestamp(2020, 4, 16, 8, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1633,7 +1781,7 @@ mod tests {
                 .await
                 .name("crate_that_succeeded_with_github")
                 .github_stats("some/repo", 33, 22, 11)
-                .release_time(Utc.with_ymd_and_hms(2020, 5, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 5, 16, 4, 33, 50))
                 .version("0.2.0")
                 .create()
                 .await?;
@@ -1641,7 +1789,7 @@ mod tests {
                 .await
                 .name("crate_that_failed")
                 .version("0.1.0")
-                .release_time(Utc.with_ymd_and_hms(2020, 6, 16, 4, 33, 50).unwrap())
+                .release_time(timestamp(2020, 6, 16, 4, 33, 50))
                 .build_result_failed()
                 .create()
                 .await?;
@@ -1703,14 +1851,14 @@ mod tests {
             env.fake_release()
                 .await
                 .name("some_random_crate_yesterday")
-                .release_time(Utc::now() - Duration::try_days(1).unwrap())
+                .release_time(Timestamp::now() - SignedDuration::from_hours(24))
                 .create()
                 .await?;
             env.fake_release()
                 .await
                 .name("some_random_crate_that_failed_yesterday")
                 .build_result_failed()
-                .release_time(Utc::now() - Duration::try_days(1).unwrap())
+                .release_time(Timestamp::now() - SignedDuration::from_hours(24))
                 .create()
                 .await?;
 
@@ -1852,7 +2000,7 @@ mod tests {
                 .builds(vec![
                     FakeBuild::default()
                         .build_status(BuildStatus::InProgress)
-                        .rustc_version("rustc (blabla 2022-01-01)")
+                        .rustc_version_date(2022, 1, 1)
                         .docsrs_version("docs.rs 4.0.0"),
                 ])
                 .create()
@@ -1990,6 +2138,7 @@ mod tests {
     fn home_page_description_title_escapes_quotes() {
         let description = r#"A "quoted" crate description"#;
         let mut page = HomePage {
+            documentation_statistics: None,
             recent_releases: vec![Release {
                 name: FOO,
                 version: V1,
@@ -1997,6 +2146,7 @@ mod tests {
                 target_name: None,
                 rustdoc_status: true,
                 build_time: None,
+                release_time: None,
                 stars: 0,
                 has_unyanked_releases: Some(true),
             }],
@@ -2012,6 +2162,54 @@ mod tests {
             description_element.attributes.borrow().get("title"),
             Some(description),
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn home_page_shows_cached_documentation_statistics() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let mut conn = env.async_conn().await?;
+        set_config(
+            &mut conn,
+            ConfigName::DocumentationStatistics,
+            DocumentationStatistics::new_at(1_234_567_890, timestamp(2020, 1, 2, 3, 4, 5)),
+        )
+        .await?;
+        drop(conn);
+
+        let response = env.web_app().await.assert_success("/").await?;
+        let html = kuchikiki::parse_html().one(response.text().await?);
+        let statistics = html.select_first(".documentation-statistics").unwrap();
+        assert_eq!(
+            statistics.attributes.borrow().get("title"),
+            Some("Last updated: Jan 02, 2020"),
+        );
+        assert_eq!(
+            statistics
+                .as_node()
+                .select_first(".documentation-file-count")
+                .unwrap()
+                .text_contents(),
+            "1,234,567,890",
+        );
+        assert_eq!(
+            statistics
+                .as_node()
+                .select_first(".documentation-statistics-label")
+                .unwrap()
+                .text_contents(),
+            "Documentation files hosted",
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn home_page_without_documentation_statistics() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env.web_app().await.assert_success("/").await?;
+        let html = kuchikiki::parse_html().one(response.text().await?);
+        assert!(html.select_first(".documentation-statistics").is_err());
+        assert!(html.select_first(".landing-search-form").is_ok());
+        Ok(())
     }
 
     #[test]
@@ -2226,6 +2424,52 @@ mod tests {
 
             Ok(())
         });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn release_lists_respect_configured_page_limit() -> Result<()> {
+        let config = Config::builder()
+            .test_config()?
+            .release_lists_max_page(1)
+            .build();
+        let env = TestEnvironment::builder().config(config).build().await?;
+
+        for i in 0..RELEASES_IN_RELEASES {
+            env.fake_release()
+                .await
+                .name("paginated")
+                .version(format!("0.0.{i}"))
+                .create()
+                .await?;
+        }
+
+        let web = env.web_app().await;
+        let page = kuchikiki::parse_html().one(
+            web.assert_success("/releases/recent/1")
+                .await?
+                .text()
+                .await?,
+        );
+        assert_eq!(
+            page.select(".recent-releases-container > ul > li")
+                .unwrap()
+                .count(),
+            RELEASES_IN_RELEASES as usize
+        );
+        assert_eq!(page.select("div.pagination > a").unwrap().count(), 0);
+
+        for path in [
+            "/releases/recent/2",
+            "/releases/stars/2",
+            "/releases/recent-failures/2",
+            "/releases/failures/2",
+            "/releases/recent/0",
+            "/releases/recent/9223372036854775807",
+        ] {
+            web.assert_not_found(path).await?;
+        }
+
+        Ok(())
     }
 
     #[test]

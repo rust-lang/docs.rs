@@ -3,18 +3,19 @@ use clap::{Parser, Subcommand};
 use docs_rs_builder::{Config, RustwideBuilder, queue_builder};
 use docs_rs_config::AppConfig as _;
 use docs_rs_context::Context;
-use docs_rs_database::service_config::{ConfigName, get_config};
 use docs_rs_types::{KrateName, Version};
+use docs_rs_utils::install_shutdown_signal_handlers;
 use std::sync::Arc;
 use tokio::runtime;
 
 fn main() -> Result<()> {
-    let logging_config = docs_rs_logging::Config::from_environment()?;
-    docs_rs_rustwide::logging::init(logging_config.log_build_logs);
-    let _guard =
-        docs_rs_logging::init_with_config(&logging_config).context("error initializing logging")?;
+    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
 
-    if let Err(err) = CommandLine::parse().handle_args() {
+    let _guard = runtime
+        .block_on(docs_rs_logging::init_from_environment())
+        .context("error initializing logging")?;
+
+    if let Err(err) = CommandLine::parse().handle_args(&runtime) {
         eprintln!("error running builder: {:?}", err);
         drop(_guard);
         std::process::exit(1);
@@ -39,14 +40,16 @@ enum CommandLine {
     },
 }
 impl CommandLine {
-    fn handle_args(self) -> Result<()> {
-        let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
+    fn handle_args(self, runtime: &runtime::Runtime) -> Result<()> {
         let config = Arc::new(Config::from_environment()?);
+        docs_rs_rustwide::logging::init(config.log_build_logs);
+
         let ctx = runtime.block_on(async {
             Context::builder()
                 .with_runtime()
                 .await?
-                .with_meter_provider()?
+                .with_meter_provider()
+                .await?
                 .with_pool()
                 .await?
                 .with_storage()
@@ -62,7 +65,14 @@ impl CommandLine {
 
         match self {
             Self::Start => {
-                queue_builder(&ctx, &config, RustwideBuilder::init(config.clone(), &ctx)?)?;
+                // Only the long-running build server watches the shutdown token;
+                // one-off commands keep the default Ctrl-C behaviour.
+                // Installed before builder initialization, which can be slow.
+                let shutdown_token = install_shutdown_signal_handlers(ctx.runtime())?;
+                let builder = RustwideBuilder::init(config.clone(), &ctx)?;
+                if !shutdown_token.is_cancelled() {
+                    queue_builder(&ctx, &config, builder, &shutdown_token)?;
+                }
             }
             Self::Build { subcommand } => subcommand.handle_args(ctx, config)?,
         }
@@ -85,11 +95,7 @@ enum BuildSubcommand {
     },
 
     /// update the currently installed rustup toolchain
-    UpdateToolchain {
-        /// Update the toolchain only if no toolchain is currently installed
-        #[arg(name = "ONLY_FIRST_TIME", long = "only-first-time")]
-        only_first_time: bool,
-    },
+    UpdateToolchain,
 
     /// Adds essential files for the installed version of rustc
     AddEssentialFiles,
@@ -114,23 +120,7 @@ impl BuildSubcommand {
                     .context("Building documentation failed")?;
             }
 
-            Self::UpdateToolchain { only_first_time } => {
-                let rustc_version = ctx.runtime().block_on({
-                    let pool = ctx.pool()?;
-                    async move {
-                        let mut conn = pool
-                            .get_async()
-                            .await
-                            .context("failed to get a database connection")?;
-
-                        get_config::<String>(&mut conn, ConfigName::RustcVersion).await
-                    }
-                })?;
-                if only_first_time && rustc_version.is_some() {
-                    println!("update-toolchain was already called in the past, exiting");
-                    return Ok(());
-                }
-
+            Self::UpdateToolchain => {
                 rustwide_builder()?.update_toolchain_and_add_essential_files()?;
             }
 

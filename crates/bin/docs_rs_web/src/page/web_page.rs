@@ -19,12 +19,12 @@ macro_rules! impl_axum_webpage {
         $page:ty
         $(, status = $status:expr)?
         $(, content_type = $content_type:expr)?
-        $(, canonical_url = $canonical_url:expr)?
         $(, cache_policy  = $cache_policy:expr)?
         $(, cpu_intensive_rendering = $cpu_intensive_rendering:expr)?
         $(,)?
     ) => {
         impl $crate::page::web_page::AddCspNonce for $page {
+            #[tracing::instrument(skip_all, fields(template = std::any::type_name::<Self>()))]
             fn render_with_csp_nonce(&mut self, csp_nonce: String) -> askama::Result<String> {
                 let values: (&str, &dyn std::any::Any) = ("csp_nonce", &csp_nonce);
                 self.render_with_values(&values)
@@ -66,19 +66,6 @@ macro_rules! impl_axum_webpage {
                         (cache_policy)(&self)
                     });
                 )?
-
-                $(
-                    let canonical_url = {
-                        let canonical_url: fn(&Self) -> Option<docs_rs_headers::CanonicalUrl> = $canonical_url;
-                        (canonical_url)(&self)
-                    };
-                    if let Some(canonical_url) = canonical_url {
-                        use axum_extra::headers::HeaderMapExt;
-
-                        response.headers_mut().typed_insert(canonical_url);
-                    }
-                )?
-
 
                 response.extensions_mut().insert($crate::page::web_page::DelayedTemplateRender {
                     template: std::sync::Arc::new(Box::new(self)),

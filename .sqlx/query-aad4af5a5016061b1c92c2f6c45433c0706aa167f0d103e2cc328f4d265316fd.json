@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE compression_rels SET algorithm = $2 WHERE release = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aad4af5a5016061b1c92c2f6c45433c0706aa167f0d103e2cc328f4d265316fd"
+}

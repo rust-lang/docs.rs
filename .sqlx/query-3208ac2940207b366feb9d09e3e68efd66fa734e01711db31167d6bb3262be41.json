@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rustc_version as \"rustc_version: RustcVersion\" FROM essential_files ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rustc_version: RustcVersion",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "essential_files",
+            "name": "rustc_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3208ac2940207b366feb9d09e3e68efd66fa734e01711db31167d6bb3262be41"
+}

@@ -1,22 +1,12 @@
 use crate::Config;
 use anyhow::{Context as _, Result};
 use arc_swap::ArcSwapOption;
-use docs_rs_types::KrateName;
+use docs_rs_types::{KrateName, Version};
 use docs_rs_utils::spawn_blocking;
 use rustsec::advisory::Informational;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tracing::{error, info, instrument, warn};
-
-fn crate_query(name: &KrateName) -> rustsec::database::Query {
-    rustsec::database::Query::new()
-        .collection(rustsec::Collection::Crates)
-        .package_name(
-            name.as_str()
-                .parse()
-                .expect("will never fail because we use KrateName"),
-        )
-}
 
 /// and opened & loaded rustsec advisory db.
 ///
@@ -26,23 +16,59 @@ fn crate_query(name: &KrateName) -> rustsec::database::Query {
 pub struct RustsecDatabase(pub(crate) Arc<rustsec::Database>);
 
 impl RustsecDatabase {
-    /// Fetch the first unmaintained advisory that has not been withdrawn and
-    /// does not offer a patched version, matching crates.io.
-    ///
-    /// Returns `None` when the database has not loaded or no advisory matches.
-    #[instrument(skip(self), fields(krate = %name))]
-    pub fn find_unmaintained(&self, name: &KrateName) -> Option<&rustsec::Advisory> {
-        let query = crate_query(name).withdrawn(false).informational(true);
+    /// all non-withdrawn advisories affecting this version whose `informational` kind
+    /// (`None` = vulnerability) matches, ordered by id.
+    fn find<'a>(
+        &'a self,
+        name: &KrateName,
+        version: &Version,
+        matches: fn(Option<&Informational>) -> bool,
+    ) -> impl Iterator<Item = &'a rustsec::Advisory> + use<'a> {
+        let query = rustsec::database::Query::new()
+            .collection(rustsec::Collection::Crates)
+            .package_name(
+                name.as_str()
+                    .parse()
+                    .expect("will never fail because we use KrateName"),
+            )
+            .package_version(version.0.clone())
+            .withdrawn(false);
 
-        self.0
-            .query(&query)
-            .into_iter()
-            .filter(|advisory| {
-                advisory.metadata.informational == Some(Informational::Unmaintained)
-                    && advisory.versions.patched().is_empty()
-            })
-            // `min_by_key` instead of `find` so the order is deterministic
-            .min_by_key(|advisory| advisory.id())
+        let mut advisories = self.0.query(&query);
+        advisories.retain(|advisory| matches(advisory.metadata.informational.as_ref()));
+        advisories.sort_by_key(|advisory| advisory.id());
+        advisories.into_iter()
+    }
+
+    /// Fetch the first unmaintained advisory that affects the given version.
+    pub fn find_unmaintained(
+        &self,
+        name: &KrateName,
+        version: &Version,
+    ) -> Option<&rustsec::Advisory> {
+        self.find(name, version, |kind| {
+            kind == Some(&Informational::Unmaintained)
+        })
+        .next()
+    }
+
+    /// Fetch all unsound advisories that affect the given version.
+    pub fn find_unsound<'a>(
+        &'a self,
+        name: &KrateName,
+        version: &Version,
+    ) -> impl Iterator<Item = &'a rustsec::Advisory> + use<'a> {
+        self.find(name, version, |kind| kind == Some(&Informational::Unsound))
+    }
+
+    /// Fetch all vulnerabilities (non-informational advisories) that affect
+    /// the given version.
+    pub fn find_vulnerabilities<'a>(
+        &'a self,
+        name: &KrateName,
+        version: &Version,
+    ) -> impl Iterator<Item = &'a rustsec::Advisory> + use<'a> {
+        self.find(name, version, |kind| kind.is_none())
     }
 }
 
@@ -166,7 +192,7 @@ impl Drop for RustsecClient {
 mod tests {
     use super::*;
     use crate::testing::{advisory, database};
-    use docs_rs_types::testing::DUMMY;
+    use docs_rs_types::testing::{DUMMY, V0_1, V1, V2};
     use rustsec::VersionReq;
     use test_case::test_case;
 
@@ -179,7 +205,7 @@ mod tests {
         let database = database(advisories)?;
         assert_eq!(
             database
-                .find_unmaintained(&OWNED_ALLOC)
+                .find_unmaintained(&OWNED_ALLOC, &V1)
                 .map(|advisory| advisory.id().as_str()),
             expected
         );
@@ -195,7 +221,7 @@ mod tests {
         let database = database([inserted.clone()])?;
 
         let queried = database
-            .find_unmaintained(&OWNED_ALLOC)
+            .find_unmaintained(&OWNED_ALLOC, &V1)
             .expect("unmaintained advisory");
         assert_eq!(queried.id(), inserted.id());
         assert_eq!(queried.title(), "`owned-alloc` is unmaintained");
@@ -206,24 +232,50 @@ mod tests {
         Ok(())
     }
 
-    #[test_case(Some(Informational::Unmaintained), Some("2026-09-24"), None; "withdrawn")]
-    #[test_case(Some(Informational::Unmaintained), None, Some(VersionReq::parse(">= 1.0.0").unwrap()); "patched")]
-    #[test_case(None, None, None; "security advisory")]
-    #[test_case(Some(Informational::Unsound), None, None; "other informational")]
-    #[test_case(Some(Informational::Other("future-notice".to_string())), None, None; "unknown informational")]
+    #[test_case(Some(Informational::Unmaintained), Some("2026-09-24"); "withdrawn")]
+    #[test_case(None, None; "security advisory")]
+    #[test_case(Some(Informational::Unsound), None; "other informational")]
+    #[test_case(Some(Informational::Other("future-notice".to_string())), None; "unknown informational")]
     fn ignores_non_matching_advisory(
         informational: Option<Informational>,
         withdrawn: Option<&str>,
-        patched: Option<VersionReq>,
     ) -> Result<()> {
         assert_unmaintained(
             [advisory(&OWNED_ALLOC)
                 .maybe_informational(informational)
                 .maybe_withdrawn(withdrawn)
-                .maybe_patched(patched)
                 .build()],
             None,
         )
+    }
+
+    #[test_case(V0_1, true; "version below the unaffected range is unmaintained")]
+    #[test_case(V1, false; "first unaffected version is not unmaintained")]
+    #[test_case(V2, false; "later unaffected version is not unmaintained")]
+    fn respects_unaffected_versions(version: Version, expected: bool) -> Result<()> {
+        let database = database([advisory(&OWNED_ALLOC)
+            .informational(Informational::Unmaintained)
+            .unaffected(VersionReq::parse(">= 1.0.0").unwrap())
+            .build()])?;
+        assert_eq!(
+            database.find_unmaintained(&OWNED_ALLOC, &version).is_some(),
+            expected
+        );
+        Ok(())
+    }
+
+    #[test_case(V0_1, true; "version before the patch is unmaintained")]
+    #[test_case(V1, false; "patched version is not unmaintained")]
+    fn respects_patched_versions(version: Version, expected: bool) -> Result<()> {
+        let database = database([advisory(&OWNED_ALLOC)
+            .informational(Informational::Unmaintained)
+            .patched(VersionReq::parse(">= 1.0.0").unwrap())
+            .build()])?;
+        assert_eq!(
+            database.find_unmaintained(&OWNED_ALLOC, &version).is_some(),
+            expected
+        );
+        Ok(())
     }
 
     #[test]
@@ -253,7 +305,7 @@ mod tests {
         ])?;
 
         assert_eq!(
-            database.find_unmaintained(&OWNED_ALLOC).unwrap().id(),
+            database.find_unmaintained(&OWNED_ALLOC, &V1).unwrap().id(),
             first.id()
         );
         Ok(())
@@ -276,5 +328,35 @@ mod tests {
             ],
             Some(ID),
         )
+    }
+
+    #[test]
+    fn separates_unsound_from_vulnerabilities() -> Result<()> {
+        let first = advisory(&OWNED_ALLOC).build();
+        let second = advisory(&OWNED_ALLOC).build();
+        let unsound = advisory(&OWNED_ALLOC)
+            .informational(Informational::Unsound)
+            .build();
+
+        let database = database([
+            second.clone(),
+            unsound.clone(),
+            first.clone(),
+            advisory(&OWNED_ALLOC)
+                .informational(Informational::Unmaintained)
+                .build(),
+        ])?;
+
+        assert_eq!(
+            database.find_unsound(&OWNED_ALLOC, &V1).collect::<Vec<_>>(),
+            [&unsound]
+        );
+        assert_eq!(
+            database
+                .find_vulnerabilities(&OWNED_ALLOC, &V1)
+                .collect::<Vec<_>>(),
+            [&first, &second]
+        );
+        Ok(())
     }
 }

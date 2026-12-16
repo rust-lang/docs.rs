@@ -20,7 +20,7 @@ testing = [
 
 [dependencies]
 anyhow = { workspace = true }
-chrono = { workspace = true }
+async-stream = { workspace = true }
 docs_rs_cargo_metadata = { path = "../docs_rs_cargo_metadata" }
 docs_rs_config = { path = "../docs_rs_config" }
 docs_rs_env_vars = { path = "../docs_rs_env_vars" }
@@ -31,6 +31,8 @@ docs_rs_uri = { path = "../docs_rs_uri" }
 docs_rs_utils = { path = "../docs_rs_utils" }
 futures-util = { workspace = true }
 hostname = "0.4.0"
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 opentelemetry = { workspace = true }
 rand = { workspace = true, optional = true }
 serde = { workspace = true }

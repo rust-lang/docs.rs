@@ -1,9 +1,9 @@
 mod rebuilds;
+mod repackage;
 #[cfg(test)]
 pub(crate) mod testing;
 
 use anyhow::{Context as _, Result, bail};
-use chrono::{NaiveDate, Utc};
 use clap::{Parser, Subcommand};
 use docs_rs_build_limits::{Overrides, blacklist};
 use docs_rs_build_queue::priority::{
@@ -18,15 +18,20 @@ use docs_rs_database::{
 use docs_rs_fastly::CdnBehaviour as _;
 use docs_rs_headers::SurrogateKey;
 use docs_rs_repository_stats::workspaces;
-use docs_rs_types::{ByteSize, CrateId, Duration, KrateName, Version};
+use docs_rs_types::{
+    ByteSize, CompressionAlgorithm, CrateId, Duration, KrateName, ReleaseId, Version,
+};
 use docs_rs_uri::EscapedURI;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt as _};
+use jiff::{Timestamp, civil::Date};
 use rebuilds::queue_rebuilds_faulty_rustdoc;
 use std::iter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _guard = docs_rs_logging::init_from_environment().context("error initializing logging")?;
+    let _guard = docs_rs_logging::init_from_environment()
+        .await
+        .context("error initializing logging")?;
 
     if let Err(err) = CommandLine::parse().handle_args().await {
         eprintln!("error running admin CLI: {:?}", err);
@@ -72,7 +77,8 @@ impl CommandLine {
         let ctx = Context::builder()
             .with_runtime()
             .await?
-            .with_meter_provider()?
+            .with_meter_provider()
+            .await?
             .with_pool()
             .await?
             .with_storage()
@@ -97,6 +103,12 @@ impl CommandLine {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum QueueSubcommand {
+    /// Pause registry polling for new crates
+    Lock,
+
+    /// Resume registry polling for new crates
+    Unlock,
+
     /// Add a crate to the build queue
     Add {
         /// Name of crate to build
@@ -132,17 +144,28 @@ enum QueueSubcommand {
     RebuildBrokenNightly {
         /// Start date of nightly builds to rebuild (inclusive)
         #[arg(name = "START", short = 's', long = "start")]
-        start_nightly_date: NaiveDate,
+        start_nightly_date: Date,
 
         /// End date of nightly builds to rebuild (exclusive, optional)
         #[arg(name = "END", short = 'e', long = "end")]
-        end_nightly_date: Option<NaiveDate>,
+        end_nightly_date: Option<Date>,
     },
 }
 
 impl QueueSubcommand {
     async fn handle_args(self, ctx: Context) -> Result<()> {
         match self {
+            Self::Lock => ctx
+                .build_queue()?
+                .lock()
+                .await
+                .context("Failed to lock queue")?,
+            Self::Unlock => ctx
+                .build_queue()?
+                .unlock()
+                .await
+                .context("Failed to unlock queue")?,
+
             Self::Add {
                 crate_name,
                 crate_version,
@@ -165,8 +188,8 @@ impl QueueSubcommand {
                 let queued_rebuilds_amount = queue_rebuilds_faulty_rustdoc(
                     &mut conn,
                     ctx.build_queue()?,
-                    &start_nightly_date,
-                    &end_nightly_date,
+                    start_nightly_date,
+                    end_nightly_date,
                 )
                 .await?;
                 println!(
@@ -318,10 +341,10 @@ enum BuildSubcommand {
         toolchain_name: String,
     },
 
-    /// Locks the daemon, preventing it from building new crates
+    /// Prevent builders from starting new builds
     Lock,
 
-    /// Unlocks the daemon to continue building new crates
+    /// Allow builders to start new builds
     Unlock,
 }
 
@@ -339,12 +362,16 @@ impl BuildSubcommand {
                     .context("failed to set toolchain in database")?;
             }
 
-            Self::Lock => ctx.build_queue()?.lock().await.context("Failed to lock")?,
+            Self::Lock => ctx
+                .build_queue()?
+                .lock_builds()
+                .await
+                .context("Failed to lock builds")?,
             Self::Unlock => ctx
                 .build_queue()?
-                .unlock()
+                .unlock_builds()
                 .await
-                .context("Failed to unlock")?,
+                .context("Failed to unlock builds")?,
         }
 
         Ok(())
@@ -370,6 +397,17 @@ enum DatabaseSubcommand {
     Abnormality {
         #[command(subcommand)]
         command: AbnormalitySubcommand,
+    },
+
+    /// temporary command to repackage bzip2 archives with deflate.
+    /// starts at the earliest release and works forwards.
+    RepackageBzip2 {
+        /// process at most this amount of releases
+        #[arg(long)]
+        limit: Option<u32>,
+        /// how many releases to repackage in parallel
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
     },
 
     /// temporary command to update the `crates.latest_version_id` field
@@ -412,6 +450,55 @@ impl DatabaseSubcommand {
             Self::Abnormality { command } => command.handle_args(ctx).await?,
 
             Self::Alert { command } => command.handle_args(ctx).await?,
+
+            Self::RepackageBzip2 { limit, concurrency } => {
+                let pool = ctx.pool()?;
+                let storage = ctx.storage()?;
+                let mut list_conn = pool.get_async().await?;
+
+                let stream = sqlx::query!(
+                    r#"SELECT
+                           r.id as "rid: ReleaseId",
+                           c.name as "name: KrateName",
+                           r.version as "version: Version"
+                       FROM
+                            crates as c
+                            INNER JOIN releases as r ON c.id = r.crate_id
+                       WHERE EXISTS (
+                            SELECT 1 FROM compression_rels as cr
+                            WHERE cr.release = r.id AND cr.algorithm = $1
+                       )
+                       ORDER BY r.id
+                       LIMIT $2
+                    "#,
+                    CompressionAlgorithm::Bzip2 as i32,
+                    limit.unwrap_or(u32::MAX) as i64,
+                )
+                .fetch(&mut *list_conn);
+
+                stream
+                    // on Ctrl+C, finish the releases in progress but don't start new ones.
+                    .take_until(tokio::signal::ctrl_c())
+                    .err_into::<anyhow::Error>()
+                    .try_for_each_concurrent(concurrency, |row| async move {
+                        let mut conn = pool.get_async().await?;
+                        // keep going, a failed release keeps its bzip2 rel and is retried next run.
+                        if let Err(err) = repackage::repackage_bzip2(
+                            &mut conn,
+                            storage,
+                            row.rid,
+                            &row.name,
+                            &row.version,
+                        )
+                        .await
+                        {
+                            tracing::error!(?err, name=%row.name, version=%row.version, "failed to repackage release");
+                        }
+                        Ok(())
+                    })
+                    .await
+            }
+            .context("Failed to repackage bzip2 archives")?,
 
             Self::UpdateLatestVersionId => {
                 let pool = ctx.pool()?;
@@ -480,7 +567,7 @@ enum AlertSubcommand {
     /// Set the alert shown to users as popup.
     Set {
         /// Identifier used to remember dismissals; defaults to the current Unix timestamp.
-        #[arg(long, default_value_t = Utc::now().timestamp() as usize)]
+        #[arg(long, default_value_t = Timestamp::now().as_second() as usize)]
         alert_id: usize,
         /// HTML text that will be shown as popup to the users.
         text: String,

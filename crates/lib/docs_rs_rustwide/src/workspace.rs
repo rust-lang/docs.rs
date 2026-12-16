@@ -2,10 +2,10 @@ use crate::{
     BuildResult, CpuLimit, DUMMY_CRATE_NAME, DUMMY_CRATE_VERSION, HtmlOutput, ReleaseContext,
     StepResultExt, ToolchainExt as _, toolchain::ManagedToolchain, workspace_lock::WorkspaceLock,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use bon::bon;
 use docs_rs_build_limits::Limits;
-use docs_rs_types::ByteSize;
+use docs_rs_types::{ByteSize, RustcVersion};
 use docs_rs_utils::{APP_USER_AGENT, retry};
 use rustwide::{
     Crate, Toolchain, Workspace, WorkspaceBuilder,
@@ -465,7 +465,8 @@ impl BuildEnvironment {
         let system = sysinfo::System::new_with_specifics(
             sysinfo::RefreshKind::nothing()
                 .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
-        );
+        )
+        .context("error refreshing system info")?;
         let available = ByteSize::b(system.available_memory());
         if limits.memory() > available {
             bail!(
@@ -494,7 +495,7 @@ impl BuildEnvironment {
     /// CI toolchains use a stable synthetic version because rustup's normal
     /// `+toolchain` invocation cannot address CI artifacts.
     #[instrument(skip_all)]
-    pub fn rustc_version(&self) -> Result<String> {
+    pub fn rustc_version(&self) -> Result<RustcVersion> {
         self.toolchain.rustc_version(self.workspace())
     }
 

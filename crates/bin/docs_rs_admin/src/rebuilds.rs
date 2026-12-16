@@ -1,8 +1,9 @@
 use anyhow::Result;
-use chrono::NaiveDate;
 use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_BROKEN_RUSTDOC};
 use docs_rs_types::{KrateName, Version};
 use futures_util::StreamExt;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx as _;
 use tracing::{info, instrument};
 
 /// Queue rebuilds for failed crates due to a faulty version of rustdoc
@@ -15,11 +16,11 @@ use tracing::{info, instrument};
 pub(crate) async fn queue_rebuilds_faulty_rustdoc(
     conn: &mut sqlx::PgConnection,
     queue: &AsyncBuildQueue,
-    start_nightly_date: &NaiveDate,
-    end_nightly_date: &Option<NaiveDate>,
+    start_nightly_date: Date,
+    end_nightly_date: Option<Date>,
 ) -> Result<i32> {
     let end_nightly_date =
-        end_nightly_date.unwrap_or_else(|| start_nightly_date.succ_opt().unwrap());
+        end_nightly_date.unwrap_or_else(|| start_nightly_date.tomorrow().unwrap());
     let mut results = sqlx::query!(
         r#"
         SELECT
@@ -36,8 +37,8 @@ pub(crate) async fn queue_rebuilds_faulty_rustdoc(
             AND b.rustc_nightly_date >= $1
             AND b.rustc_nightly_date < $2
         "#,
-        start_nightly_date,
-        end_nightly_date
+        start_nightly_date.to_sqlx(),
+        end_nightly_date.to_sqlx()
     )
     .fetch(&mut *conn);
 
@@ -71,6 +72,7 @@ mod tests {
         BuildStatus,
         testing::{BAR, FOO, V1, V2},
     };
+    use jiff::civil::date;
     use pretty_assertions::assert_eq;
 
     /// Verifies whether a rebuild is queued for all releases with the latest build performed with a specific nightly version of rustdoc
@@ -78,32 +80,25 @@ mod tests {
     async fn test_rebuild_broken_rustdoc_specific_date_simple() -> Result<()> {
         let env = TestEnvironment::new().await?;
 
-        // Matrix of test builds (crate name, nightly date, version)
+        // Matrix of test builds (crate name, nightly date (y, m, d), version)
         let build_matrix = [
             // Should be skipped since this is not the latest build for this release
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 1).unwrap(), V1),
+            (FOO, (2020, 10, 1), V1),
             // All those should match
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(), V1),
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(), V2),
-            (BAR, NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(), V1),
+            (FOO, (2020, 10, 2), V1),
+            (FOO, (2020, 10, 2), V2),
+            (BAR, (2020, 10, 2), V1),
             // Should be skipped since the nightly doesn't match
-            (BAR, NaiveDate::from_ymd_opt(2020, 10, 3).unwrap(), V2),
+            (BAR, (2020, 10, 3), V2),
         ];
-        for build in build_matrix.into_iter() {
-            let (crate_name, nightly, version) = build;
+        for (crate_name, (year, month, day), version) in build_matrix {
             env.fake_release()
                 .await
                 .name(&crate_name)
                 .version(version)
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version(
-                            format!(
-                                "rustc 1.84.0-nightly (e7c0d2750 {})",
-                                nightly.format("%Y-%m-%d")
-                            )
-                            .as_str(),
-                        )
+                        .rustc_version_date(year, month, day)
                         .build_status(BuildStatus::Failure),
                 ])
                 .create()
@@ -114,13 +109,7 @@ mod tests {
         assert!(build_queue.queued_crates().await?.is_empty());
 
         let mut conn = env.async_conn().await?;
-        queue_rebuilds_faulty_rustdoc(
-            &mut conn,
-            build_queue,
-            &NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(),
-            &None,
-        )
-        .await?;
+        queue_rebuilds_faulty_rustdoc(&mut conn, build_queue, date(2020, 10, 2), None).await?;
 
         let queue = build_queue.queued_crates().await?;
         assert_eq!(queue.len(), 3);
@@ -142,30 +131,23 @@ mod tests {
     async fn test_rebuild_broken_rustdoc_specific_date_skipped() -> Result<()> {
         let env = TestEnvironment::new().await?;
 
-        // Matrix of test builds (crate name, nightly date, version)
+        // Matrix of test builds (crate name, nightly date (y, m, d), version)
         let build_matrix = [
             // Should be skipped since this is not the latest build for this release even if the nightly matches
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 3).unwrap(), V1),
+            (FOO, (2020, 10, 3), V1),
             // Should be skipped since the nightly doesn't match
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(), V1),
+            (FOO, (2020, 10, 2), V1),
             // Should be skipped since the nightly doesn't match
-            (BAR, NaiveDate::from_ymd_opt(2020, 10, 4).unwrap(), V1),
+            (BAR, (2020, 10, 4), V1),
         ];
-        for build in build_matrix.into_iter() {
-            let (crate_name, nightly, version) = build;
+        for (crate_name, (year, month, day), version) in build_matrix {
             env.fake_release()
                 .await
                 .name(&crate_name)
                 .version(version)
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version(
-                            format!(
-                                "rustc 1.84.0-nightly (e7c0d2750 {})",
-                                nightly.format("%Y-%m-%d")
-                            )
-                            .as_str(),
-                        )
+                        .rustc_version_date(year, month, day)
                         .build_status(BuildStatus::Failure),
                 ])
                 .create()
@@ -176,13 +158,7 @@ mod tests {
         assert!(build_queue.queued_crates().await?.is_empty());
 
         let mut conn = env.async_conn().await?;
-        queue_rebuilds_faulty_rustdoc(
-            &mut conn,
-            build_queue,
-            &NaiveDate::from_ymd_opt(2020, 10, 3).unwrap(),
-            &None,
-        )
-        .await?;
+        queue_rebuilds_faulty_rustdoc(&mut conn, build_queue, date(2020, 10, 3), None).await?;
 
         let queue = build_queue.queued_crates().await?;
         assert_eq!(queue.len(), 0);
@@ -195,32 +171,25 @@ mod tests {
     async fn test_rebuild_broken_rustdoc_date_range() -> Result<()> {
         let env = TestEnvironment::new().await?;
 
-        // Matrix of test builds (crate name, nightly date, version)
+        // Matrix of test builds (crate name, nightly date (y, m, d), version)
         let build_matrix = [
             // Should be skipped since this is not the latest build for this release
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 1).unwrap(), V1),
+            (FOO, (2020, 10, 1), V1),
             // All those should match
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(), V1),
-            (FOO, NaiveDate::from_ymd_opt(2020, 10, 3).unwrap(), V2),
-            (BAR, NaiveDate::from_ymd_opt(2020, 10, 4).unwrap(), V1),
+            (FOO, (2020, 10, 2), V1),
+            (FOO, (2020, 10, 3), V2),
+            (BAR, (2020, 10, 4), V1),
             // Should be skipped since the nightly doesn't match (end date is exclusive)
-            (BAR, NaiveDate::from_ymd_opt(2020, 10, 5).unwrap(), V2),
+            (BAR, (2020, 10, 5), V2),
         ];
-        for build in build_matrix.into_iter() {
-            let (crate_name, nightly, version) = build;
+        for (crate_name, (year, month, day), version) in build_matrix {
             env.fake_release()
                 .await
                 .name(&crate_name)
                 .version(version)
                 .builds(vec![
                     FakeBuild::default()
-                        .rustc_version(
-                            format!(
-                                "rustc 1.84.0-nightly (e7c0d2750 {})",
-                                nightly.format("%Y-%m-%d")
-                            )
-                            .as_str(),
-                        )
+                        .rustc_version_date(year, month, day)
                         .build_status(BuildStatus::Failure),
                 ])
                 .create()
@@ -234,8 +203,8 @@ mod tests {
         queue_rebuilds_faulty_rustdoc(
             &mut conn,
             build_queue,
-            &NaiveDate::from_ymd_opt(2020, 10, 2).unwrap(),
-            &NaiveDate::from_ymd_opt(2020, 10, 5),
+            date(2020, 10, 2),
+            Some(date(2020, 10, 5)),
         )
         .await?;
 

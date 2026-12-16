@@ -8,7 +8,7 @@ define-function: (
         assert: |tabs_menu_selector| + " > li:nth-of-type(" + |current_tab| + ") a.pure-menu-active"
 
         // We ensure that the content of the page is (not?) centered.
-        if: (|centered|, block {
+        if (|centered|) {
             assert: "body.centered"
             assert-css: ("div.container", {
                 "margin-top": "0px",
@@ -16,8 +16,7 @@ define-function: (
                 "margin-left": "70px",
                 "margin-right": "70px",
             })
-        })
-        else: block {
+        } else {
             assert: "body:not(.centered)"
             assert-css: ("div.container", {
                 "margin-top": "0px",
@@ -26,10 +25,10 @@ define-function: (
                 "margin-right": "0px",
             })
         }
-        if: (|click_next|, block {
+        if (|click_next|) {
             store-value: (current_tab, |current_tab| + 1)
             click: |tabs_menu_selector| + " > li:nth-of-type(" + |current_tab| + ")"
-        })
+        }
     }
 )
 

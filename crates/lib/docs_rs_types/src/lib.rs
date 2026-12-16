@@ -9,8 +9,10 @@ mod feature;
 mod ids;
 mod krate_name;
 mod req_version;
+mod rustc_version;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod timestamp;
 mod version;
 
 pub use build_error::{BuildError, SimpleBuildError};
@@ -23,4 +25,6 @@ pub use feature::Feature;
 pub use ids::{BuildId, CrateId, ReleaseId};
 pub use krate_name::KrateName;
 pub use req_version::ReqVersion;
+pub use rustc_version::RustcVersion;
+pub use timestamp::{NullableTimestamp, timestamp};
 pub use version::{Version, VersionReq};

@@ -1,10 +1,10 @@
 use super::data::Crate;
-use chrono::{DateTime, Utc};
 use docs_rs_types::{KrateName, Version};
 use itertools::{
     EitherOrBoth::{Both, Left, Right},
     Itertools,
 };
+use jiff::Timestamp;
 use std::fmt::{self, Display};
 
 #[derive(Debug, PartialEq)]
@@ -14,7 +14,7 @@ pub(super) enum Difference {
     ReleaseNotInIndex(KrateName, Version),
     ReleaseNotInDb(KrateName, Version),
     ReleaseYank(KrateName, Version, bool),
-    ReleaseTime(KrateName, Version, DateTime<Utc>),
+    ReleaseTime(KrateName, Version, Timestamp),
 }
 
 impl Display for Difference {
@@ -96,8 +96,8 @@ where
                             // values can include subseconds. Compare at index precision.
                             if db_release.yanked.is_some()
                                 && let Some(index_release_time) = index_release.release_time
-                                && db_release.release_time.map(|time| time.timestamp())
-                                    != Some(index_release_time.timestamp())
+                                && db_release.release_time.map(|time| time.as_second())
+                                    != Some(index_release_time.as_second())
                             {
                                 result.push(Difference::ReleaseTime(
                                     db_crate.name.clone(),
@@ -136,8 +136,8 @@ where
 mod tests {
     use super::super::data::Release;
     use super::*;
-    use chrono::DateTime;
     use docs_rs_types::testing::{KRATE, V2, V3};
+    use docs_rs_types::timestamp;
     use std::iter;
     use test_case::test_case;
 
@@ -237,7 +237,7 @@ mod tests {
             releases: vec![Release {
                 version: V2,
                 yanked: Some(false),
-                release_time: Some("2024-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+                release_time: Some(timestamp(2024, 1, 1, 0, 0, 0)),
             }],
         }];
 
@@ -251,10 +251,10 @@ mod tests {
             releases: vec![Release {
                 version: V2,
                 yanked: Some(false),
-                release_time: Some("2024-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+                release_time: Some(timestamp(2024, 1, 1, 0, 0, 0)),
             }],
         }];
-        let expected = "2024-01-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let expected = timestamp(2024, 1, 2, 0, 0, 0);
         let index_releases = [Crate {
             name: KRATE,
             releases: vec![Release {
@@ -277,7 +277,7 @@ mod tests {
     #[test_case(Some("2022-04-15T08:49:31Z"), true; "next second")]
     #[test_case(None, true; "missing database timestamp")]
     fn test_release_time_diff_at_second_precision(db_time: Option<&str>, differs: bool) {
-        let index_time = "2022-04-15T08:49:30Z".parse::<DateTime<Utc>>().unwrap();
+        let index_time = timestamp(2022, 4, 15, 8, 49, 30);
         let index_releases = [Crate {
             name: KRATE,
             releases: vec![Release {
@@ -292,7 +292,7 @@ mod tests {
             releases: vec![Release {
                 version: V2,
                 yanked: Some(false),
-                release_time: db_time.map(|time| time.parse::<DateTime<Utc>>().unwrap()),
+                release_time: db_time.map(|time| time.parse::<Timestamp>().unwrap()),
             }],
         }];
         let expected = if differs {
@@ -314,7 +314,7 @@ mod tests {
             releases: vec![Release {
                 version: V2,
                 yanked: Some(false),
-                release_time: Some("2024-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+                release_time: Some(timestamp(2024, 1, 1, 0, 0, 0)),
             }],
         }];
         let index_releases = [Crate {

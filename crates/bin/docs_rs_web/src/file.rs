@@ -15,7 +15,6 @@ use axum_extra::{
 use docs_rs_headers::IfNoneMatch;
 use docs_rs_storage::{AsyncStorage, Blob, StreamingBlob};
 use std::time::SystemTime;
-use tokio_util::io::ReaderStream;
 use tracing::warn;
 
 // https://docs.fastly.com/products/compute-resource-limits#default-limits
@@ -102,7 +101,9 @@ impl StreamingFile {
             cache_policy = CachePolicy::NoStoreMustRevalidate;
         }
 
-        let last_modified = LastModified::from(SystemTime::from(self.0.date_updated));
+        let last_modified = LastModified::from(
+            SystemTime::try_from(self.0.date_updated).expect("timestamp fits in SystemTime"),
+        );
 
         if let Some(if_none_match) = if_none_match
             && let Some(ref etag) = self.0.etag
@@ -117,9 +118,6 @@ impl StreamingFile {
             )
                 .into_response()
         } else {
-            // Convert the AsyncBufRead into a Stream of Bytes
-            let stream = ReaderStream::new(self.0.content);
-
             (
                 StatusCode::OK,
                 TypedHeader(ContentType::from(self.0.mime)),
@@ -129,7 +127,7 @@ impl StreamingFile {
                 TypedHeader(last_modified),
                 self.0.etag.map(TypedHeader),
                 Extension(cache_policy),
-                Body::from_stream(stream),
+                Body::from_stream(self.0.content),
             )
                 .into_response()
         }
@@ -141,12 +139,12 @@ mod tests {
     use super::*;
     use crate::{cache::STATIC_ASSET_CACHE_POLICY, testing::TestEnvironment};
     use axum_extra::headers::{ETag, HeaderMapExt as _};
-    use chrono::Utc;
     use docs_rs_headers::compute_etag;
     use docs_rs_storage::StorageKind;
     use docs_rs_types::CompressionAlgorithm;
     use http::header::{CACHE_CONTROL, CONTENT_LENGTH, ETAG, LAST_MODIFIED};
-    use std::{io, rc::Rc};
+    use jiff::Timestamp;
+    use std::rc::Rc;
 
     const CONTENT: &[u8] = b"Hello, world!";
 
@@ -155,15 +153,15 @@ mod tests {
         alg: Option<CompressionAlgorithm>,
     ) -> StreamingBlob {
         let content = content.into();
-        StreamingBlob {
+        Blob {
             path: "some_path.db".into(),
             mime: mime::APPLICATION_OCTET_STREAM,
-            date_updated: Utc::now(),
+            date_updated: Timestamp::now(),
             compression: alg,
             etag: Some(compute_etag(&content)),
-            content_length: Some(content.len()),
-            content: Box::new(io::Cursor::new(content)),
+            content: content.into(),
         }
+        .into()
     }
 
     #[test]
@@ -255,7 +253,7 @@ mod tests {
         let env = TestEnvironment::new().await?;
         let storage = env.storage()?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         storage
             .store_one("something.html", b"something".as_slice())
@@ -275,7 +273,7 @@ mod tests {
         assert!(matches!(cache, CachePolicy::ForeverInCdnAndBrowser));
         assert_eq!(
             resp.headers().get(LAST_MODIFIED).unwrap(),
-            &now.format("%a, %d %b %Y %T GMT").to_string(),
+            &now.strftime("%a, %d %b %Y %T GMT").to_string(),
         );
 
         Ok(())

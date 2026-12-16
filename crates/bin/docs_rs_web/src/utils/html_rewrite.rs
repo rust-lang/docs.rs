@@ -10,16 +10,18 @@ use anyhow::{Context as _, anyhow};
 use askama::Template;
 use async_stream::stream;
 use axum::body::Bytes;
+use bytes::BytesMut;
 use docs_rs_types::ByteSize;
 use futures_util::{Stream, StreamExt as _};
 use lol_html::{element, errors::RewritingError};
-use std::sync::Arc;
-use tokio::{io::AsyncRead, task::JoinHandle};
-use tokio_util::io::ReaderStream;
+use std::{cell::RefCell, io, sync::Arc};
+use tokio::task::JoinHandle;
 use tracing::{Span, error, instrument};
 use tracing_futures::Instrument as _;
 
 const CHANNEL_SIZE: usize = 64;
+/// lol_html emits many tiny fragments; coalesce them so we don't send one frame per fragment.
+const OUTPUT_BUFFER_SIZE: usize = 16 * 1024;
 
 #[derive(thiserror::Error, Debug)]
 pub(crate) enum RustdocRewritingError {
@@ -36,15 +38,15 @@ pub(crate) enum RustdocRewritingError {
 /// The output is an HTML page which has not yet been UTF-8 validated.
 /// In practice, the output should always be valid UTF-8.
 #[instrument(skip_all, fields(memory_limit = max_allowed_memory_usage.as_u64()))]
-pub(crate) fn rewrite_rustdoc_html_stream<R>(
+pub(crate) fn rewrite_rustdoc_html_stream<S>(
     template_data: Arc<TemplateData>,
-    mut reader: R,
+    mut source_stream: S,
     max_allowed_memory_usage: ByteSize,
     data: Arc<RustdocPage>,
     otel_metrics: Arc<WebMetrics>,
 ) -> impl Stream<Item = Result<Bytes, RustdocRewritingError>> + Send + 'static
 where
-    R: AsyncRead + Unpin + Send + 'static,
+    S: Stream<Item = io::Result<Bytes>> + Unpin + Send + 'static,
 {
     let stream_span = Span::current();
 
@@ -144,11 +146,28 @@ where
                                 ),
                             );
 
-                        let mut rewriter = HtmlRewriter::new(settings, move |chunk: &[u8]| {
-                            // send the result back to the main rewriter when its coming in.
-                            // this can fail only when the receiver is dropped, in which case
-                            // we exit this thread anyways.
-                            let _ = result_sender.blocking_send(Bytes::copy_from_slice(chunk));
+                        // shared between the rewriter's output sink and the loop below,
+                        // which flushes after each input chunk so we never hold output back
+                        // while waiting for more input.
+                        let output_buffer =
+                            RefCell::new(BytesMut::with_capacity(OUTPUT_BUFFER_SIZE));
+                        let flush = || {
+                            let mut buffer = output_buffer.borrow_mut();
+                            if !buffer.is_empty() {
+                                // this can fail only when the receiver is dropped, in which case
+                                // we exit this thread anyways.
+                                let _ = result_sender.blocking_send(buffer.split().freeze());
+                            }
+                        };
+                        let mut rewriter = HtmlRewriter::new(settings, |chunk: &[u8]| {
+                            let full = {
+                                let mut buffer = output_buffer.borrow_mut();
+                                buffer.extend_from_slice(chunk);
+                                buffer.len() >= OUTPUT_BUFFER_SIZE
+                            };
+                            if full {
+                                flush();
+                            }
                         });
                         while let Some(chunk) = input_receiver
                             .blocking_recv()
@@ -161,10 +180,12 @@ where
                             // We will get `None` when the reader is done reading,
                             // so that's our signal to exit this loop and call `rewriter.end()` below.
                             rewriter.write(&chunk)?;
+                            flush();
                         }
                         // finalize everything. Will trigger the output sink (and through that,
                         // sending data to the `result_sender`).
                         rewriter.end()?;
+                        flush();
                         Ok(())
                     })
                     .instrument(render_span)
@@ -174,8 +195,7 @@ where
             .instrument(producer_span),
         );
 
-        let mut reader_stream = ReaderStream::new(&mut reader);
-        while let Some(chunk) = reader_stream.next().await {
+        while let Some(chunk) = source_stream.next().await {
             let chunk = chunk.map_err(|err| {
                 error!(?err, "error while reading from rustdoc HTML reader");
                 RustdocRewritingError::Other(err.into())
@@ -274,15 +294,51 @@ mod test {
                 .await?
                 .text()
                 .await?;
-            assert_eq!(output.matches(r#"href="/-/static/vendored.css"#).count(), 1);
+            let vendored_css = format!(
+                r#"href="/-/static/v/{}/vendored.css""#,
+                crate::STATIC_ASSET_HASH,
+            );
+            assert_eq!(output.matches(&vendored_css).count(), 1);
 
             let output = web
                 .get(&format!("/testing/{V1}/2022/"))
                 .await?
                 .text()
                 .await?;
-            assert_eq!(output.matches(r#"href="/-/static/vendored.css"#).count(), 1);
+            assert_eq!(output.matches(&vendored_css).count(), 1);
 
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn rewriting_large_page_keeps_all_content() {
+        async_wrapper(|env| async move {
+            // bigger than `OUTPUT_BUFFER_SIZE`, so we flush multiple times
+            let body: String = (0..5_000).map(|i| format!("<p>line {i}</p>")).collect();
+            env.fake_release()
+                .await
+                .name("testing")
+                .version(V1)
+                .rustdoc_file_with(
+                    "big/index.html",
+                    format!("<html><head></head><body>{body}<p>the end</p></body></html>")
+                        .as_bytes(),
+                )
+                .create()
+                .await?;
+
+            let output = env
+                .web_app()
+                .await
+                .get(&format!("/testing/{V1}/big/"))
+                .await?
+                .text()
+                .await?;
+
+            assert!(output.contains("<p>line 0</p>"));
+            assert!(output.contains("<p>line 4999</p><p>the end</p>"));
+            assert!(output.trim_end().ends_with("</html>"));
             Ok(())
         });
     }

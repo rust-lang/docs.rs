@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT algorithm as \"algorithm!\" FROM compression_rels WHERE release = $1 ORDER BY algorithm",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "algorithm!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "compression_rels",
+            "name": "algorithm"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "109a0e8310da2cedee43a4b54fba28ff880af7c544f694a32d74bcd368a01746"
+}

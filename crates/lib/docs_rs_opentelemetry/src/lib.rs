@@ -1,4 +1,6 @@
 mod config;
+mod traces;
+pub use traces::{TraceGuard, get_tracer_provider};
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub use config::Config;
@@ -62,9 +64,22 @@ impl MeterProviderWithExt for opentelemetry_sdk::metrics::SdkMeterProvider {
     }
 }
 
+/// Resource attributes shared by metrics and traces, including SDK and environment defaults.
+fn resource() -> Resource {
+    Resource::builder()
+        .with_attribute(opentelemetry::KeyValue::new(
+            "service.version",
+            docs_rs_utils::BUILD_VERSION,
+        ))
+        .with_detector(Box::new(OsResourceDetector))
+        .with_detector(Box::new(ProcessResourceDetector))
+        .build()
+}
+
 /// opentelemetry metric provider setup,
-/// if no endpoint is configured, use a no-op provider
-pub fn get_meter_provider(config: &config::Config) -> Result<AnyMeterProvider> {
+/// if no endpoint is configured, use a no-op provider.
+/// An entered Tokio runtime is required when an endpoint is configured.
+pub async fn get_meter_provider(config: &config::Config) -> Result<AnyMeterProvider> {
     if let Some(ref endpoint) = config.endpoint {
         let endpoint = endpoint.to_string();
         info!(endpoint, "setting up OpenTelemetry metrics exporter");
@@ -79,12 +94,7 @@ pub fn get_meter_provider(config: &config::Config) -> Result<AnyMeterProvider> {
 
         let provider = opentelemetry_sdk::metrics::SdkMeterProvider::builder()
             .with_periodic_exporter(exporter)
-            .with_resource(
-                Resource::builder()
-                    .with_detector(Box::new(OsResourceDetector))
-                    .with_detector(Box::new(ProcessResourceDetector))
-                    .build(),
-            )
+            .with_resource(resource())
             .build();
 
         Ok(Arc::new(provider))

@@ -74,7 +74,10 @@ impl std::fmt::Debug for RustdocParams {
             .field("rustdoc_url()", &self.rustdoc_url())
             .field("crate_details_url()", &self.crate_details_url())
             .field("platforms_partial_url()", &self.platforms_partial_url())
-            .field("releases_partial_url()", &self.releases_partial_url())
+            .field(
+                "crate_details_partial_url()",
+                &self.crate_details_partial_url(),
+            )
             .field("builds_url()", &self.builds_url())
             .field("build_status_url()", &self.build_status_url())
             .field(
@@ -227,7 +230,7 @@ impl RustdocParams {
         let release = &matched_release.release;
         self.with_name(matched_release.name.clone())
             .with_req_version(&matched_release.req_version)
-            .with_maybe_doc_targets(release.doc_targets.as_deref())
+            .with_maybe_doc_targets(release.doc_targets())
             .with_maybe_default_target(release.default_target.as_deref())
             .with_maybe_target_name(release.target_name.as_deref())
     }
@@ -549,9 +552,9 @@ impl RustdocParams {
         ))
     }
 
-    pub(crate) fn releases_partial_url(&self) -> EscapedURI {
+    pub(crate) fn crate_details_partial_url(&self) -> EscapedURI {
         EscapedURI::from_path(format!(
-            "/crate/{}/{}/menus/releases/{}",
+            "/crate/{}/{}/menus/details/{}",
             self.name,
             self.req_version,
             self.path_for_rustdoc_url_for_partials()

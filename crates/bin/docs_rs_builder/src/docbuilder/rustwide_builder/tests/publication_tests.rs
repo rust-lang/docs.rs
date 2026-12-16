@@ -1,6 +1,6 @@
 use super::*;
 use docs_rs_config::AppConfig as _;
-use docs_rs_types::ByteSize;
+use docs_rs_types::{ByteSize, RustcVersion};
 use pretty_assertions::assert_eq;
 
 fn environment() -> Result<TestEnvironment> {
@@ -86,6 +86,94 @@ fn publish_release(
     })?;
     let result = builder.publish_release(name, &V0_1, crate_id, release_id, build_id, release);
     builder.finish_package_build(build_id, result)
+}
+
+#[test]
+#[ignore]
+fn documentation_symlink_to_host_file_is_rejected() -> Result<()> {
+    let env = environment()?;
+    let name = KrateName::from_static("documentation-symlink");
+    let host = tempfile::tempdir()?;
+    let secret = host.path().canonicalize()?.join("host-only-secret");
+    let canary = b"docs.rs host-only symlink regression canary\n";
+    fs::write(&secret, canary)?;
+
+    let build_script = format!(
+        r#"
+fn main() {{
+    let secret = std::path::Path::new({secret:?});
+    assert!(!secret.exists(), "the host-only file must not be mounted in the sandbox");
+
+    // OUT_DIR is target/<triple>/<profile>/build/<package>/out.
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+
+    let doc = out
+        .ancestors()
+        .find(|p| {{
+            p.parent()
+                .expect("can't find parent")
+                .file_name()
+                .expect("missing filename")
+                == "target"
+        }})
+        .expect("missing target")
+        .join("doc");
+
+    std::fs::create_dir_all(&doc).unwrap();
+    let link = doc.join("host-secret.txt");
+    if std::fs::symlink_metadata(&link).is_err() {{
+        std::os::unix::fs::symlink(secret, link).unwrap();
+    }}
+}}
+"#
+    );
+    mock_package_with_manifest(
+        &env,
+        &name,
+        &V0_1,
+        Some("lib.rs"),
+        "pub fn example() {}",
+        "",
+        true,
+        &[("build.rs", &build_script)],
+    )?;
+
+    let mut builder = env.build_builder()?;
+    let release = builder.build_release(&name, &V0_1)?.unwrap();
+    // the symlink is rejected when the output is collected, as a failure of this target's step
+    let step_error = release
+        .result
+        .default_target()
+        .documentation()
+        .as_inner()
+        .expect_err("HTML output containing a symlink must be rejected");
+    assert!(
+        format!("{step_error:#}").contains("refusing to use untrusted build output"),
+        "unexpected step error: {step_error:#}"
+    );
+
+    let summary = publish_release(&env, &builder, &name, release)?;
+    assert!(!summary.successful);
+    // the build would fail the same way again
+    assert!(!summary.should_reattempt);
+    let archive_path = rustdoc_archive_path(&name, &V0_1);
+    assert!(
+        !env.runtime().block_on(env.storage()?.exists_in_archive(
+            &archive_path,
+            None,
+            "host-secret.txt"
+        ))?
+    );
+    let row = fetch_build_result(&env, &name)?;
+    assert_eq!(row.status, BuildStatus::Failure);
+    // the release is finished as a normal failed build, without documentation
+    assert_eq!(row.rustdoc_status, Some(false));
+    // the public error explains the failure, without host paths
+    assert_eq!(
+        row.errors.as_deref(),
+        Some("refusing to use build output: symlink or special file")
+    );
+    Ok(())
 }
 
 #[test]
@@ -221,6 +309,7 @@ fn failed_additional_target_is_excluded_from_publication() -> Result<()> {
         "pub fn example() {}",
         "[package.metadata.docs.rs]\ntargets = [\"x86_64-unknown-linux-gnu\", \"docsrs-invalid-target\"]\n",
         true,
+        &[],
     )?;
     let summary = env.build_builder()?.build_package(&name, &V0_1)?;
     assert!(summary.successful);
@@ -267,7 +356,7 @@ fn command_failure_is_recorded_without_queue_reattempt() -> Result<()> {
         assert!(!success);
         let blob = runtime
             .block_on(storage.get(&format!("build-logs/{}/{filename}", row.id), ByteSize::MAX))?;
-        assert!(String::from_utf8(blob.content)?.contains("intentional compile failure"));
+        assert!(String::from_utf8(blob.content.into())?.contains("intentional compile failure"));
     }
     Ok(())
 }
@@ -286,6 +375,7 @@ fn registry_metadata_errors_are_nonfatal() -> Result<()> {
         "pub fn example() {}",
         "",
         false,
+        &[],
     )?;
     let summary = env.build_builder()?.build_package(&name, &V0_1)?;
     assert!(summary.successful);
@@ -326,39 +416,56 @@ fn essential_files_are_published_only_when_needed() -> Result<()> {
     let pool = env.pool()?;
     let storage = env.storage()?;
     let mut builder = env.build_builder()?;
-    let published = || -> Result<Option<String>> {
+    let published = || -> Result<Vec<RustcVersion>> {
         runtime.block_on(async {
             let mut conn = pool.get_async().await?;
-            get_config(&mut conn, ConfigName::RustcVersion).await
+            Ok(
+                sqlx::query_scalar!(
+                    r#"SELECT rustc_version as "rustc_version: RustcVersion" FROM essential_files ORDER BY 1"#
+                )
+                    .fetch_all(&mut *conn)
+                    .await?,
+            )
         })
     };
-    assert_eq!(published()?, None);
+
+    assert!(published()?.is_empty());
     storage.reject_uploads_for_testing(Some(|p| p.starts_with(RUSTDOC_STATIC_STORAGE_PREFIX)));
     assert!(builder.publish_essential_files_if_needed(false).is_err());
-    assert_eq!(published()?, None);
+    assert!(published()?.is_empty());
     storage.reject_uploads_for_testing(None);
     builder.publish_essential_files_if_needed(false)?;
     let version = builder.environment.rustc_version()?;
-    assert_eq!(published()?, Some(version.clone()));
+    assert_eq!(published()?, vec![version.clone()]);
     assert!(
         env.blocking_storage()?
             .list_prefix(RUSTDOC_STATIC_STORAGE_PREFIX)
             .next()
             .is_some()
     );
+
     storage.reject_uploads_for_testing(Some(|p| p.starts_with(RUSTDOC_STATIC_STORAGE_PREFIX)));
-    // A matching version must skip uploading; an update must still publish.
+    // A published version must skip uploading; an update must still publish.
     builder.publish_essential_files_if_needed(false)?;
     assert!(builder.publish_essential_files_if_needed(true).is_err());
+    // Another builder publishing a different version must not trigger a republish here.
     runtime.block_on(async {
         let mut conn = pool.get_async().await?;
-        set_config(&mut conn, ConfigName::RustcVersion, &"outdated").await
+        set_config(&mut conn, ConfigName::RustcVersion, &"other builder").await
+    })?;
+    builder.publish_essential_files_if_needed(false)?;
+    // An unpublished version must be published.
+    runtime.block_on(async {
+        let mut conn = pool.get_async().await?;
+        sqlx::query!("DELETE FROM essential_files")
+            .execute(&mut *conn)
+            .await?;
+        anyhow::Ok(())
     })?;
     assert!(builder.publish_essential_files_if_needed(false).is_err());
-    assert_eq!(published()?, Some("outdated".into()));
     storage.reject_uploads_for_testing(None);
     builder.publish_essential_files_if_needed(false)?;
-    assert_eq!(published()?, Some(version));
+    assert_eq!(published()?, vec![version]);
     Ok(())
 }
 
@@ -429,7 +536,7 @@ fn regeneration_failure_does_not_request_queue_reattempt() -> Result<()> {
         assert!(!success);
         let log = runtime
             .block_on(storage.get(&format!("build-logs/{}/{filename}", row.id), ByteSize::MAX))?;
-        assert!(String::from_utf8(log.content)?.contains("Cargo.toml"));
+        assert!(String::from_utf8(log.content.into())?.contains("Cargo.toml"));
     }
     Ok(())
 }

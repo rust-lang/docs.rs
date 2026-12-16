@@ -10,14 +10,15 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use aws_config::{BehaviorVersion, Region, retry::RetryConfig};
 use aws_sdk_sqs::{Client, types::Message};
-use chrono::Utc;
 use docs_rs_context::Context;
 use docs_rs_crates_io::events::{IndexChangeEventV1, IndexChangeV1};
 use docs_rs_types::KrateName;
 use docs_rs_utils::retry_async;
+use jiff::Timestamp;
 use std::time::{Duration, Instant};
 use tokio::time;
-use tracing::{debug, error, instrument, warn};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, instrument, warn};
 
 /// wait-time (long polling):
 ///
@@ -62,6 +63,7 @@ pub(crate) async fn run_sqs_subscriber(
     config: &Config,
     context: &Context,
     metrics: &WatcherMetrics,
+    shutdown_token: &CancellationToken,
 ) -> Result<()> {
     let Some(sqs_config) = &config.crates_io_events else {
         warn!("missing sqs config, disabling crates.io SQS subscriber");
@@ -82,7 +84,7 @@ pub(crate) async fn run_sqs_subscriber(
 
     let queue_url = sqs_config.queue_url.to_string();
 
-    loop {
+    while !shutdown_token.is_cancelled() {
         if queue.is_locked().await? {
             debug!("Queue is locked, skipping checking new crates");
             time::sleep(WAIT_TIME).await;
@@ -127,6 +129,9 @@ pub(crate) async fn run_sqs_subscriber(
 
         time::sleep(SLEEP_BETWEEN_REQUESTS).await;
     }
+
+    info!("SQS subscriber stopped");
+    Ok(())
 }
 
 async fn process_messages(
@@ -192,7 +197,12 @@ async fn process_sqs_event(
     let event: IndexChangeEventV1 = match serde_json::from_str(body) {
         Ok(event) => event,
         Err(err) => {
-            metrics.record_event_processing_time(EventSource::Sqs, None, false, start.elapsed());
+            metrics.record_event_processing_time(
+                EventSource::Sqs,
+                None,
+                false,
+                start.elapsed().into(),
+            );
             return Err(err).context("error parsing event from json");
         }
     };
@@ -208,15 +218,15 @@ async fn process_sqs_event(
         "crates.io index event"
     );
 
-    if let Ok(lag) = (Utc::now() - event.occurred_at).to_std() {
-        metrics.record_event_lag(EventSource::Sqs, lag);
+    if let Ok(lag) = Duration::try_from(Timestamp::now().duration_since(event.occurred_at)) {
+        metrics.record_event_lag(EventSource::Sqs, lag.into());
     }
 
     let processing_result = if config.crates_io_events_active() {
         retry_async(
             || {
                 let change = event.change.clone();
-                async move { process_change(context, &change, config).await }
+                async move { process_change(context, &change, config, metrics).await }
             },
             3,
         )
@@ -230,7 +240,7 @@ async fn process_sqs_event(
         EventSource::Sqs,
         Some(event.change.kind()),
         processing_result.is_ok(),
-        start.elapsed(),
+        start.elapsed().into(),
     );
     processing_result?;
 
@@ -242,15 +252,16 @@ async fn process_sqs_event(
 }
 
 /// Process a crate change
-#[instrument(skip(context, config))]
+#[instrument(skip(context, config, metrics))]
 pub(crate) async fn process_change(
     context: &Context,
     change: &IndexChangeV1,
     config: &Config,
+    metrics: &WatcherMetrics,
 ) -> Result<()> {
     match change {
         IndexChangeV1::Added(crate_version) => {
-            process_version_added(context, &crate_version.try_into()?).await?
+            process_version_added(context, &crate_version.try_into()?, metrics).await?
         }
         IndexChangeV1::Yanked(crate_version) => {
             process_version_yank_status(context, &crate_version.try_into()?, true).await?
@@ -319,6 +330,7 @@ mod tests {
                 version: V1.to_string(),
             }),
             env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
         )
         .await?;
 
@@ -350,6 +362,7 @@ mod tests {
                 version: V1.to_string(),
             }),
             env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
         )
         .await?;
 
@@ -387,6 +400,7 @@ mod tests {
                 version: V1.to_string(),
             }),
             env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
         )
         .await?;
 
@@ -421,6 +435,7 @@ mod tests {
                 name: KRATE.to_string(),
             },
             env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
         )
         .await?;
 
@@ -445,8 +460,20 @@ mod tests {
             version: V1.to_string(),
         });
 
-        process_change(&env, &change, env.config()).await?;
-        process_change(&env, &change, env.config()).await?;
+        process_change(
+            &env,
+            &change,
+            env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
+        )
+        .await?;
+        process_change(
+            &env,
+            &change,
+            env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
+        )
+        .await?;
 
         let queue = env.build_queue()?.queued_crates().await?;
         assert_eq!(queue.len(), 1);
@@ -482,6 +509,7 @@ mod tests {
                 version: V2.to_string(),
             }),
             env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
         )
         .await?;
 
@@ -509,8 +537,20 @@ mod tests {
             version: V1.to_string(),
         });
 
-        process_change(&env, &change, env.config()).await?;
-        process_change(&env, &change, env.config()).await?;
+        process_change(
+            &env,
+            &change,
+            env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
+        )
+        .await?;
+        process_change(
+            &env,
+            &change,
+            env.config(),
+            &WatcherMetrics::new(env.meter_provider()),
+        )
+        .await?;
 
         assert!(
             sqlx::query_scalar!("SELECT id FROM releases")

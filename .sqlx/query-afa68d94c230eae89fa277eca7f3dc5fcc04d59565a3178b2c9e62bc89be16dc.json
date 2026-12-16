@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT last_build_time FROM release_build_status WHERE rid = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "last_build_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "last_build_time"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "afa68d94c230eae89fa277eca7f3dc5fcc04d59565a3178b2c9e62bc89be16dc"
+}

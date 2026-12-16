@@ -7,27 +7,28 @@ use crate::{
     },
     handlers::builds::{self, Build},
     impl_axum_webpage,
-    match_release::{MatchedRelease, match_version},
+    match_release::{LazyReleases, MatchedRelease, match_version},
     metadata::MetaData,
     page::templates::{RenderBrands, RenderRegular, RenderSolid, filters},
+    search_indexing::SearchIndexing,
     utils::{get_correct_docsrs_style_file, licenses},
 };
 use anyhow::{Context, Result};
 use askama::Template;
 use axum::{
-    extract::State,
+    extract::{RawQuery, State},
     response::{IntoResponse, Response as AxumResponse},
 };
-use chrono::{DateTime, Utc};
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
-use docs_rs_headers::CanonicalUrl;
 use docs_rs_registry_api::OwnerKind;
 use docs_rs_storage::{AsyncStorage, PathNotFoundError};
 use docs_rs_types::{
     BuildId, BuildStatus, ByteSize, CrateId, Duration, KrateName, ReleaseId, ReqVersion, Version,
 };
+use docs_rs_uri::EscapedURI;
 use futures_util::stream::TryStreamExt;
+use jiff::Timestamp;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -41,7 +42,7 @@ pub(crate) struct CrateDetails {
     pub(crate) dependencies: Vec<Dependency>,
     readme: Option<String>,
     rustdoc: Option<String>, // this is description_long in database
-    release_time: Option<DateTime<Utc>>,
+    release_time: Option<Timestamp>,
     build_status: BuildStatus,
     pub latest_build_id: Option<BuildId>,
     last_successful_build: Option<Version>,
@@ -51,7 +52,8 @@ pub(crate) struct CrateDetails {
     pub homepage_url: Option<String>,
     have_examples: Option<bool>, // need to check this manually
     pub target_name: Option<String>,
-    releases: Vec<Release>,
+    latest_release: Option<Release>,
+    releases: LazyReleases,
     repository_metadata: Option<RepositoryMetadata>,
     pub(crate) metadata: MetaData,
     is_library: Option<bool>,
@@ -89,6 +91,7 @@ impl CrateDetails {
             &release.corrected_name.unwrap_or(release.name),
             &release.release.version,
             Some(release.req_version),
+            release.latest_release,
             release.all_releases,
         )
         .await?
@@ -100,7 +103,8 @@ impl CrateDetails {
         name: &KrateName,
         version: &Version,
         req_version: Option<ReqVersion>,
-        prefetched_releases: Vec<Release>,
+        latest_release: Option<Release>,
+        releases: LazyReleases,
     ) -> Result<Option<CrateDetails>, anyhow::Error> {
         let krate = match sqlx::query!(
             r#"SELECT
@@ -134,10 +138,10 @@ impl CrateDetails {
                 releases.default_target,
                 releases.source_size as "source_size?: ByteSize",
                 builds.documentation_size as "documentation_size?: ByteSize",
-                -- we're using the rustc version here to set the correct CSS file
+                -- we're using the rustc nightly date here to set the correct CSS file
                 -- in the metadata.
                 -- So we're only interested in successful builds here.
-                builds.rustc_version as "rustc_version?",
+                builds.rustc_nightly_date as "rustc_nightly_date?",
                 doc_coverage.total_items,
                 doc_coverage.documented_items,
                 doc_coverage.total_items_needing_examples,
@@ -148,7 +152,7 @@ impl CrateDetails {
             LEFT JOIN doc_coverage ON doc_coverage.release_id = releases.id
             LEFT JOIN repositories ON releases.repository_id = repositories.id
             LEFT JOIN LATERAL (
-                 SELECT rustc_version, documentation_size, id
+                 SELECT rustc_nightly_date, documentation_size, id
                  FROM builds
                  WHERE
                     builds.rid = releases.id AND
@@ -182,13 +186,12 @@ impl CrateDetails {
             rustdoc_status: krate.rustdoc_status,
             target_name: krate.target_name.clone(),
             default_target: krate.default_target,
-            doc_targets: krate.doc_targets.map(parse_doc_targets),
+            doc_targets: krate.doc_targets.as_ref().map(parse_doc_targets),
             yanked: krate.yanked,
             rustdoc_css_file: krate
-                .rustc_version
-                .as_deref()
-                .map(get_correct_docsrs_style_file)
-                .transpose()?,
+                .rustc_nightly_date
+                .map(|date| get_correct_docsrs_style_file(date.to_jiff())),
+            latest_build_id: krate.latest_build_id,
         };
 
         // When documentation_url points to docs.rs itself, then we don't need to
@@ -230,7 +233,7 @@ impl CrateDetails {
             dependencies,
             readme: None,
             rustdoc: krate.description_long,
-            release_time: krate.release_time,
+            release_time: krate.release_time.map(jiff_sqlx::Timestamp::to_jiff),
             build_status: krate.build_status,
             latest_build_id: krate.latest_build_id,
             last_successful_build: None,
@@ -240,7 +243,8 @@ impl CrateDetails {
             homepage_url: krate.homepage_url,
             have_examples: krate.have_examples,
             target_name: krate.target_name,
-            releases: prefetched_releases,
+            latest_release,
+            releases,
             repository_metadata,
             metadata,
             documentation_url,
@@ -273,6 +277,8 @@ impl CrateDetails {
         if crate_details.build_status != BuildStatus::Success {
             crate_details.last_successful_build = crate_details
                 .releases
+                .get(conn)
+                .await?
                 .iter()
                 .filter(|release| {
                     release.build_status == BuildStatus::Success && release.yanked == Some(false)
@@ -302,7 +308,7 @@ impl CrateDetails {
                 return Err(err);
             }
         };
-        let manifest = String::from_utf8(manifest.content)
+        let manifest = String::from_utf8(manifest.content.into())
             .context("parsing Cargo.toml")?
             .parse::<toml::Table>()
             .context("parsing Cargo.toml")?;
@@ -318,7 +324,7 @@ impl CrateDetails {
                 .await
             {
                 Ok(readme) => {
-                    let readme = String::from_utf8(readme.content)
+                    let readme = String::from_utf8(readme.content.into())
                         .with_context(|| format!("parsing {path} content"))?;
                     return Ok(Some(readme));
                 }
@@ -331,12 +337,6 @@ impl CrateDetails {
             }
         }
         Ok(None)
-    }
-
-    /// Returns the latest non-yanked, non-prerelease release of this crate (or latest
-    /// prereleased if that is all that exist). Returns `None` if every release is yanked.
-    pub fn latest_release(&self) -> Option<&Release> {
-        docs_rs_database::crate_details::latest_release(&self.releases)
     }
 }
 
@@ -419,7 +419,6 @@ struct CrateDetailsPage {
     rustdoc: Option<String>, // this is description_long in database
     source_size: Option<ByteSize>,
     documentation_size: Option<ByteSize>,
-    canonical_url: CanonicalUrl,
     params: RustdocParams,
 }
 
@@ -464,6 +463,7 @@ pub(crate) async fn crate_details_handler(
     }
 
     let mut details = CrateDetails::from_matched_release(&mut conn, matched_release).await?;
+    let releases = details.releases.take(&mut conn).await?;
 
     let build_statistics =
         BuildStatistics::fetch_for_release(&mut conn, details.crate_id, details.release_id).await?;
@@ -491,7 +491,6 @@ pub(crate) async fn crate_details_handler(
         repository_url,
         repository_metadata,
         dependencies,
-        releases,
         readme,
         build_status,
         rustdoc_status,
@@ -505,39 +504,36 @@ pub(crate) async fn crate_details_handler(
 
     let is_latest_version = params.req_version().is_latest();
 
-    let mut res = CrateDetailsPage {
-        version,
-        name: name.clone(),
-        owners,
-        metadata,
-        documented_items,
-        total_items,
-        total_items_needing_examples,
-        build_statistics,
-        items_with_examples,
-        homepage_url,
-        documentation_url,
-        repository_url,
-        repository_metadata,
-        dependencies,
-        releases,
-        readme,
-        build_status,
-        rustdoc_status,
-        is_library,
-        last_successful_build,
-        rustdoc,
-        source_size,
-        documentation_size,
-        canonical_url: CanonicalUrl::from_uri(
-            params
-                .clone()
-                .with_req_version(ReqVersion::Latest)
-                .crate_details_url(),
-        ),
-        params,
-    }
-    .into_response();
+    let mut res = (
+        SearchIndexing::latest_only(is_latest_version),
+        CrateDetailsPage {
+            version,
+            name: name.clone(),
+            owners,
+            metadata,
+            documented_items,
+            total_items,
+            total_items_needing_examples,
+            build_statistics,
+            items_with_examples,
+            homepage_url,
+            documentation_url,
+            repository_url,
+            repository_metadata,
+            dependencies,
+            releases,
+            readme,
+            build_status,
+            rustdoc_status,
+            is_library,
+            last_successful_build,
+            rustdoc,
+            source_size,
+            documentation_size,
+            params,
+        },
+    )
+        .into_response();
     res.extensions_mut()
         .insert::<CachePolicy>(if is_latest_version {
             CachePolicy::ForeverInCdn(name.into())
@@ -548,45 +544,54 @@ pub(crate) async fn crate_details_handler(
 }
 
 #[derive(Template)]
-#[template(path = "rustdoc/releases.html")]
+#[template(path = "rustdoc/crate_details_menu.html")]
 #[derive(Debug, Clone, PartialEq)]
-struct ReleaseList {
-    crate_name: KrateName,
+struct CrateDetailsMenu {
+    krate: CrateDetails,
     releases: Vec<Release>,
+    permalink_path: EscapedURI,
     params: RustdocParams,
 }
 
 impl_axum_webpage! {
-    ReleaseList,
+    CrateDetailsMenu,
     cache_policy = |page| CachePolicy::ForeverInCdn(
-        page.crate_name.clone().into()
+        page.krate.name.clone().into()
     ),
     cpu_intensive_rendering = true,
 }
 
 #[tracing::instrument]
-pub(crate) async fn get_all_releases(
+pub(crate) async fn get_crate_details_menu(
     params: RustdocParams,
+    RawQuery(original_query): RawQuery,
     mut conn: DbConnection,
 ) -> AxumResult<AxumResponse> {
     let params = params.with_page_kind(PageKind::Rustdoc);
-    // NOTE: we're getting RustDocParams here, where both target and path are optional.
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
         .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
     let params = params.apply_matched_release(&matched_release);
 
     if matched_release.build_status() != BuildStatus::Success {
-        // This handler should only be used for successful builds, so then we have all rows in the
-        // `releases` table filled with data.
-        // If we need this view at some point for in-progress releases or failed releases, we need
-        // to handle empty doc targets.
+        // Only rustdoc pages load this menu, so there is a successful build.
+        // Otherwise we'd have to handle empty doc targets in the links.
         return Err(AxumNope::CrateNotFound);
     }
 
-    Ok(ReleaseList {
-        crate_name: matched_release.name.clone(),
-        releases: matched_release.all_releases,
+    let mut details = CrateDetails::from_matched_release(&mut conn, matched_release).await?;
+    let releases = details.releases.take(&mut conn).await?;
+    // the rustdoc page forwards its query, so the permalink keeps it
+    let permalink_path = params
+        .clone()
+        .with_req_version(&details.version)
+        .rustdoc_url()
+        .append_raw_query(original_query.as_deref());
+
+    Ok(CrateDetailsMenu {
+        krate: details,
+        releases,
+        permalink_path,
         params,
     }
     .into_response())
@@ -656,8 +661,7 @@ pub(crate) async fn get_all_platforms_inner(
         .into_response());
     }
 
-    let latest_release =
-        docs_rs_database::crate_details::latest_release(&matched_release.all_releases);
+    let latest_release = matched_release.latest_release.as_ref();
 
     let current_target = if latest_release
         .map(|r| r.build_status.is_success())
@@ -706,7 +710,7 @@ mod tests {
     use docs_rs_database::{crate_details::releases_for_crate, releases::update_build_status};
     use docs_rs_registry_api::CrateOwner;
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
-    use docs_rs_types::testing::{FOO, V1};
+    use docs_rs_types::testing::{DUMMY, FOO, V1, V2, V3};
     use docs_rs_types::{KrateName, SimpleBuildError};
     use http::StatusCode;
     use kuchikiki::traits::TendrilSink;
@@ -737,21 +741,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            crate_details(&mut *conn, name, version, None)
-                .await
-                .build_status,
+            crate_details(&mut *conn, name, version).await.build_status,
             status
         );
 
         status
     }
 
-    async fn crate_details<K, V>(
-        conn: &mut sqlx::PgConnection,
-        name: K,
-        version: V,
-        req_version: Option<ReqVersion>,
-    ) -> CrateDetails
+    async fn crate_details<K, V>(conn: &mut sqlx::PgConnection, name: K, version: V) -> CrateDetails
     where
         K: TryInto<KrateName>,
         K::Error: std::error::Error + Send + Sync + 'static,
@@ -761,19 +758,11 @@ mod tests {
         let name = name.try_into().expect("invalid crate name");
         let version = version.try_into().expect("invalid version");
 
-        let crate_id = sqlx::query_scalar!(
-            r#"SELECT id as "id: CrateId" FROM crates WHERE name = $1"#,
-            name as _
-        )
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-
-        let releases = releases_for_crate(&mut *conn, crate_id).await.unwrap();
-
-        CrateDetails::new(&mut *conn, &name, &version, req_version, releases)
+        let matched = match_version(&mut *conn, &name, &ReqVersion::Exact(version))
             .await
-            .unwrap()
+            .unwrap();
+        CrateDetails::from_matched_release(&mut *conn, matched)
+            .await
             .unwrap()
     }
 
@@ -785,7 +774,7 @@ mod tests {
     ) -> Result<(), Error> {
         let version = version.parse::<Version>()?;
         let mut conn = pool.get_async().await?;
-        let details = crate_details(&mut conn, package, version, None).await;
+        let details = crate_details(&mut conn, package, version).await;
 
         anyhow::ensure!(
             details.last_successful_build == expected_last_successful_build,
@@ -823,9 +812,9 @@ mod tests {
                 .create()
                 .await?;
 
-            let details_0_1 = crate_details(&mut conn, "foo", "0.1.0", None).await;
-            let details_0_2 = crate_details(&mut conn, "foo", "0.2.0", None).await;
-            let details_0_3 = crate_details(&mut conn, "foo", "0.3.0", None).await;
+            let details_0_1 = crate_details(&mut conn, "foo", "0.1.0").await;
+            let details_0_2 = crate_details(&mut conn, "foo", "0.2.0").await;
+            let details_0_3 = crate_details(&mut conn, "foo", "0.3.0").await;
 
             assert_eq!(
                 details_0_1.documentation_url,
@@ -1024,13 +1013,16 @@ mod tests {
                 .await?;
 
             let mut conn = db.get_async().await?;
-            let mut details = crate_details(&mut conn, "foo", "0.2.0", None).await;
-            for detail in &mut details.releases {
+            let details = crate_details(&mut conn, "foo", "0.2.0").await;
+            let mut releases = releases_for_crate(&mut conn, details.crate_id).await?;
+            for detail in &mut releases {
                 detail.release_time = None;
             }
 
+            let doc_targets = Some(serde_json::json!(["x86_64-unknown-linux-gnu"]));
+
             assert_eq!(
-                details.releases,
+                releases,
                 vec![
                     Release {
                         version: Version::parse("1.0.0")?,
@@ -1038,11 +1030,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(true),
                         rustdoc_status: Some(true),
-                        id: details.releases[0].id,
+                        id: releases[0].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: true,
                     },
                     Release {
                         version: Version::parse("0.12.0")?,
@@ -1050,11 +1043,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(true),
                         rustdoc_status: Some(true),
-                        id: details.releases[1].id,
+                        id: releases[1].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                     Release {
                         version: Version::parse("0.3.0")?,
@@ -1062,11 +1056,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(true),
                         rustdoc_status: Some(false),
-                        id: details.releases[2].id,
+                        id: releases[2].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                     Release {
                         version: Version::parse("0.2.0")?,
@@ -1074,11 +1069,12 @@ mod tests {
                         yanked: Some(true),
                         is_library: Some(true),
                         rustdoc_status: Some(true),
-                        id: details.releases[3].id,
+                        id: releases[3].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                     Release {
                         version: Version::parse("0.2.0-alpha")?,
@@ -1086,11 +1082,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(true),
                         rustdoc_status: Some(true),
-                        id: details.releases[4].id,
+                        id: releases[4].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                     Release {
                         version: Version::parse("0.1.1")?,
@@ -1098,11 +1095,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(true),
                         rustdoc_status: Some(true),
-                        id: details.releases[5].id,
+                        id: releases[5].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                     Release {
                         version: Version::parse("0.1.0")?,
@@ -1110,11 +1108,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(true),
                         rustdoc_status: Some(true),
-                        id: details.releases[6].id,
+                        id: releases[6].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                     Release {
                         version: Version::parse("0.0.1")?,
@@ -1122,11 +1121,12 @@ mod tests {
                         yanked: Some(false),
                         is_library: Some(false),
                         rustdoc_status: Some(false),
-                        id: details.releases[7].id,
+                        id: releases[7].id,
                         target_name: Some("foo".to_owned()),
                         release_time: None,
                         default_target: Some("x86_64-unknown-linux-gnu".into()),
-                        doc_targets: Some(vec!["x86_64-unknown-linux-gnu".into()]),
+                        doc_targets: doc_targets.clone(),
+                        is_latest: false,
                     },
                 ]
             );
@@ -1136,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn test_canonical_url() {
+    fn only_latest_is_indexed() {
         async_wrapper(|env| async move {
             env.fake_release()
                 .await
@@ -1158,16 +1158,20 @@ mod tests {
                 .get(&format!("/crate/{krate}/0.0.1"))
                 .await?;
             response.assert_cache_control(
-                CachePolicy::ForeverInCdnAndStaleInBrowser(krate.into()),
+                CachePolicy::ForeverInCdnAndStaleInBrowser(krate.clone().into()),
                 env.config(),
             );
+            assert_eq!(response.headers().get("x-robots-tag").unwrap(), "noindex");
+            assert!(!response.text().await?.contains("rel=\"canonical\""));
 
-            assert!(
-                response
-                    .text()
-                    .await?
-                    .contains("rel=\"canonical\" href=\"https://docs.rs/crate/foo/latest")
-            );
+            let response = env
+                .web_app()
+                .await
+                .get(&format!("/crate/{krate}/latest"))
+                .await?;
+            assert!(response.status().is_success());
+            assert!(response.headers().get("x-robots-tag").is_none());
+            assert!(!response.text().await?.contains("rel=\"canonical\""));
 
             Ok(())
         })
@@ -1207,6 +1211,25 @@ mod tests {
                 "binary-0.1.0 is not a library"
             );
 
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn pages_render_without_rustc_nightly_date() {
+        async_wrapper(|env| async move {
+            // no `rustc_nightly_date` => no rustdoc CSS file to pick.
+            env.fake_release()
+                .await
+                .name("foo")
+                .version("0.1.0")
+                .builds(vec![FakeBuild::default().without_rustc_version()])
+                .create()
+                .await?;
+
+            let web = env.web_app().await;
+            web.assert_success("/crate/foo/0.1.0").await?;
+            web.assert_success("/foo/0.1.0/foo/").await?;
             Ok(())
         });
     }
@@ -1271,7 +1294,7 @@ mod tests {
                 .await?;
 
             let mut conn = db.get_async().await?;
-            let details = crate_details(&mut conn, "foo", "0.0.1", None).await;
+            let details = crate_details(&mut conn, "foo", "0.0.1").await;
             assert_eq!(
                 details.owners,
                 vec![(
@@ -1299,7 +1322,7 @@ mod tests {
                 .create()
                 .await?;
 
-            let details = crate_details(&mut conn, "foo", "0.0.1", None).await;
+            let details = crate_details(&mut conn, "foo", "0.0.1").await;
             let mut owners = details.owners;
             owners.sort();
             assert_eq!(
@@ -1332,7 +1355,7 @@ mod tests {
                 .await?;
 
             let mut conn = db.get_async().await?;
-            let details = crate_details(&mut conn, "foo", "0.0.1", None).await;
+            let details = crate_details(&mut conn, "foo", "0.0.1").await;
             assert_eq!(
                 details.owners,
                 vec![(
@@ -1356,7 +1379,7 @@ mod tests {
                 .await?;
 
             let mut conn = db.get_async().await?;
-            let details = crate_details(&mut conn, "foo", "0.0.1", None).await;
+            let details = crate_details(&mut conn, "foo", "0.0.1").await;
             assert_eq!(
                 details.owners,
                 vec![(
@@ -1731,6 +1754,86 @@ mod tests {
         });
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crate_details_menu_not_found() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(DUMMY)
+            .version(V1)
+            .builds(vec![
+                FakeBuild::default().build_status(BuildStatus::Failure),
+            ])
+            .create()
+            .await?;
+
+        let resp = env
+            .web_app()
+            .await
+            .get(&format!("/crate/dummy/{V1}/menus/details/"))
+            .await?;
+        // no successful build
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let resp = env
+            .web_app()
+            .await
+            .get("/crate/unknown/latest/menus/details/")
+            .await?;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn release_dropdown_links_releases_without_docs_to_crate_details() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(DUMMY)
+            .version(V1)
+            .create()
+            .await?;
+        env.fake_release()
+            .await
+            .name(DUMMY)
+            .version(V2)
+            .build_result_failed()
+            .create()
+            .await?;
+        env.fake_release()
+            .await
+            .name(DUMMY)
+            .version(V3)
+            .binary(true)
+            .create()
+            .await?;
+
+        let response = env
+            .web_app()
+            .await
+            .assert_success(&format!(
+                "/crate/dummy/{V1}/menus/details/dummy/struct.Item.html"
+            ))
+            .await?;
+
+        let links: Vec<String> = kuchikiki::parse_html()
+            .one(response.text().await?)
+            .select("#releases-list li a")
+            .unwrap()
+            .map(|el| el.attributes.borrow().get("href").unwrap().to_owned())
+            .collect();
+
+        assert_eq!(
+            links,
+            vec![
+                format!("/crate/dummy/{V3}"),
+                format!("/crate/dummy/{V2}"),
+                format!("/crate/dummy/{V1}/target-redirect/dummy/struct.Item.html"),
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn check_crate_name_in_redirect() {
         async fn check_links(env: &TestEnvironment, url: &str, links: Vec<String>) {
@@ -1739,7 +1842,7 @@ mod tests {
 
             let platform_links: Vec<String> = kuchikiki::parse_html()
                 .one(response.text().await.unwrap())
-                .select("li a")
+                .select("#releases-list li a")
                 .expect("invalid selector")
                 .map(|el| {
                     let attributes = el.attributes.borrow();
@@ -1775,7 +1878,7 @@ mod tests {
             check_links(
                 // https://github.com/rust-lang/docs.rs/issues/2922
                 &env,
-                "/crate/dummy-ba/0.5.0/menus/releases/x86_64-unknown-linux-gnu/src/dummy_ba/de.rs.html",
+                "/crate/dummy-ba/0.5.0/menus/details/x86_64-unknown-linux-gnu/src/dummy_ba/de.rs.html",
                 vec![
                     "/crate/dummy-ba/0.5.0/target-redirect/x86_64-unknown-linux-gnu/src/dummy_ba/de.rs.html".to_string(),
                     "/crate/dummy-ba/0.4.0/target-redirect/x86_64-unknown-linux-gnu/src/dummy_ba/de.rs.html".to_string(),
@@ -1785,7 +1888,7 @@ mod tests {
 
             check_links(
                 &env,
-                "/crate/dummy-ba/latest/menus/releases/dummy_ba/index.html",
+                "/crate/dummy-ba/latest/menus/details/dummy_ba/index.html",
                 vec![
                     "/crate/dummy-ba/0.5.0/target-redirect/dummy_ba/".to_string(),
                     "/crate/dummy-ba/0.4.0/target-redirect/dummy_ba/".to_string(),
@@ -1795,12 +1898,15 @@ mod tests {
 
             check_links(
                 &env,
-                "/crate/dummy-ba/latest/menus/releases/x86_64-unknown-linux-gnu/dummy_ba/index.html",
+                "/crate/dummy-ba/latest/menus/details/x86_64-unknown-linux-gnu/dummy_ba/index.html",
                 vec![
-                    "/crate/dummy-ba/0.5.0/target-redirect/x86_64-unknown-linux-gnu/dummy_ba/".to_string(),
-                    "/crate/dummy-ba/0.4.0/target-redirect/x86_64-unknown-linux-gnu/dummy_ba/".to_string(),
+                    "/crate/dummy-ba/0.5.0/target-redirect/x86_64-unknown-linux-gnu/dummy_ba/"
+                        .to_string(),
+                    "/crate/dummy-ba/0.4.0/target-redirect/x86_64-unknown-linux-gnu/dummy_ba/"
+                        .to_string(),
                 ],
-            ).await;
+            )
+            .await;
 
             Ok(())
         });
@@ -1952,7 +2058,7 @@ mod tests {
             check_readme("/crate/dummy/0.4.0".into(), "storage meread".into()).await;
 
             let mut conn = env.async_conn().await?;
-            let details = crate_details(&mut conn, "dummy", "0.5.0", None).await;
+            let details = crate_details(&mut conn, "dummy", "0.5.0").await;
             assert!(matches!(
                 details.fetch_readme(env.storage()?).await,
                 Ok(None)

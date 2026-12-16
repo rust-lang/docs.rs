@@ -259,9 +259,9 @@ impl AsyncStorage {
                     // We're not checking for the _type_ of error here, which could be improved
                     // in the future, but also doesn't hurt much.
                     //
-                    // NOTE: this only works because when creating the stream in `get_stream`, we're
-                    // already starting to decompress the first couple of bytes by filling
-                    // the BufReader buffer.
+                    // NOTE: this only works because `StreamingBlob::decompress` already
+                    // decompresses the first chunk, so broken data fails here and not later
+                    // while streaming.
                     // The reader of the `StreamingBlob` will still see the full stream.
                     warn!(
                         ?err,
@@ -375,20 +375,25 @@ impl AsyncStorage {
             }
         }
 
-        tokio::try_join!(
-            self.backend.upload_stream(StreamUpload {
+        // Upload the zip before the index: when overwriting an archive, a reader with the
+        // old index and the new zip fails (and purges its cache), while the new index
+        // with the old zip can silently decode garbage.
+        self.backend
+            .upload_stream(StreamUpload {
                 path: archive_path.to_string(),
                 mime: mimes::APPLICATION_ZIP.clone(),
                 source: StreamUploadSource::File(zip_path),
                 compression: None,
-            }),
-            self.backend.upload_stream(StreamUpload {
+            })
+            .await?;
+        self.backend
+            .upload_stream(StreamUpload {
                 path: remote_index_path,
                 mime: mime::APPLICATION_OCTET_STREAM,
                 source: StreamUploadSource::File(compressed_index_path),
                 compression: Some(index_compression_alg),
             })
-        )?;
+            .await?;
 
         Ok(stats)
     }
@@ -866,14 +871,14 @@ mod backend_tests {
         let file = storage
             .get_from_archive("folder/test.zip", None, "Cargo.toml")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "folder/test.zip/Cargo.toml");
 
         let file = storage
             .get_from_archive("folder/test.zip", None, "src/main.rs")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "folder/test.zip/src/main.rs");
 
@@ -918,12 +923,12 @@ mod backend_tests {
         );
 
         let file = storage.get("prefix/Cargo.toml", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "prefix/Cargo.toml");
 
         let file = storage.get("prefix/src/main.rs", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "prefix/src/main.rs");
 
@@ -1071,6 +1076,51 @@ mod backend_tests {
         Ok(())
     }
 
+    async fn test_dot_segments_not_found(storage: &AsyncStorage) -> Result<()> {
+        let path = "rustdoc-static/../../sources/foo/1.0.0.zip";
+
+        assert!(!storage.exists(path).await?);
+        assert!(
+            storage
+                .get(path, ByteSize::MAX)
+                .await
+                .unwrap_err()
+                .is::<PathNotFoundError>()
+        );
+
+        Ok(())
+    }
+
+    async fn test_dot_segments_dont_resolve_to_existing_file(storage: &AsyncStorage) -> Result<()> {
+        let path = "sources/foo/1.0.0.zip";
+        storage.store_one(path, "content").await?;
+
+        assert!(storage.exists(path).await?);
+        assert_eq!(
+            storage.get(path, ByteSize::MAX).await?.content,
+            &b"content"[..]
+        );
+
+        for relative in [
+            "sources/foo/./1.0.0.zip",
+            "sources/bar/../foo/1.0.0.zip",
+            "rustdoc-static/../sources/foo/1.0.0.zip",
+            "rustdoc-static/../../sources/foo/1.0.0.zip",
+        ] {
+            assert!(!storage.exists(relative).await?, "{relative}");
+            assert!(
+                storage
+                    .get(relative, ByteSize::MAX)
+                    .await
+                    .unwrap_err()
+                    .is::<PathNotFoundError>(),
+                "{relative}"
+            );
+        }
+
+        Ok(())
+    }
+
     // Remember to add the test name to the macro below when adding a new one.
 
     macro_rules! backend_tests {
@@ -1124,6 +1174,8 @@ mod backend_tests {
         }
 
         tests {
+            test_dot_segments_not_found,
+            test_dot_segments_dont_resolve_to_existing_file,
             test_batched_uploads,
             test_exists,
             test_get_object,

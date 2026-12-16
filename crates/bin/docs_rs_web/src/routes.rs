@@ -1,9 +1,9 @@
 use crate::{
-    cache::CachePolicy,
+    cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
     error::AxumNope,
     handlers::{
-        about, build_details, build_status, builds, crate_details, features, releases, rustdoc,
-        sitemap, source,
+        about, build_details, build_status, builds, crate_details, features, health, releases,
+        rustdoc, sitemap, source,
         statics::{build_static_router, static_root_dir},
         status,
     },
@@ -20,9 +20,12 @@ use axum::{
     response::{IntoResponse, Redirect},
     routing::{MethodRouter, get, post},
 };
-use axum_extra::routing::RouterExt;
+use axum_extra::{headers::ContentType, routing::RouterExt, typed_header::TypedHeader};
 use std::{convert::Infallible, sync::Arc};
 use tracing::{debug, instrument};
+
+pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
+const LLMS_TXT: &str = include_str!("../templates/core/llms.md");
 
 const INTERNAL_PREFIXES: &[&str] = &["-", "about", "crate", "releases", "sitemap.xml"];
 
@@ -110,10 +113,13 @@ async fn block_blacklisted_prefixes_middleware(
     next.run(request).await
 }
 
-fn cached_permanent_redirect(uri: &str) -> impl IntoResponse {
+/// generate a cdn-cached temporary redirect.
+pub(crate) fn cached_static_redirect(uri: &str) -> impl IntoResponse {
     (
-        Extension(CachePolicy::ForeverInCdnAndBrowser),
-        Redirect::permanent(uri),
+        Extension(CachePolicy::ForeverInCdn(
+            SURROGATE_KEY_DOCSRS_STATIC.into(),
+        )),
+        Redirect::temporary(&format!("/-/static/v/{}/{uri}", crate::STATIC_ASSET_HASH)),
     )
 }
 
@@ -132,32 +138,62 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
     // - `/{crate}/{version}/{target}`
     //
     Ok(AxumRouter::new()
+        .route("/-/health", get(health::health_check))
         // Well known resources, robots.txt and favicon.ico support redirection, the sitemap.xml
         // must live at the site root:
         //   https://developers.google.com/search/reference/robots_txt#handling-http-result-codes
         //   https://support.google.com/webmasters/answer/183668?hl=en
         .route(
             "/robots.txt",
+            get_static(metrics, || async { cached_static_redirect("robots.txt") }),
+        )
+        .route(
+            LLMS_TXT_PATH,
             get_static(metrics, || async {
-                cached_permanent_redirect("/-/static/robots.txt")
+                // Served directly, see https://llmstxt.org/
+                // * we don't know if agents follow redirects, so we serve directly.
+                // * the scope of one `llms.txt` is the path where it's served, and below.
+                // * so this file is for all of docs.rs
+                (
+                    Extension(CachePolicy::ForeverInCdn(
+                        SURROGATE_KEY_DOCSRS_STATIC.into(),
+                    )),
+                    TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
+                    LLMS_TXT,
+                )
             }),
         )
         .route(
             "/favicon.ico",
-            get_static(metrics, || async {
-                cached_permanent_redirect("/-/static/favicon.ico")
-            }),
+            get_static(metrics, || async { cached_static_redirect("favicon.ico") }),
         )
         // `.nest` with fallbacks is currently broken, `.nest_service works
         // https://github.com/tokio-rs/axum/issues/3138
         .nest_service(
+            // serve static files without browser caching.
+            // Will be purged on each deploy.
             "/-/static",
-            build_static_router(static_root_dir()?, metrics),
+            build_static_router(
+                static_root_dir()?,
+                metrics,
+                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+            ),
+        )
+        // The hash only busts caches; older pages still receive current assets.
+        .nest_service(
+            // serve static files with a asset hash in the url.
+            // can be cached forever in the browser & cdn.
+            "/-/static/v/{asset_hash}",
+            build_static_router(
+                static_root_dir()?,
+                metrics,
+                CachePolicy::ForeverInCdnAndBrowser,
+            ),
         )
         .route(
             "/opensearch.xml",
             get_static(metrics, || async {
-                cached_permanent_redirect("/-/static/opensearch.xml")
+                cached_static_redirect("opensearch.xml")
             }),
         )
         .route_with_tsr(
@@ -165,11 +201,11 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
             get_internal(metrics, sitemap::sitemapindex_handler),
         )
         .route_with_tsr(
-            "/-/sitemap/recent/{date}/sitemap.xml",
+            "/-/sitemap/recent/{day}/sitemap.xml",
             get_internal(metrics, sitemap::recent_sitemap_handler),
         )
         .route_with_tsr(
-            "/-/sitemap/{letter}/sitemap.xml",
+            "/-/sitemap/{bucket}/sitemap.xml",
             get_internal(metrics, sitemap::sitemap_handler),
         )
         .route_with_tsr("/-/status/", get_internal(metrics, status::status_handler))
@@ -296,8 +332,8 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
             get_internal(metrics, crate_details::get_all_platforms_root),
         )
         .route(
-            "/crate/{name}/{version}/menus/releases/{*path}",
-            get_internal(metrics, crate_details::get_all_releases),
+            "/crate/{name}/{version}/menus/details/{*path}",
+            get_internal(metrics, crate_details::get_crate_details_menu),
         )
         .route("/-/partial/alerts/", get_internal(metrics, status::alerts))
         .route(
@@ -305,7 +341,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
             get_internal(metrics, status::abnormalities),
         )
         .route(
-            "/-/partial/crate-warnings/{name}/",
+            "/-/partial/crate-warnings/{name}/{version}/",
             get_internal(metrics, status::crate_warnings),
         )
         .route(
@@ -423,7 +459,8 @@ async fn fallback() -> impl IntoResponse {
 
 #[cfg(test)]
 mod tests {
-    use crate::cache::CachePolicy;
+    use super::LLMS_TXT_PATH;
+    use crate::cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC};
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
@@ -446,9 +483,58 @@ mod tests {
         let web = env.web_app().await;
         let config = env.config();
 
-        web.assert_redirect_cached(path, target, CachePolicy::ForeverInCdnAndBrowser, config)
+        let target = format!(
+            "/-/static/v/{}/{}",
+            crate::STATIC_ASSET_HASH,
+            target.strip_prefix("/-/static/").unwrap(),
+        );
+        let response = web
+            .assert_redirect_cached(
+                path,
+                &target,
+                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                config,
+            )
             .await?;
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn llms_txt() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env
+            .web_app()
+            .await
+            .assert_success_cached(
+                LLMS_TXT_PATH,
+                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                env.config(),
+            )
+            .await?;
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert!(response.text().await?.starts_with("# docs.rs\n"));
+        Ok(())
+    }
+
+    #[test_case("/")]
+    #[test_case("/about")]
+    #[test_case(LLMS_TXT_PATH; "llms.txt")]
+    #[test_case("/robots.txt"; "redirect")]
+    #[test_case("/-/static/style.css"; "static file")]
+    #[test_case("/crate/does-not-exist"; "not found")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn llms_txt_link_header(path: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env.web_app().await.get(path).await?;
+        assert_eq!(
+            response.headers().get("link").unwrap().to_str()?,
+            format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#)
+        );
         Ok(())
     }
 

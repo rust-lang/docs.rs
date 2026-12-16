@@ -19,14 +19,6 @@ impl SizedBuffer {
         }
     }
 
-    pub fn reserve(&mut self, amount: usize) {
-        if self.inner.len() + amount > self.limit {
-            self.inner.reserve_exact(self.limit - self.inner.len());
-        } else {
-            self.inner.reserve(amount);
-        }
-    }
-
     pub fn into_inner(self) -> Vec<u8> {
         self.inner
     }
