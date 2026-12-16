@@ -23,7 +23,8 @@
   There is one page per item, and `all.html` in the documentation root lists
   every item of the crate.
 - Build status: `https://docs.rs/crate/{name}/{version}/status.json`. Whether
-  the documentation of a version built successfully.
+  the documentation of a version built successfully, with the exact crate name
+  and version that were matched.
 - Crate metadata, versions, dependencies and source code: crates.io, see
   `https://crates.io/data-access`.
 

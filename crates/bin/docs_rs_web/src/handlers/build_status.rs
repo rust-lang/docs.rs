@@ -4,48 +4,43 @@ use crate::{
     extractors::{DbConnection, rustdoc::RustdocParams},
     match_release::match_version,
 };
-use axum::{
-    Json, extract::Extension, http::header::ACCESS_CONTROL_ALLOW_ORIGIN, response::IntoResponse,
-};
+use axum::{Json, extract::Extension, response::IntoResponse};
 
 pub(crate) async fn status_handler(
     params: RustdocParams,
     mut conn: DbConnection,
-) -> impl IntoResponse {
-    (
-        Extension(CachePolicy::NoStoreMustRevalidate),
-        [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
-        // We use an async block to emulate a try block so that we can apply the above CORS header
-        // and cache policy to both successful and failed responses
-        async move {
-            let matched_release = match_version(&mut conn, params.name(), params.req_version())
-                .await?
-                .assume_exact_name()?;
+) -> AxumResult<impl IntoResponse> {
+    let matched_release = match_version(&mut conn, params.name(), params.req_version())
+        .await?
+        .into_exactly_named_or_else(|corrected_name, req_version| {
+            AxumNope::Redirect(
+                params
+                    .clone()
+                    .with_name(corrected_name.clone())
+                    .with_req_version(req_version)
+                    .build_status_url(),
+                CachePolicy::ForeverInCdn(corrected_name.into()),
+            )
+        })?
+        .into_canonical_req_version_or_else(|confirmed_name, version| {
+            AxumNope::Redirect(
+                params.clone().with_req_version(version).build_status_url(),
+                CachePolicy::ForeverInCdn(confirmed_name.into()),
+            )
+        })?;
 
-            let rustdoc_status = matched_release.rustdoc_status();
+    let rustdoc_status = matched_release.rustdoc_status();
+    let name = matched_release.name.clone();
+    let version = matched_release.into_version();
 
-            let version = matched_release
-                .into_canonical_req_version_or_else(|confirmed_name, version| {
-                    AxumNope::Redirect(
-                        params
-                            .clone()
-                            .with_name(confirmed_name)
-                            .with_req_version(version)
-                            .build_status_url(),
-                        CachePolicy::NoCaching,
-                    )
-                })?
-                .into_version();
-
-            let json = Json(serde_json::json!({
-                "version": version.to_string(),
-                "doc_status": rustdoc_status,
-            }));
-
-            AxumResult::Ok(json.into_response())
-        }
-        .await,
-    )
+    Ok((
+        Extension(CachePolicy::ForeverInCdn(params.name().into())),
+        Json(serde_json::json!({
+            "name": name,
+            "version": version.to_string(),
+            "doc_status": rustdoc_status,
+        })),
+    ))
 }
 
 #[cfg(test)]
@@ -54,9 +49,12 @@ mod tests {
         cache::CachePolicy,
         testing::{AxumResponseTestExt, AxumRouterTestExt, TestEnvironmentExt as _, async_wrapper},
     };
-    use docs_rs_types::ReqVersion;
+    use axum::{body::Body, http::Request};
+    use docs_rs_types::{KrateName, ReqVersion};
     use reqwest::StatusCode;
+    use std::str::FromStr as _;
     use test_case::test_case;
+    use tower::ServiceExt as _;
 
     #[test_case("latest")]
     #[test_case("0.1")]
@@ -78,7 +76,10 @@ mod tests {
                 .await
                 .get_and_follow_redirects(&format!("/crate/foo/{req_version}/status.json"))
                 .await?;
-            response.assert_cache_control(CachePolicy::NoStoreMustRevalidate, env.config());
+            response.assert_cache_control(
+                CachePolicy::ForeverInCdn(KrateName::from_str("foo")?.into()),
+                env.config(),
+            );
             assert_eq!(response.headers()["access-control-allow-origin"], "*");
             assert_eq!(response.status(), StatusCode::OK);
             let value: serde_json::Value = serde_json::from_str(&response.text().await?)?;
@@ -86,6 +87,7 @@ mod tests {
             assert_eq!(
                 value,
                 serde_json::json!({
+                    "name": "foo",
                     "version": "0.1.0",
                     "doc_status": true,
                 })
@@ -109,7 +111,10 @@ mod tests {
             let redirect = web
                 .assert_redirect("/crate/foo/*/status.json", "/crate/foo/latest/status.json")
                 .await?;
-            redirect.assert_cache_control(CachePolicy::NoStoreMustRevalidate, env.config());
+            redirect.assert_cache_control(
+                CachePolicy::ForeverInCdn(KrateName::from_str("foo")?.into()),
+                env.config(),
+            );
             assert_eq!(redirect.headers()["access-control-allow-origin"], "*");
 
             Ok(())
@@ -136,7 +141,10 @@ mod tests {
                     "/crate/foo/0.1.0/status.json",
                 )
                 .await?;
-            redirect.assert_cache_control(CachePolicy::NoStoreMustRevalidate, env.config());
+            redirect.assert_cache_control(
+                CachePolicy::ForeverInCdn(KrateName::from_str("foo")?.into()),
+                env.config(),
+            );
             assert_eq!(redirect.headers()["access-control-allow-origin"], "*");
 
             Ok(())
@@ -164,7 +172,10 @@ mod tests {
                 .await
                 .get_and_follow_redirects(&format!("/crate/foo/{req_version}/status.json"))
                 .await?;
-            response.assert_cache_control(CachePolicy::NoStoreMustRevalidate, env.config());
+            response.assert_cache_control(
+                CachePolicy::ForeverInCdn(KrateName::from_str("foo")?.into()),
+                env.config(),
+            );
             assert_eq!(response.headers()["access-control-allow-origin"], "*");
             assert_eq!(response.status(), StatusCode::OK);
             let value: serde_json::Value = serde_json::from_str(&response.text().await?)?;
@@ -172,10 +183,62 @@ mod tests {
             assert_eq!(
                 value,
                 serde_json::json!({
+                    "name": "foo",
                     "version": "0.1.0",
                     "doc_status": false,
                 })
             );
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn redirect_corrected_name() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("foo-bar")
+                .version("0.1.0")
+                .create()
+                .await?;
+
+            let web = env.web_app().await;
+            let redirect = web
+                .assert_redirect(
+                    "/crate/foo_bar/latest/status.json",
+                    "/crate/foo-bar/latest/status.json",
+                )
+                .await?;
+            redirect.assert_cache_control(
+                CachePolicy::ForeverInCdn(KrateName::from_str("foo-bar")?.into()),
+                env.config(),
+            );
+            assert_eq!(redirect.headers()["access-control-allow-origin"], "*");
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn cors_preflight() {
+        async_wrapper(|env| async move {
+            let response = env
+                .web_app()
+                .await
+                .oneshot(
+                    Request::options("/crate/foo/latest/status.json")
+                        .header("origin", "https://crates.io")
+                        .header("access-control-request-method", "GET")
+                        .header("access-control-request-headers", "sentry-trace")
+                        .body(Body::empty())?,
+                )
+                .await?;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["access-control-allow-origin"], "*");
+            assert_eq!(response.headers()["access-control-allow-headers"], "*");
+            assert!(!response.headers().contains_key("vary"));
 
             Ok(())
         });
@@ -205,7 +268,7 @@ mod tests {
                 .await
                 .get_and_follow_redirects(&format!("/crate/{krate}/{req_version}/status.json"))
                 .await?;
-            response.assert_cache_control(CachePolicy::NoStoreMustRevalidate, env.config());
+            response.assert_cache_control(CachePolicy::NoCaching, env.config());
             assert_eq!(response.headers()["access-control-allow-origin"], "*");
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             Ok(())
