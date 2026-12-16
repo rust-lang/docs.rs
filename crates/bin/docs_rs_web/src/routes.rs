@@ -16,12 +16,14 @@ use axum::{
     Extension, Router as AxumRouter,
     extract::{Request as AxumHttpRequest, State},
     handler::Handler as AxumHandler,
+    http::Method,
     middleware::{self, Next},
     response::{IntoResponse, Redirect},
     routing::{MethodRouter, get, post},
 };
 use axum_extra::{headers::ContentType, routing::RouterExt, typed_header::TypedHeader};
-use std::{convert::Infallible, sync::Arc};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+use tower_http::cors::{Any, CorsLayer};
 use tracing::{debug, instrument};
 
 pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
@@ -297,7 +299,15 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         )
         .route(
             "/crate/{name}/{version}/status.json",
-            get_internal(metrics, build_status::status_handler),
+            get_internal(metrics, build_status::status_handler).layer(
+                CorsLayer::new()
+                    .allow_origin(Any)
+                    .allow_methods([Method::GET])
+                    .allow_headers(Any)
+                    .max_age(Duration::from_secs(24 * 60 * 60))
+                    // the response is the same for every origin, don't split the CDN cache.
+                    .vary([]),
+            ),
         )
         .route_with_tsr(
             "/crate/{name}/{version}/builds/{id}",
