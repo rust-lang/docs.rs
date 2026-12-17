@@ -2510,6 +2510,7 @@ dependencies = [
  "opentelemetry_sdk",
  "postcard",
  "pretty_assertions",
+ "rand 0.10.5",
  "rayon-core",
  "regex",
  "reqwest",

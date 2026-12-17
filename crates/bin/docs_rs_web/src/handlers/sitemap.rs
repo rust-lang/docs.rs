@@ -8,6 +8,7 @@ use askama::Template;
 use async_stream::stream;
 use axum::{
     body::{Body, Bytes},
+    extract::Query,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -18,19 +19,20 @@ use docs_rs_types::timestamp;
 use futures_util::{StreamExt as _, pin_mut, stream::BoxStream};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use jiff_sqlx::ToSqlx as _;
+use rand::seq::SliceRandom as _;
+use serde::Deserialize;
 use std::{iter, sync::LazyLock};
 use tracing::{Span, error};
 use tracing_futures::Instrument as _;
 
-const RECENT_SITEMAP_DAYS: u64 = 7;
+pub(crate) const RECENT_SITEMAP_DAYS: u64 = 7;
 
 /// sitemap index
 #[derive(Template)]
 #[template(path = "core/sitemap/index.xml")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SitemapIndex {
-    sitemaps: &'static [String],
-    recent_sitemap_days: u64,
+    sitemaps: Vec<String>,
 }
 
 impl_axum_webpage! {
@@ -49,7 +51,7 @@ const SINGLE_CHAR_BUCKET: &str = "1";
 /// index does (e.g. `se/rd`).
 ///
 /// static: on prod nearly all of these buckets have crates, and it avoids a full-table query.
-static ALL_BUCKETS: LazyLock<Vec<String>> = LazyLock::new(|| {
+pub(crate) static ALL_BUCKETS: LazyLock<Vec<String>> = LazyLock::new(|| {
     iter::once(SINGLE_CHAR_BUCKET.to_string())
         .chain(('a'..='z').flat_map(|first| {
             // second chars of normalized names, in byte order so the list stays sorted
@@ -61,11 +63,57 @@ static ALL_BUCKETS: LazyLock<Vec<String>> = LazyLock::new(|| {
         .collect()
 });
 
-pub(crate) async fn sitemapindex_handler() -> impl IntoResponse {
-    SitemapIndex {
-        sitemaps: &ALL_BUCKETS,
-        recent_sitemap_days: RECENT_SITEMAP_DAYS,
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub(crate) struct IndexParams {
+    /// link to `/sitemap-*.xml` instead of `/-/sitemap/`
+    root: bool,
+    letters: bool,
+    recent: bool,
+    random: bool,
+    /// maximum number of linked sitemaps, applied after `random`
+    limit: Option<usize>,
+}
+
+impl Default for IndexParams {
+    fn default() -> Self {
+        Self {
+            root: false,
+            letters: true,
+            recent: true,
+            random: false,
+            limit: None,
+        }
     }
+}
+
+pub(crate) async fn sitemapindex_handler(Query(params): Query<IndexParams>) -> impl IntoResponse {
+    let letters = ALL_BUCKETS.iter().filter(|_| params.letters).map(|bucket| {
+        if params.root {
+            format!("https://docs.rs/sitemap-{bucket}.xml")
+        } else {
+            format!("https://docs.rs/-/sitemap/{bucket}/sitemap.xml")
+        }
+    });
+    let recent = (0..RECENT_SITEMAP_DAYS)
+        .filter(|_| params.recent)
+        .map(|days_ago| {
+            if params.root {
+                format!("https://docs.rs/sitemap-recent-{days_ago}.xml")
+            } else {
+                format!("https://docs.rs/-/sitemap/recent/{days_ago}/sitemap.xml")
+            }
+        });
+
+    let mut sitemaps: Vec<String> = letters.chain(recent).collect();
+    if params.random {
+        sitemaps.shuffle(&mut rand::rng());
+    }
+    if let Some(limit) = params.limit {
+        sitemaps.truncate(limit);
+    }
+
+    SitemapIndex { sitemaps }
 }
 
 #[derive(Template)]
@@ -321,6 +369,48 @@ mod tests {
             content.matches("<sitemap>").count(),
             super::ALL_BUCKETS.len() + RECENT_SITEMAP_DAYS as usize
         );
+        Ok(())
+    }
+
+    #[test_case("", 963 + 7, "/-/sitemap/so/sitemap.xml"; "default")]
+    #[test_case("?root=true", 963 + 7, "/sitemap-so.xml"; "root")]
+    #[test_case("?root=true&letters=false", 7, "/sitemap-recent-0.xml"; "only recent")]
+    #[test_case("?recent=false", 963, "/-/sitemap/so/sitemap.xml"; "only letters")]
+    #[test_case("?letters=false&recent=false", 0, ""; "nothing")]
+    #[test_case("?limit=3", 3, "/-/sitemap/a-/sitemap.xml"; "limit")]
+    #[test_case("?random=true", 963 + 7, "/-/sitemap/so/sitemap.xml"; "random")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sitemap_index_params(query: &str, count: usize, contains: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let content = sitemap(&env.web_app().await, &format!("/sitemap.xml{query}")).await?;
+
+        assert_eq!(content.matches("<sitemap>").count(), count);
+        assert!(content.contains(contains), "{content}");
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sitemap_index_random_order() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let web = env.web_app().await;
+
+        // with 970 entries, two equal shuffles are practically impossible
+        assert_ne!(
+            sitemap(&web, "/sitemap.xml?random=true").await?,
+            sitemap(&web, "/sitemap.xml?random=true").await?
+        );
+        Ok(())
+    }
+
+    #[test_case("/sitemap-so.xml")]
+    #[test_case("/sitemap-recent-0.xml")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sitemap_at_root(path: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release().await.name("some_crate").create().await?;
+
+        let content = sitemap(&env.web_app().await, path).await?;
+        assert!(content.contains("docs.rs/some_crate/"));
         Ok(())
     }
 

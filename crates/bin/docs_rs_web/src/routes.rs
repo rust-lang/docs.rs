@@ -1,6 +1,7 @@
 use crate::{
     cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
     error::AxumNope,
+    extractors::Path,
     handlers::{
         about, build_details, build_status, builds, crate_details, features, health, releases,
         rustdoc, sitemap, source,
@@ -49,8 +50,12 @@ where
     ))
 }
 
-#[instrument(skip_all)]
-fn get_internal<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
+/// like `get_internal`, but optionally with a fixed route name for the metrics.
+fn get_internal_named<H, T, S>(
+    metrics: &Arc<WebMetrics>,
+    route_name: Option<&'static str>,
+    handler: H,
+) -> MethodRouter<S, Infallible>
 where
     H: AxumHandler<T, S>,
     T: 'static,
@@ -58,10 +63,44 @@ where
 {
     get(handler).route_layer(middleware::from_fn_with_state(
         metrics.clone(),
-        |State(metrics), request, next| async {
-            request_recorder(metrics, request, next, None).await
+        move |State(metrics), request, next| async move {
+            request_recorder(metrics, request, next, route_name).await
         },
     ))
+}
+
+/// sitemaps at the site root, `/sitemap-so.xml` and `/sitemap-recent-0.xml`.
+///
+/// One static route each, because the router doesn't support suffixes after parameters.
+fn root_sitemap_routes(metrics: &Arc<WebMetrics>) -> AxumRouter<AppState> {
+    let mut router = AxumRouter::new();
+    for bucket in sitemap::ALL_BUCKETS.iter() {
+        router = router.route(
+            &format!("/sitemap-{bucket}.xml"),
+            get_internal_named(metrics, Some("/sitemap-{bucket}.xml"), move |conn| {
+                sitemap::sitemap_handler(Path(bucket.clone()), conn)
+            }),
+        );
+    }
+    for days_ago in 0..sitemap::RECENT_SITEMAP_DAYS {
+        router = router.route(
+            &format!("/sitemap-recent-{days_ago}.xml"),
+            get_internal_named(metrics, Some("/sitemap-recent-{day}.xml"), move |conn| {
+                sitemap::recent_sitemap_handler(Path(days_ago.to_string()), conn)
+            }),
+        );
+    }
+    router
+}
+
+#[instrument(skip_all)]
+fn get_internal<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
+where
+    H: AxumHandler<T, S>,
+    T: 'static,
+    S: Clone + Send + Sync + 'static,
+{
+    get_internal_named(metrics, None, handler)
 }
 
 #[instrument(skip_all)]
@@ -202,6 +241,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
             "/sitemap.xml",
             get_internal(metrics, sitemap::sitemapindex_handler),
         )
+        .merge(root_sitemap_routes(metrics))
         .route_with_tsr(
             "/-/sitemap/recent/{day}/sitemap.xml",
             get_internal(metrics, sitemap::recent_sitemap_handler),
