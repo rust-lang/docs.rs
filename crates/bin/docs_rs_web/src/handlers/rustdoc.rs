@@ -1055,7 +1055,7 @@ mod test {
     use docs_rs_storage::{decompress, testing::check_archive_consistency};
     use docs_rs_types::timestamp;
     use docs_rs_types::{
-        ByteSize, Duration, Version,
+        Duration, Version,
         testing::{DUMMY, KRATE, V0_1, V2},
     };
     use docs_rs_uri::encode_url_path;
@@ -3034,7 +3034,7 @@ mod test {
             // 0xff starts a deflate block with the reserved block type.
             let storage = env.storage()?;
             let archive = docs_rs_storage::rustdoc_archive_path(&DUMMY, &V0_1);
-            let zip_len = storage.get(&archive, ByteSize::MAX).await?.content.len();
+            let zip_len = storage.get(&archive).await?.content.len();
             storage
                 .store_one_uncompressed(&archive, vec![0xff_u8; zip_len])
                 .await?;
@@ -3671,16 +3671,13 @@ mod test {
         let storage = env.storage()?;
 
         let zstd_blob = storage
-            .get(
-                &rustdoc_json_path(
-                    NAME,
-                    &VERSION,
-                    TARGET,
-                    FORMAT_VERSION,
-                    Some(CompressionAlgorithm::Zstd),
-                ),
-                ByteSize::MAX,
-            )
+            .get(&rustdoc_json_path(
+                NAME,
+                &VERSION,
+                TARGET,
+                FORMAT_VERSION,
+                Some(CompressionAlgorithm::Zstd),
+            ))
             .await?;
 
         for compression in RUSTDOC_JSON_COMPRESSION_ALGORITHMS {

@@ -2,7 +2,6 @@ use crate::{
     cache::CachePolicy,
     error::{AxumNope, AxumResult},
     extractors::{DbConnection, Path, rustdoc::RustdocParams},
-    file::File,
     impl_axum_webpage,
     match_release::match_version,
     metadata::MetaData,
@@ -184,8 +183,8 @@ pub(crate) async fn build_details_handler(
         };
 
         let file_content = if let Some(ref filename) = current_filename {
-            let file = File::from_path(&storage, &format!("{prefix}{filename}")).await?;
-            String::from_utf8(file.0.content.into()).context("non utf8")?
+            let blob = storage.get(&format!("{prefix}{filename}")).await?;
+            String::from_utf8(blob.content.into()).context("non utf8")?
         } else {
             "".to_string()
         };

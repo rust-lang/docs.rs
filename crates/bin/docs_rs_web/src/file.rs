@@ -13,7 +13,7 @@ use axum_extra::{
     headers::{ContentLength, ContentType, LastModified},
 };
 use docs_rs_headers::IfNoneMatch;
-use docs_rs_storage::{AsyncStorage, Blob, StreamingBlob};
+use docs_rs_storage::{AsyncStorage, StreamingBlob};
 use std::time::SystemTime;
 use tracing::warn;
 
@@ -21,32 +21,6 @@ use tracing::warn;
 // https://www.fastly.com/documentation/guides/full-site-delivery/performance/failure-modes-with-large-objects/
 // https://www.fastly.com/documentation/guides/full-site-delivery/caching/segmented-caching/
 const FASTLY_CACHE_MAX_OBJECT_SIZE: usize = 100 * 1024 * 1024; // 100 MB
-
-#[derive(Debug)]
-pub(crate) struct File(pub(crate) Blob);
-
-impl File {
-    /// Gets file from database
-    pub(super) async fn from_path(storage: &AsyncStorage, path: &str) -> Result<File> {
-        Ok(File(
-            storage
-                .get(path, storage.config().max_file_size_for(path))
-                .await?,
-        ))
-    }
-}
-
-#[cfg(test)]
-impl File {
-    pub fn into_response(
-        self,
-        if_none_match: Option<&IfNoneMatch>,
-        cache_policy: CachePolicy,
-    ) -> AxumResponse {
-        let streaming_blob: StreamingBlob = self.0.into();
-        StreamingFile(streaming_blob).into_response(if_none_match, cache_policy)
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct StreamingFile(pub(crate) StreamingBlob);
@@ -137,14 +111,13 @@ impl StreamingFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cache::STATIC_ASSET_CACHE_POLICY, testing::TestEnvironment};
+    use crate::cache::STATIC_ASSET_CACHE_POLICY;
     use axum_extra::headers::{ETag, HeaderMapExt as _};
     use docs_rs_headers::compute_etag;
-    use docs_rs_storage::StorageKind;
+    use docs_rs_storage::Blob;
     use docs_rs_types::CompressionAlgorithm;
     use http::header::{CACHE_CONTROL, CONTENT_LENGTH, ETAG, LAST_MODIFIED};
     use jiff::Timestamp;
-    use std::rc::Rc;
 
     const CONTENT: &[u8] = b"Hello, world!";
 
@@ -182,9 +155,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_stream_into_response() -> Result<()> {
+        let now = Timestamp::now();
+
         let etag: ETag = {
             // first request normal
-            let stream = StreamingFile(streaming_blob(CONTENT, None));
+            let mut stream = StreamingFile(streaming_blob(CONTENT, None));
+            stream.0.date_updated = now;
             let resp = stream.into_response(None, STATIC_ASSET_CACHE_POLICY);
             assert!(resp.status().is_success());
             assert!(resp.headers().get(CACHE_CONTROL).is_none());
@@ -201,7 +177,10 @@ mod tests {
                 .get::<CachePolicy>()
                 .expect("missing cache response extension");
             assert!(matches!(cache, CachePolicy::ForeverInCdnAndBrowser));
-            assert!(resp.headers().get(LAST_MODIFIED).is_some());
+            assert_eq!(
+                resp.headers().get(LAST_MODIFIED).unwrap(),
+                &now.strftime("%a, %d %b %Y %T GMT").to_string(),
+            );
 
             resp.headers().typed_get().unwrap()
         };
@@ -244,106 +223,6 @@ mod tests {
             .expect("missing cache response extension");
         assert!(matches!(cache, CachePolicy::ForeverInCdnAndBrowser));
         assert!(resp.headers().get(LAST_MODIFIED).is_some());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn file_roundtrip_axum() -> Result<()> {
-        let env = TestEnvironment::new().await?;
-        let storage = env.storage()?;
-
-        let now = Timestamp::now();
-
-        storage
-            .store_one("something.html", b"something".as_slice())
-            .await?;
-
-        let mut file = File::from_path(env.storage()?, "something.html").await?;
-
-        file.0.date_updated = now;
-
-        let resp = file.into_response(None, STATIC_ASSET_CACHE_POLICY);
-        assert!(resp.status().is_success());
-        assert!(resp.headers().get(CACHE_CONTROL).is_none());
-        let cache = resp
-            .extensions()
-            .get::<CachePolicy>()
-            .expect("missing cache response extension");
-        assert!(matches!(cache, CachePolicy::ForeverInCdnAndBrowser));
-        assert_eq!(
-            resp.headers().get(LAST_MODIFIED).unwrap(),
-            &now.strftime("%a, %d %b %Y %T GMT").to_string(),
-        );
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_max_size() -> Result<()> {
-        const MAX_SIZE: usize = 1024;
-        const MAX_HTML_SIZE: usize = 128;
-
-        let env = Rc::new(
-            TestEnvironment::builder()
-                .storage_config(
-                    docs_rs_storage::Config::test_config_with_kind(StorageKind::Memory)?.set(
-                        |mut cfg| {
-                            cfg.max_file_size = MAX_SIZE.into();
-                            cfg.max_file_size_html = MAX_HTML_SIZE.into();
-                            cfg
-                        },
-                    ),
-                )
-                .build()
-                .await?,
-        );
-
-        let storage = env.storage()?;
-
-        storage
-            .store_one("small.html", [b'A'; MAX_HTML_SIZE / 2].as_slice())
-            .await?;
-        storage
-            .store_one("exact.html", [b'A'; MAX_HTML_SIZE].as_slice())
-            .await?;
-        storage
-            .store_one("big.html", [b'A'; MAX_HTML_SIZE * 2].as_slice())
-            .await?;
-        storage
-            .store_one("small.js", [b'A'; MAX_SIZE / 2].as_slice())
-            .await?;
-        storage
-            .store_one("exact.js", [b'A'; MAX_SIZE].as_slice())
-            .await?;
-        storage
-            .store_one("big.js", [b'A'; MAX_SIZE * 2].as_slice())
-            .await?;
-
-        let file = |path| {
-            let env = env.clone();
-            async move { File::from_path(env.storage()?, path).await }
-        };
-        let assert_len = |len, path| async move {
-            assert_eq!(len, file(path).await.unwrap().0.content.len());
-        };
-        let assert_too_big = |path| async move {
-            file(path)
-                .await
-                .unwrap_err()
-                .downcast_ref::<std::io::Error>()
-                .and_then(|io| io.get_ref())
-                .and_then(|err| err.downcast_ref::<docs_rs_storage::SizeLimitReached>())
-                .is_some()
-        };
-
-        assert_len(MAX_HTML_SIZE / 2, "small.html").await;
-        assert_len(MAX_HTML_SIZE, "exact.html").await;
-        assert_len(MAX_SIZE / 2, "small.js").await;
-        assert_len(MAX_SIZE, "exact.js").await;
-
-        assert_too_big("big.html").await;
-        assert_too_big("big.js").await;
 
         Ok(())
     }

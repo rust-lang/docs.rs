@@ -22,7 +22,7 @@
     {% set has_file_content = file_content.is_some() %}
     <div class="container package-page-container small-bottom-pad">
         <div class="pure-g">
-            <div id="side-menu" class="pure-u-1 {% if has_file_content || is_file_too_large || is_file_empty || is_file_binary %}pure-u-sm-7-24 pure-u-md-5-24 {% endif %}{% if has_file_content %}source-view{% endif %}">
+            <div id="side-menu" class="pure-u-1 {% if has_file_content || notice.is_some() %}pure-u-sm-7-24 pure-u-md-5-24 {% endif %}{% if has_file_content %}source-view{% endif %}">
                 <div class="pure-menu package-menu">
                     <ul class="pure-menu-list">
                         {# If we are displaying a file, we also add a button to hide the file sidebar #}
@@ -54,29 +54,11 @@
                 </div>
             </div>
 
-            {# If the file is too large, empty or binary, display a notice #}
-            {%- if is_file_too_large -%}
-                <div id="source-warning" class="pure-u-1 pure-u-sm-17-24 pure-u-md-19-24">
-                    <div class="warning">
-                        <p>
-                            This file is too large to display.
-                        </p>
-                    </div>
-                </div>
-            {%- else if is_file_empty -%}
+            {# If we can't show the content of a file, tell why #}
+            {%- if let Some(notice) = notice -%}
                 <div id="source-warning" class="pure-u-1 pure-u-sm-17-24 pure-u-md-19-24">
                     <div class="info">
-                        <p>
-                            This file is empty.
-                        </p>
-                    </div>
-                </div>
-            {%- else if is_file_binary -%}
-                <div id="source-warning" class="pure-u-1 pure-u-sm-17-24 pure-u-md-19-24">
-                    <div class="info">
-                        <p>
-                            This file is binary and can't be displayed.
-                        </p>
+                        <p>{{ notice }}</p>
                     </div>
                 </div>
             {%- endif -%}
