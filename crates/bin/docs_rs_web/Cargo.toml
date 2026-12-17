@@ -53,6 +53,7 @@ mime = { workspace = true }
 num_cpus = { workspace = true }
 opentelemetry = { workspace = true }
 postcard = { workspace = true }
+rand = { workspace = true }
 rayon-core = { workspace = true }
 regex = { workspace = true }
 sentry = { workspace = true }
