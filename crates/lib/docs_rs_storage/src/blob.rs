@@ -158,7 +158,7 @@ impl StreamingBlob {
     }
 
     /// consume the inner stream and materialize the full blob into memory.
-    pub async fn materialize(mut self, max_size: ByteSize) -> Result<Blob> {
+    pub(crate) async fn materialize(mut self, max_size: ByteSize) -> Result<Blob> {
         let max_size = max_size.as_u64() as usize;
 
         // collecting the chunks is free, they are reference counted views.
@@ -167,7 +167,7 @@ impl StreamingBlob {
         while let Some(chunk) = self.content.try_next().await? {
             total += chunk.len();
             if total > max_size {
-                return Err(io::Error::other(SizeLimitReached).into());
+                return Err(SizeLimitReached.into());
             }
             chunks.push(chunk);
         }
@@ -245,12 +245,7 @@ mod test {
             .materialize(ByteSize::b(12))
             .await
             .unwrap_err();
-        assert!(
-            err.downcast_ref::<io::Error>()
-                .and_then(|err| err.get_ref())
-                .is_some_and(|err| err.is::<SizeLimitReached>()),
-            "{err:?}"
-        );
+        assert!(err.is::<SizeLimitReached>(), "{err:?}");
 
         Ok(())
     }

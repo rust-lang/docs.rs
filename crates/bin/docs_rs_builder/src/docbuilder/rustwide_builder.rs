@@ -696,8 +696,7 @@ mod tests {
     use docs_rs_registry_api::ReleaseData;
     use docs_rs_rustwide::{DUMMY_CRATE_NAME, DUMMY_CRATE_VERSION};
     use docs_rs_types::{
-        BuildStatus, ByteSize, CompressionAlgorithm, ReleaseId, SimpleBuildError, Version,
-        testing::V0_1,
+        BuildStatus, CompressionAlgorithm, ReleaseId, SimpleBuildError, Version, testing::V0_1,
     };
     use docs_rs_utils::block_on_async_with_conn;
     use docsrs_metadata::DEFAULT_TARGETS;
@@ -969,10 +968,9 @@ mod tests {
                     );
                     let mut contents = Vec::new();
                     for filename in &json_files {
-                        let blob = env.runtime().block_on(
-                            env.storage()?
-                                .get(&format!("{json_prefix}{filename}"), ByteSize::MAX),
-                        )?;
+                        let blob = env
+                            .runtime()
+                            .block_on(env.storage()?.get(&format!("{json_prefix}{filename}")))?;
                         let bytes =
                             docs_rs_storage::decompress(&blob.content[..], *alg, usize::MAX)?;
                         let json: serde_json::Value = serde_json::from_slice(&bytes)?;

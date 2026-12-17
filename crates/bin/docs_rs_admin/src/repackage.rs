@@ -100,10 +100,7 @@ async fn repackage_archive(storage: &AsyncStorage, archive_path: &str) -> Result
 mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
-    use docs_rs_types::{
-        ByteSize,
-        testing::{KRATE, V1},
-    };
+    use docs_rs_types::testing::{KRATE, V1};
     use pretty_assertions::assert_eq;
     use std::io::{Cursor, Write as _};
 
@@ -182,12 +179,7 @@ mod tests {
             (&rustdoc_archive, HTML_PATH, HTML_CONTENT),
             (&source_archive, SOURCE_PATH, SOURCE_CONTENT),
         ] {
-            let zip_content = storage
-                .get_stream(archive)
-                .await?
-                .materialize(ByteSize::MAX)
-                .await?
-                .content;
+            let zip_content = storage.get(archive).await?.content;
             let mut zip = zip::ZipArchive::new(Cursor::new(zip_content))?;
             assert_eq!(
                 zip.by_name(path)?.compression(),
@@ -195,12 +187,7 @@ mod tests {
             );
 
             assert_eq!(
-                storage
-                    .stream_from_archive(archive, None, path)
-                    .await?
-                    .materialize(ByteSize::MAX)
-                    .await?
-                    .content,
+                storage.get_from_archive(archive, None, path).await?.content,
                 content
             );
         }

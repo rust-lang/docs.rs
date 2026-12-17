@@ -1,6 +1,6 @@
 use super::*;
 use docs_rs_config::AppConfig as _;
-use docs_rs_types::{ByteSize, RustcVersion};
+use docs_rs_types::RustcVersion;
 use pretty_assertions::assert_eq;
 
 fn environment() -> Result<TestEnvironment> {
@@ -354,8 +354,7 @@ fn command_failure_is_recorded_without_queue_reattempt() -> Result<()> {
     assert!(!entries.is_empty());
     for (filename, success) in entries {
         assert!(!success);
-        let blob = runtime
-            .block_on(storage.get(&format!("build-logs/{}/{filename}", row.id), ByteSize::MAX))?;
+        let blob = runtime.block_on(storage.get(&format!("build-logs/{}/{filename}", row.id)))?;
         assert!(String::from_utf8(blob.content.into())?.contains("intentional compile failure"));
     }
     Ok(())
@@ -534,8 +533,7 @@ fn regeneration_failure_does_not_request_queue_reattempt() -> Result<()> {
     assert!(!entries.is_empty());
     for (filename, success) in entries {
         assert!(!success);
-        let log = runtime
-            .block_on(storage.get(&format!("build-logs/{}/{filename}", row.id), ByteSize::MAX))?;
+        let log = runtime.block_on(storage.get(&format!("build-logs/{}/{filename}", row.id)))?;
         assert!(String::from_utf8(log.content.into())?.contains("Cargo.toml"));
     }
     Ok(())

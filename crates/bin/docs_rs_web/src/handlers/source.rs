@@ -16,7 +16,9 @@ use crate::{
 use anyhow::{Context as _, Result};
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_storage::{AsyncStorage, FolderEntry, PathNotFoundError, source_archive_path};
+use docs_rs_storage::{
+    AsyncStorage, FolderEntry, PathNotFoundError, SizeLimitReached, source_archive_path,
+};
 use docs_rs_types::{BuildId, KrateName, Version};
 use futures_util::TryStreamExt as _;
 use std::sync::Arc;
@@ -59,9 +61,8 @@ struct SourcePage {
     show_parent_link: bool,
     file: Option<FolderEntry>,
     file_content: Option<String>,
-    is_file_too_large: bool,
-    is_file_empty: bool,
-    is_file_binary: bool,
+    /// why we don't show the content of the requested file
+    notice: Option<&'static str>,
     is_latest_url: bool,
     params: RustdocParams,
 }
@@ -149,71 +150,47 @@ pub(crate) async fn source_browser_handler(
     )
     .await?;
 
+    let is_latest_url = params.req_version().is_latest();
+    let search_indexing = SearchIndexing::latest_only(is_latest_url);
+
+    let mut notice = None;
+
     // try to get actual file first
     // skip if request is a directory
-    let stream = if !params.path_is_folder() {
+    let blob = if !params.path_is_folder() {
         match storage
-            .stream_source_file(params.name(), version, metadata.latest_build_id, inner_path)
+            .fetch_source_file(params.name(), version, metadata.latest_build_id, inner_path)
             .await
             .context("error fetching source file")
         {
-            Ok(stream) => Some(stream),
-            Err(err) => match err {
-                err if err.is::<PathNotFoundError>() => None,
-                _ => return Err(err.into()),
-            },
+            Ok(blob) => Some(blob),
+            Err(err) if err.is::<PathNotFoundError>() => None,
+            Err(err) if err.is::<SizeLimitReached>() => {
+                notice = Some("This file is too large to display.");
+                None
+            }
+            Err(err) => return Err(err.into()),
         }
     } else {
         None
     };
 
-    let is_latest_url = params.req_version().is_latest();
-    let search_indexing = SearchIndexing::latest_only(is_latest_url);
-
-    let mut is_file_too_large = false;
-    let mut is_file_empty = false;
-    let mut is_file_binary = false;
-
-    let (file, file_content) = if let Some(stream) = stream {
-        let max_file_size = storage.config().max_file_size_for(&stream.path);
-
-        // download the content to render it into our template.
-        match stream.materialize(max_file_size).await {
-            Ok(blob) if blob.content.is_empty() => {
-                is_file_empty = true;
-                (None, None)
-            }
-            Ok(blob) => match String::from_utf8(blob.content.into()) {
-                // NUL is valid UTF-8, but only shows up in binary files
-                Ok(content) if !content.contains('\0') => {
-                    let path = blob
-                        .path
-                        .rsplit_once('/')
-                        .map(|(_, path)| path)
-                        .unwrap_or(&blob.path);
-                    (Some(FolderEntry::from_path(path)), Some(content))
-                }
-                _ => {
-                    is_file_binary = true;
-                    (None, None)
-                }
-            },
-            Err(err)
-                // if file is too large, set is_file_too_large to true
-                if err.downcast_ref::<std::io::Error>().is_some_and(|err| {
-                    err.get_ref()
-                        .map(|err| err.is::<docs_rs_storage::SizeLimitReached>())
-                        .unwrap_or(false)
-                }) =>
-            {
-                is_file_too_large = true;
-                (None, None)
-            }
-            Err(err) => return Err(err.into()),
+    let mut file = None;
+    let mut file_content = None;
+    if let Some(blob) = blob {
+        if blob.content.is_empty() {
+            notice = Some("This file is empty.");
+        } else if let Ok(content) = String::from_utf8(blob.content.into())
+            // NUL is valid UTF-8, but only shows up in binary files
+            && !content.contains('\0')
+        {
+            let name = blob.path.rsplit('/').next().unwrap_or_default();
+            file = Some(FolderEntry::from_path(name));
+            file_content = Some(content);
+        } else {
+            notice = Some("This file is binary and cannot be displayed.");
         }
-    } else {
-        (None, None)
-    };
+    }
 
     Ok((
         search_indexing,
@@ -223,9 +200,7 @@ pub(crate) async fn source_browser_handler(
             show_parent_link,
             file,
             file_content,
-            is_file_too_large,
-            is_file_empty,
-            is_file_binary,
+            notice,
             is_latest_url,
             params,
         },
@@ -348,7 +323,7 @@ mod tests {
             );
 
             let body = response.text().await?;
-            assert!(body.contains("This file is binary and can't be displayed."));
+            assert!(body.contains("This file is binary and cannot be displayed."));
             assert!(!body.contains("some_random_content"));
 
             Ok(())
@@ -689,7 +664,6 @@ mod tests {
                     |mut cfg| {
                         let size = ByteSize::b(1);
                         cfg.max_file_size = size;
-                        cfg.max_file_size_html = size;
                         cfg
                     },
                 ),
