@@ -24,3 +24,4 @@
   - [Updating vendored assets](development/vendored-assets.md)
 - [Design](design/index.md)
   - [Archive Storage](design/archive-storage-and-indexes.md)
+  - [Registry Crate Unavailability](design/registry-crate-unavailability.md)
