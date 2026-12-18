@@ -57,7 +57,6 @@ pub(crate) struct CrateVersion {
     pub name: KrateName,
     pub version: Version,
     pub publish_time: Option<Timestamp>,
-    pub yanked: bool,
 }
 
 #[cfg(test)]
@@ -67,7 +66,6 @@ impl Default for CrateVersion {
             name: docs_rs_types::testing::KRATE,
             version: docs_rs_types::testing::V1,
             publish_time: None,
-            yanked: false,
         }
     }
 }
@@ -82,7 +80,18 @@ impl TryFrom<crates_index_diff::CrateVersion> for CrateVersion {
             publish_time: value
                 .publish_time
                 .and_then(|publish_time| publish_time.parse::<Timestamp>().ok()),
-            yanked: value.yanked,
+        })
+    }
+}
+
+impl TryFrom<&docs_rs_crates_io::events::CrateVersion> for CrateVersion {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &docs_rs_crates_io::events::CrateVersion) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: value.name.parse()?,
+            version: value.version.parse()?,
+            publish_time: None,
         })
     }
 }
@@ -93,7 +102,6 @@ impl From<CrateVersion> for crates_index_diff::CrateVersion {
         Self {
             name: value.name.to_string().into(),
             version: value.version.to_string().into(),
-            yanked: value.yanked,
             publish_time: value.publish_time.map(|time| time.to_string().into()),
             ..Default::default()
         }
@@ -187,6 +195,14 @@ async fn process_changes(
             "crates.io index event"
         );
 
+        if config.crates_io_events_active() {
+            // just to be safe.
+            // Generally we don't even start the git-index-watcher when
+            // SQS is active.
+            // Will be removed with the git index watcher code when SQS is stable.
+            continue;
+        }
+
         let success = match process_change(context, change, config, metrics).await {
             Ok(added) => {
                 metrics.record_change_applied(EventSource::Git, change_type);
@@ -233,10 +249,13 @@ async fn process_change(
         Change::Added(_release) => process_version_added(context, &crate_version, metrics).await?,
         Change::AddedAndYanked(_release) => {
             process_version_added(context, &crate_version, metrics).await?;
-            process_version_yank_status(context, &crate_version).await?;
+            process_version_yank_status(context, &crate_version, true).await?;
         }
-        Change::Unyanked(_release) | Change::Yanked(_release) => {
-            process_version_yank_status(context, &crate_version).await?
+        Change::Unyanked(_release) => {
+            process_version_yank_status(context, &crate_version, false).await?
+        }
+        Change::Yanked(_release) => {
+            process_version_yank_status(context, &crate_version, true).await?
         }
         Change::CrateDeleted { name, .. } => {
             let name: KrateName = name.parse()?;
@@ -251,16 +270,20 @@ async fn process_change(
 
 /// Processes crate changes, whether they got yanked or unyanked.
 #[instrument(skip_all)]
-async fn process_version_yank_status(context: &Context, release: &CrateVersion) -> Result<()> {
+pub(crate) async fn process_version_yank_status(
+    context: &Context,
+    release: &CrateVersion,
+    yanked: bool,
+) -> Result<()> {
     // FIXME: delay yanks of crates that have not yet finished building
     // https://github.com/rust-lang/docs.rs/issues/1934
-    set_yanked(context, &release.name, &release.version, release.yanked).await?;
+    set_yanked(context, &release.name, &release.version, yanked).await?;
     queue_crate_invalidation(&release.name, context.cdn.as_deref()).await;
     Ok(())
 }
 
 #[instrument(skip_all)]
-async fn process_version_added(
+pub(crate) async fn process_version_added(
     context: &Context,
     release: &CrateVersion,
     metrics: &WatcherMetrics,
@@ -306,7 +329,7 @@ async fn process_version_added(
 }
 
 #[instrument(skip_all)]
-async fn process_version_deleted(
+pub(crate) async fn process_version_deleted(
     context: &Context,
     config: &Config,
     release: &CrateVersion,
@@ -341,7 +364,7 @@ async fn process_version_deleted(
 }
 
 #[instrument(skip_all)]
-async fn process_crate_deleted(
+pub(crate) async fn process_crate_deleted(
     context: &Context,
     config: &Config,
     krate: &KrateName,
@@ -559,10 +582,9 @@ mod tests {
         let krate = CrateVersion {
             name: KRATE,
             version: V1,
-            yanked: true,
             ..Default::default()
         };
-        process_version_yank_status(&env, &krate).await?;
+        process_version_yank_status(&env, &krate, true).await?;
 
         // And verify it's actually marked as yanked
         let row = sqlx::query!(
@@ -579,10 +601,9 @@ mod tests {
         let krate = CrateVersion {
             name: KRATE,
             version: V1,
-            yanked: false,
             ..Default::default()
         };
-        process_version_yank_status(&env, &krate).await?;
+        process_version_yank_status(&env, &krate, false).await?;
 
         let row = sqlx::query!(
             "SELECT yanked
