@@ -7,6 +7,7 @@ use docs_rs_types::{KrateName, Version};
 use docs_rs_utils::install_shutdown_signal_handlers;
 use std::sync::Arc;
 use tokio::runtime;
+use tracing::warn;
 
 fn main() -> Result<()> {
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -71,6 +72,9 @@ impl CommandLine {
                 let shutdown_token = install_shutdown_signal_handlers(ctx.runtime())?;
                 let builder = RustwideBuilder::init(config.clone(), &ctx)?;
                 if !shutdown_token.is_cancelled() {
+                    if config.name.is_none() {
+                        warn!("DOCSRS_BUILD_SERVER_NAME not set, not listing this build server");
+                    }
                     queue_builder(&ctx, &config, builder, &shutdown_token)?;
                 }
             }

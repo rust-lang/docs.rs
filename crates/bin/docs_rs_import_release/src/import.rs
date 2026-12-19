@@ -57,7 +57,7 @@ pub(crate) async fn import_test_release(
 
     let crate_id = initialize_crate(&mut *conn, name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let build_id = initialize_build(&mut *conn, release_id).await?;
+    let build_id = initialize_build(&mut *conn, release_id, None).await?;
 
     let result = import_test_release_inner(
         &mut *conn,

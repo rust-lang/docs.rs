@@ -9,16 +9,15 @@ use askama::Template;
 use axum::{extract::State, http::StatusCode, response::IntoResponse};
 use docs_rs_build_limits::Limits;
 use docs_rs_context::Context;
-use docs_rs_database::service_config::{ConfigName, get_config};
-use docs_rs_types::RustcVersion;
+use docs_rs_database::build_servers::BuildServerReport;
 use std::sync::Arc;
 
 #[derive(Template)]
 #[template(path = "core/about/builds.html")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AboutBuilds {
-    /// The current version of rustc that docs.rs is using to build crates
-    rustc_version: Option<RustcVersion>,
+    /// Build servers that pinged recently
+    build_servers: Vec<BuildServerReport>,
     /// The default crate build limits
     limits: Limits,
     /// Just for the template, since this isn't shared with AboutPage
@@ -36,8 +35,10 @@ pub(crate) async fn about_builds_handler(
     mut conn: DbConnection,
     State(context): State<Arc<Context>>,
 ) -> AxumResult<impl IntoResponse> {
+    let build_servers = BuildServerReport::list_active(&mut conn).await?;
+
     Ok(AboutBuilds {
-        rustc_version: get_config(&mut conn, ConfigName::RustcVersion).await?,
+        build_servers,
         limits: Limits::from_config(context.config().build_limits()?),
         active_tab: "builds",
     })
@@ -130,6 +131,35 @@ mod tests {
             }
         }
         web.assert_success("/about").await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn about_builds_lists_build_servers() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let mut conn = env.async_conn().await?;
+
+        BuildServerReport::new(
+            "builder-1",
+            "rustc 1.97.0-nightly (abcdef123 2026-12-18)".parse()?,
+            Some("ghcr.io/rust-lang/crates-build-env/linux@sha256:61361fe0a1c2aabbccddeeff00112233445566778899aabbccddeeff00112233".into()),
+        )
+        .send(&mut conn)
+        .await?;
+
+        let html = env
+            .web_app()
+            .await
+            .assert_success("/about/builds")
+            .await?
+            .text()
+            .await?;
+
+        assert!(html.contains("builder-1"));
+        assert!(html.contains(r#"title="Last seen "#));
+        assert!(html.contains("1.97.0-nightly (2026-12-18)"));
+        assert!(html.contains("linux@sha256:61361fe0a1c2<"));
+
         Ok(())
     }
 

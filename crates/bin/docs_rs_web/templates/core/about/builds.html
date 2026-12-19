@@ -15,10 +15,26 @@
 
             <p>
                 All crates are built in a sandbox using the nightly release of the Rust compiler.
-                {%- if let Some(rustc_version) = rustc_version %}
-                The current version in use is <code>{{ rustc_version }}</code>.
-                {%- endif -%}
             </p>
+
+            {%- if !build_servers.is_empty() %}
+            <table class="pure-table">
+                <thead><tr><th>Build server</th><th>rustc</th><th>Sandbox image</th></tr></thead>
+                <tbody>
+                {%- for server in build_servers %}
+                    <tr>
+                        <td title="Last seen {{ server.last_ping|timeformat }}">{{ server.name }}</td>
+                        <td><code title="{{ server.rustc_version }}">{{ server.rustc_version.release() }} ({{ server.rustc_version.date() }})</code></td>
+                        <td>
+                            {%- if let Some(short) = server.short_sandbox_image() -%}
+                                <code title="{{ server.sandbox_image.as_deref().unwrap_or_default() }}">{{ short }}</code>
+                            {%- endif -%}
+                        </td>
+                    </tr>
+                {%- endfor %}
+                </tbody>
+            </table>
+            {%- endif %}
 
             <h3 id="notes-on-docsrs"> <a href="#notes-on-docsrs">Notes on using Docs.rs</a> </h3>
 

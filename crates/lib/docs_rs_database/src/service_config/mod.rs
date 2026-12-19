@@ -10,7 +10,6 @@ pub use statistics::DocumentationStatistics;
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum ConfigName {
-    RustcVersion,
     LastSeenIndexReference,
     QueueLocked,
     BuildsLocked,
@@ -69,7 +68,6 @@ mod tests {
     use serde_json::Value;
     use test_case::test_case;
 
-    #[test_case(ConfigName::RustcVersion, "rustc_version")]
     #[test_case(ConfigName::QueueLocked, "queue_locked")]
     #[test_case(ConfigName::BuildsLocked, "builds_locked")]
     #[test_case(ConfigName::LastSeenIndexReference, "last_seen_index_reference")]
@@ -89,7 +87,7 @@ mod tests {
             .await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );
@@ -106,19 +104,19 @@ mod tests {
             .await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );
 
         set_config(
             &mut conn,
-            ConfigName::RustcVersion,
+            ConfigName::LastSeenIndexReference,
             Value::String("some value".into()),
         )
         .await?;
         assert_eq!(
-            get_config(&mut conn, ConfigName::RustcVersion).await?,
+            get_config(&mut conn, ConfigName::LastSeenIndexReference).await?,
             Some("some value".to_string())
         );
         Ok(())
@@ -131,20 +129,20 @@ mod tests {
         let mut conn = db.async_conn().await?;
         set_config(
             &mut conn,
-            ConfigName::RustcVersion,
+            ConfigName::LastSeenIndexReference,
             Value::String("some value".into()),
         )
         .await?;
 
         assert_eq!(
-            get_config(&mut conn, ConfigName::RustcVersion).await?,
+            get_config(&mut conn, ConfigName::LastSeenIndexReference).await?,
             Some("some value".to_string())
         );
 
-        remove_config(&mut conn, ConfigName::RustcVersion).await?;
+        remove_config(&mut conn, ConfigName::LastSeenIndexReference).await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );
@@ -160,10 +158,10 @@ mod tests {
             .execute(&mut *conn)
             .await?;
 
-        remove_config(&mut conn, ConfigName::RustcVersion).await?;
+        remove_config(&mut conn, ConfigName::LastSeenIndexReference).await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );

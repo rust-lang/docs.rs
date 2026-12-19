@@ -81,7 +81,7 @@ fn publish_release(
         let mut conn = env.pool()?.get_async().await?;
         let crate_id = initialize_crate(&mut conn, name).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id).await?;
+        let build_id = initialize_build(&mut conn, release_id, None).await?;
         Ok::<_, Error>((crate_id, release_id, build_id))
     })?;
     let result = builder.publish_release(name, &V0_1, crate_id, release_id, build_id, release);
@@ -450,7 +450,10 @@ fn essential_files_are_published_only_when_needed() -> Result<()> {
     // Another builder publishing a different version must not trigger a republish here.
     runtime.block_on(async {
         let mut conn = pool.get_async().await?;
-        set_config(&mut conn, ConfigName::RustcVersion, &"other builder").await
+        sqlx::query("INSERT INTO essential_files (rustc_version) VALUES ('other builder')")
+            .execute(&mut *conn)
+            .await?;
+        anyhow::Ok(())
     })?;
     builder.publish_essential_files_if_needed(false)?;
     // An unpublished version must be published.

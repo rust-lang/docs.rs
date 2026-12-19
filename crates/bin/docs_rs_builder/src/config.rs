@@ -8,6 +8,8 @@ use std::{path::PathBuf, sync::Arc};
 
 #[derive(Debug)]
 pub struct Config {
+    /// Name this build server is listed under. Without it, nothing is registered or updated.
+    pub name: Option<String>,
     pub prefix: PathBuf,
     pub temp_dir: PathBuf,
 
@@ -58,6 +60,7 @@ impl AppConfig for Config {
             .or(build_cpu_limit.map(CpuLimit::Quota));
 
         Ok(Self {
+            name: maybe_env("DOCSRS_BUILD_SERVER_NAME")?,
             min_queue_length: maybe_env("DOCSRS_BUILD_MIN_QUEUE_LENGTH")?,
             temp_dir: prefix.join("tmp"),
             prefix,
