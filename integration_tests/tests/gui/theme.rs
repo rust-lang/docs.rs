@@ -1,6 +1,5 @@
 use crate::support::{goto, local_storage, set_local_storage};
 use ferridriver_test::prelude::*;
-use std::sync::Arc;
 
 /// Setting local-storage emulates how we detect rustdoc changing the theme. We only run this
 /// detection on rustdoc pages, so the change must happen there before visiting other pages.

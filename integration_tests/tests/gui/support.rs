@@ -66,3 +66,29 @@ pub struct Rect {
     pub width: f64,
     pub height: f64,
 }
+
+pub fn approx(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() < 1.0
+}
+
+/// Replace the text content of the first element matching `selector`.
+pub async fn set_text(
+    page: &Arc<Page>,
+    selector: &str,
+    text: &str,
+) -> ferridriver_test::Result<()> {
+    eval::<()>(
+        page,
+        "([s, t]) => { document.querySelector(s).textContent = t; }",
+        (selector, text),
+    )
+    .await
+}
+
+/// Wait until the layout viewport is exactly `width` wide, after a resize.
+pub async fn resize(page: &Arc<Page>, width: i64, height: i64) -> ferridriver_test::Result<()> {
+    page.set_viewport_size(width, height).await?;
+    page.wait_for_function_with("(w) => document.documentElement.clientWidth === w", &width)
+        .await?;
+    Ok(())
+}

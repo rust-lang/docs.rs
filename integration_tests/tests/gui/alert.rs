@@ -1,6 +1,5 @@
 use crate::support::{css, goto, local_storage, set_local_storage};
 use ferridriver_test::prelude::*;
-use std::sync::Arc;
 
 /// The alert fixture is configured by `just prepare-gui-tests`.
 #[ferritest]

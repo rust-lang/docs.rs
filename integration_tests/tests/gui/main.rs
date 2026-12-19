@@ -8,11 +8,17 @@ mod support;
 mod alert;
 mod basic;
 mod builds;
+mod clipboard;
+mod crate_dropdown;
 mod crate_sizes;
 mod crate_warnings;
+mod license_text;
 mod links_color;
+mod long_text;
 mod not_found;
+mod permalink;
 mod tabs;
 mod theme;
+mod topbar_crate_name;
 
 ferridriver_test::main!();

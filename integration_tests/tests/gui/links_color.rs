@@ -1,6 +1,5 @@
 use crate::support::{css, goto, set_local_storage};
 use ferridriver_test::prelude::*;
-use std::sync::Arc;
 
 /// Links have the expected color, with the theme forced to light.
 #[ferritest]
