@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT pattern, priority FROM crate_priorities WHERE $1 LIKE pattern LIMIT 1",
+  "query": "SELECT pattern, priority as \"priority: Priority\" FROM crate_priorities WHERE $1 LIKE pattern LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "priority",
+        "name": "priority: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -36,5 +36,5 @@
       false
     ]
   },
-  "hash": "90ff19a8b5452159a09930f450d614fd5f516c362bb2c195bcbea917775b9b54"
+  "hash": "6faac151cbbbb9e6a87567d0c4d2b779615586ec623749ce0fea2f4a396b3092"
 }

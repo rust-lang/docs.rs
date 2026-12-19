@@ -380,6 +380,12 @@ div.recent-releases-container {
         }
     }
     
+    // empty-state messages: match the spacing of the <ol> they stand in for
+    div.queue-list, div.rebuild-queue-list {
+        margin: 1em 0;
+        padding-left: 25px;
+    }
+
     .about p {
         margin-left: 20px;
     }

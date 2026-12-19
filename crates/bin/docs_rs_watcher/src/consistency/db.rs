@@ -130,7 +130,7 @@ mod tests {
         let env = TestEnvironment::new().await?;
         let release_time = timestamp(2024, 1, 1, 0, 0, 0);
 
-        env.build_queue()?.add_crate(&QUEUED, &V1, 0).await?;
+        env.build_queue()?.add_crate(&QUEUED, &V1, 0.into()).await?;
         env.fake_release()
             .await
             .name("krate")
@@ -240,7 +240,7 @@ mod tests {
             .version(V1)
             .create()
             .await?;
-        env.build_queue()?.add_crate(&KRATE, &V2, 0).await?;
+        env.build_queue()?.add_crate(&KRATE, &V2, 0.into()).await?;
 
         let mut conn = env.async_conn().await?;
         assert_eq!(

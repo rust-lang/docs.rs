@@ -1,6 +1,7 @@
 use anyhow::{Error, Result};
 use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_opentelemetry::AnyMeterProvider;
+use docs_rs_types::Priority;
 use opentelemetry::{KeyValue, metrics::Gauge};
 use std::collections::HashSet;
 
@@ -64,8 +65,11 @@ impl OtelServiceMetrics {
         // when there are no items in the queue with that priority.
         // So we create a set of all priorities we want to be explicitly zeroed, combined
         // with the actual priorities in the queue.
-        let all_priorities: HashSet<i32> =
-            queue_pending_count.keys().copied().chain(0..=20).collect();
+        let all_priorities: HashSet<Priority> = queue_pending_count
+            .keys()
+            .copied()
+            .chain(Priority::iter())
+            .collect();
 
         for priority in all_priorities {
             let count = queue_pending_count.get(&priority).unwrap_or(&0);

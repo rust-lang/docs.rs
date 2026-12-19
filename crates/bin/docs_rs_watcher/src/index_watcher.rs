@@ -6,12 +6,11 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use crates_index_diff::Change;
-use docs_rs_build_queue::PRIORITY_MANUAL_FROM_CRATES_IO;
 use docs_rs_context::Context;
 use docs_rs_crates_io::events::ChangeKind;
 use docs_rs_database::crate_details::update_latest_version_id;
 use docs_rs_fastly::{Cdn, CdnBehaviour as _};
-use docs_rs_types::{CrateId, Duration, KrateName, Version};
+use docs_rs_types::{CrateId, Duration, KrateName, Priority, Version};
 use jiff::Timestamp;
 use std::{collections::HashSet, time::Instant};
 use tracing::{debug, error, info, instrument};
@@ -294,11 +293,7 @@ async fn process_version_added(
     );
     context
         .build_queue()?
-        .deprioritize_other_releases(
-            &release.name,
-            &release.version,
-            PRIORITY_MANUAL_FROM_CRATES_IO,
-        )
+        .deprioritize_other_releases(&release.name, &release.version, Priority::OLDER_RELEASES)
         .await
         .unwrap_or_else(|err| error!(?err, "error deprioritizing older releases"));
 
@@ -421,7 +416,6 @@ pub(crate) async fn set_yanked(
 mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
-    use docs_rs_build_queue::PRIORITY_DEFAULT;
     use docs_rs_types::testing::{KRATE, V1, V2};
     use pretty_assertions::assert_eq;
     use test_case::test_case;
@@ -483,7 +477,7 @@ mod tests {
         };
         if already_queued {
             env.build_queue()?
-                .add_crate(&KRATE, &V1, PRIORITY_DEFAULT)
+                .add_crate(&KRATE, &V1, Priority::DEFAULT)
                 .await?;
         }
         let metrics = WatcherMetrics::new(env.meter_provider());
@@ -521,7 +515,7 @@ mod tests {
         process_version_added(&env, &krate, &metrics).await?;
         let queue = build_queue.queued_crates().await?;
         assert_eq!(queue.len(), 1);
-        assert_eq!(queue[0].priority, PRIORITY_DEFAULT);
+        assert_eq!(queue[0].priority, Priority::DEFAULT);
 
         let krate = CrateVersion {
             name: "krate".parse()?,
@@ -534,9 +528,9 @@ mod tests {
         assert_eq!(queue.len(), 2);
         // The other queued version should be deprioritized
         assert_eq!(queue[0].version, V2);
-        assert_eq!(queue[0].priority, PRIORITY_DEFAULT);
+        assert_eq!(queue[0].priority, Priority::DEFAULT);
         assert_eq!(queue[1].version, V1);
-        assert_eq!(queue[1].priority, PRIORITY_MANUAL_FROM_CRATES_IO);
+        assert_eq!(queue[1].priority, Priority::OLDER_RELEASES);
 
         Ok(())
     }

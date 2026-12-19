@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT name, override_build_priority as \"priority!\"\n        FROM repositories\n        WHERE override_build_priority IS NOT NULL\n        ORDER BY name\n        ",
+  "query": "\n        SELECT name, override_build_priority as \"priority!: Priority\"\n        FROM repositories\n        WHERE override_build_priority IS NOT NULL\n        ORDER BY name\n        ",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "priority!",
+        "name": "priority!: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -34,5 +34,5 @@
       true
     ]
   },
-  "hash": "d814d5028d9746c9b4e7f0dea309ec9b8c327a186d45089cfeec9a4bbfd31e9d"
+  "hash": "19fc0e1f41190d8326fee3c089363042d5e61c6bc359202a6d1e7763c3191d80"
 }

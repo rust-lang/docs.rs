@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                priority,\n                COUNT(*) as \"count!\"\n            FROM queue\n            GROUP BY priority",
+  "query": "\n            SELECT\n                priority as \"priority: Priority\",\n                COUNT(*) as \"count!\"\n            FROM queue\n            GROUP BY priority",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "priority",
+        "name": "priority: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -29,5 +29,5 @@
       null
     ]
   },
-  "hash": "ada0debe54392d7ffc05d6dfa2ad33760cc3361550f19a26c179ff53a7a33064"
+  "hash": "7bb2e14d7fd1cfb4d136761e4c1e87830d027f4526341e2ab486ccf9e8604e92"
 }

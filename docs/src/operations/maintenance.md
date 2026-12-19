@@ -6,6 +6,25 @@ the production configuration and credentials.
 
 ## Build Queue
 
+### Build Priorities
+
+Every queued build has a priority. Priorities are never negative, and lower
+numbers are built first. They are shown on the
+[queue page](https://docs.rs/releases/queue) as section headings.
+
+| Priority | Used for                                                          |
+| -------- | ----------------------------------------------------------------- |
+| `0`      | Newly published releases (the highest priority)                   |
+| `1`      | Crates from big workspaces, so they don't block the queue         |
+| `3`      | Older releases of a crate that just published a new release       |
+| `5`      | Manual rebuilds, e.g. requested from crates.io                    |
+| `10`     | Rebuilds after a broken nightly (`queue rebuild-broken-nightly`)  |
+| `15`     | Releases in the crates.io index but missing from the database     |
+| `20`     | Continuous background rebuilds, shown collapsed on the queue page |
+
+Other values are allowed, but negative values are rejected, both by the CLI and
+when reading from the database. There is no priority above `0`.
+
 ### Rebuild a Specific Crate
 
 Add the crate release to the queue:
@@ -14,8 +33,7 @@ Add the crate release to the queue:
 $ docs_rs_admin queue add <CRATE_NAME> <VERSION>
 ```
 
-The default priority is `5`, lower than the priority `0` used for newly
-published releases. Override it when necessary:
+This uses priority `5`, like other manual rebuilds. Override it when necessary:
 
 ```console
 $ docs_rs_admin queue add <CRATE_NAME> <VERSION> --priority <PRIORITY>
@@ -26,13 +44,14 @@ so queuing rebuilds like this is more the exception.**
 
 ### Manage Default Build Priorities
 
-Default priorities apply to crate names matching a PostgreSQL pattern. Lower
-numbers run first:
+Default priorities apply to crate names matching a PostgreSQL pattern. They
+replace the priority `0` newly published releases would get, so they can only
+deprioritize a crate:
 
 ```console
 $ docs_rs_admin queue default-priority list
 $ docs_rs_admin queue default-priority get <CRATE_NAME>
-$ docs_rs_admin queue default-priority set 'tokio-%' -5
+$ docs_rs_admin queue default-priority set 'tokio-%' 3
 $ docs_rs_admin queue default-priority remove 'tokio-%'
 ```
 
@@ -41,7 +60,7 @@ Repository-specific overrides match `repositories.name`:
 ```console
 $ docs_rs_admin queue repository-priority list
 $ docs_rs_admin queue repository-priority get <OWNER/REPOSITORY>
-$ docs_rs_admin queue repository-priority set <OWNER/REPOSITORY> -10
+$ docs_rs_admin queue repository-priority set <OWNER/REPOSITORY> 3
 $ docs_rs_admin queue repository-priority remove <OWNER/REPOSITORY>
 ```
 

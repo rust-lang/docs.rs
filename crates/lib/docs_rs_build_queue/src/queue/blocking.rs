@@ -1,6 +1,6 @@
 use crate::{AsyncBuildQueue, QueuedCrate, types::BuildPackageSummary};
 use anyhow::Result;
-use docs_rs_types::{Duration, KrateName, NullableTimestamp, Version};
+use docs_rs_types::{Duration, KrateName, NullableTimestamp, Priority, Version};
 use docs_rs_utils::Handle;
 use jiff::Timestamp;
 use sqlx::Connection as _;
@@ -18,7 +18,7 @@ pub struct BuildQueue {
 
 /// sync versions of async methods
 impl BuildQueue {
-    pub fn add_crate(&self, name: &KrateName, version: &Version, priority: i32) -> Result<()> {
+    pub fn add_crate(&self, name: &KrateName, version: &Version, priority: Priority) -> Result<()> {
         self.runtime
             .block_on(self.inner.add_crate(name, version, priority))
     }
@@ -57,7 +57,7 @@ impl BuildQueue {
         self.runtime.block_on(self.inner.prioritized_count())
     }
     #[cfg(test)]
-    pub(crate) fn pending_count_by_priority(&self) -> Result<HashMap<i32, usize>> {
+    pub(crate) fn pending_count_by_priority(&self) -> Result<HashMap<Priority, usize>> {
         self.runtime
             .block_on(self.inner.pending_count_by_priority())
     }
@@ -79,7 +79,11 @@ impl BuildQueue {
         &self,
         f: impl FnOnce(&QueuedCrate) -> Result<BuildPackageSummary>,
     ) -> Result<Option<i32>> {
-        let max_priority = self.inner.config.max_process_priority.unwrap_or(i32::MAX);
+        let max_priority = self
+            .inner
+            .config
+            .max_process_priority
+            .unwrap_or(Priority::MAX);
         let mut conn = self.runtime.block_on(self.inner.db.get_async())?;
         let mut transaction = self.runtime.block_on(conn.begin())?;
 
@@ -96,7 +100,7 @@ impl BuildQueue {
                     id,
                     name as "name: KrateName",
                     version as "version: Version",
-                    priority,
+                    priority as "priority: Priority",
                     attempt,
                     enqueued_at as "enqueued_at!: NullableTimestamp"
                  FROM queue
@@ -107,7 +111,7 @@ impl BuildQueue {
                  LIMIT 1
                  FOR UPDATE SKIP LOCKED"#,
                 self.inner.config.delay_between_build_attempts as _,
-                max_priority,
+                max_priority as _,
             )
             .fetch_optional(&mut *transaction),
         )? {
@@ -206,9 +210,9 @@ mod tests {
     fn processable_count_excludes_deferred_retries() -> Result<()> {
         let env = BlockingTestEnv::new()?;
         let queue = env.queue();
-        queue.add_crate(&FOO, &V1, 0)?;
+        queue.add_crate(&FOO, &V1, 0.into())?;
         queue.process_next_crate(|_| anyhow::bail!("retry later"))?;
-        queue.add_crate(&BAR, &V1, 0)?;
+        queue.add_crate(&BAR, &V1, 0.into())?;
 
         assert_eq!(queue.pending_count()?, 2);
         assert_eq!(queue.processable_count()?, 1);
@@ -227,7 +231,7 @@ mod tests {
             delay_between_build_attempts: Duration::ZERO.into(),
             ..Default::default()
         });
-        queue.add_crate(&KRATE, &V1, -5)?;
+        queue.add_crate(&KRATE, &V1, 5.into())?;
         env.block_on_async_with_conn(async |conn| {
             sqlx::query("UPDATE queue SET enqueued_at = clock_timestamp() - INTERVAL '10 minutes'")
                 .execute(conn)
@@ -243,7 +247,7 @@ mod tests {
             assert!(
                 point
                     .attributes()
-                    .any(|kv| kv == &opentelemetry::KeyValue::new("priority", "-5"))
+                    .any(|kv| kv == &opentelemetry::KeyValue::new("priority", "5"))
             );
             anyhow::bail!("retry this build");
         })?;
@@ -263,7 +267,7 @@ mod tests {
             ..Default::default()
         });
 
-        queue.add_crate(&KRATE, &V1, 0)?;
+        queue.add_crate(&KRATE, &V1, 0.into())?;
 
         // first let it fail
         queue.process_next_crate(|krate| {
@@ -320,14 +324,14 @@ mod tests {
 
         let test_crates = [
             (LOW_PRIORITY, 1000),
-            (HIGH_PRIORITY_FOO, -1000),
-            (MEDIUM_PRIORITY, -10),
-            (HIGH_PRIORITY_BAR, -1000),
-            (STANDARD_PRIORITY, 0),
-            (HIGH_PRIORITY_BAZ, -1000),
+            (HIGH_PRIORITY_FOO, 0),
+            (MEDIUM_PRIORITY, 10),
+            (HIGH_PRIORITY_BAR, 0),
+            (STANDARD_PRIORITY, 15),
+            (HIGH_PRIORITY_BAZ, 0),
         ];
         for krate in &test_crates {
-            queue.add_crate(&krate.0, &V1, krate.1)?;
+            queue.add_crate(&krate.0, &V1, krate.1.into())?;
         }
 
         let assert_next = |name| -> Result<()> {
@@ -387,9 +391,9 @@ mod tests {
         let env = BlockingTestEnv::new()?;
         let queue = env.queue();
         assert_eq!(queue.pending_count()?, 0);
-        queue.add_crate(&FOO, &V1, 0)?;
+        queue.add_crate(&FOO, &V1, 0.into())?;
         assert_eq!(queue.pending_count()?, 1);
-        queue.add_crate(&BAR, &V1, 0)?;
+        queue.add_crate(&BAR, &V1, 0.into())?;
         assert_eq!(queue.pending_count()?, 2);
 
         queue.process_next_crate(|krate| {
@@ -407,15 +411,15 @@ mod tests {
         let queue = env.queue();
 
         assert_eq!(queue.prioritized_count()?, 0);
-        queue.add_crate(&FOO, &V1, 0)?;
+        queue.add_crate(&FOO, &V1, 0.into())?;
         assert_eq!(queue.prioritized_count()?, 1);
-        queue.add_crate(&BAR, &V1, -100)?;
+        queue.add_crate(&BAR, &V1, 0.into())?;
         assert_eq!(queue.prioritized_count()?, 2);
-        queue.add_crate(&BAZ, &V1, 100)?;
+        queue.add_crate(&BAZ, &V1, 100.into())?;
         assert_eq!(queue.prioritized_count()?, 2);
 
         queue.process_next_crate(|krate| {
-            assert_eq!(BAR, krate.name);
+            assert_eq!(FOO, krate.name);
             Ok(BuildPackageSummary::default())
         })?;
         assert_eq!(queue.prioritized_count()?, 1);
@@ -430,13 +434,13 @@ mod tests {
 
         assert!(queue.pending_count_by_priority()?.is_empty());
 
-        queue.add_crate(&FOO, &V1, 1)?;
-        queue.add_crate(&BAR, &V2, 2)?;
-        queue.add_crate(&BAZ, &V2, 2)?;
+        queue.add_crate(&FOO, &V1, 1.into())?;
+        queue.add_crate(&BAR, &V2, 2.into())?;
+        queue.add_crate(&BAZ, &V2, 2.into())?;
 
         assert_eq!(
             queue.pending_count_by_priority()?,
-            HashMap::from_iter(vec![(1, 1), (2, 2)])
+            HashMap::from_iter([(1.into(), 1), (2.into(), 2)])
         );
 
         while queue.pending_count()? > 0 {
@@ -459,9 +463,9 @@ mod tests {
         });
 
         assert_eq!(env.failed_count(), 0);
-        queue.add_crate(&FOO, &V1, -100)?;
+        queue.add_crate(&FOO, &V1, 0.into())?;
         assert_eq!(env.failed_count(), 0);
-        queue.add_crate(&BAR, &V1, 0)?;
+        queue.add_crate(&BAR, &V1, 10.into())?;
 
         for _ in 0..MAX_ATTEMPTS {
             assert_eq!(env.failed_count(), 0);
@@ -496,9 +500,9 @@ mod tests {
         });
 
         assert_eq!(env.failed_count(), 0);
-        queue.add_crate(&FOO, &V1, -100)?;
+        queue.add_crate(&FOO, &V1, 0.into())?;
         assert_eq!(env.failed_count(), 0);
-        queue.add_crate(&BAR, &V1, 0)?;
+        queue.add_crate(&BAR, &V1, 10.into())?;
 
         for _ in 0..MAX_ATTEMPTS {
             assert_eq!(env.failed_count(), 0);
@@ -523,13 +527,17 @@ mod tests {
         let env = BlockingTestEnv::new()?;
         let queue = env.queue();
 
-        let test_crates = [(BAR, 0), (FOO, -10), (BAZ, 10)];
+        let test_crates = [(BAR, 10), (FOO, 0), (BAZ, 20)];
         for krate in &test_crates {
-            queue.add_crate(&krate.0, &V1, krate.1)?;
+            queue.add_crate(&krate.0, &V1, krate.1.into())?;
         }
 
         assert_eq!(
-            vec![(FOO, V1, -10), (BAR, V1, 0), (BAZ, V1, 10)],
+            vec![
+                (FOO, V1, 0.into()),
+                (BAR, V1, 10.into()),
+                (BAZ, V1, 20.into()),
+            ],
             queue
                 .queued_crates()?
                 .into_iter()
@@ -580,7 +588,7 @@ mod tests {
 
         let name: KrateName = "krate".repeat(100)[..64].parse().unwrap();
 
-        queue.add_crate(&name, &V1, 0)?;
+        queue.add_crate(&name, &V1, 0.into())?;
 
         queue.process_next_crate(|krate| {
             assert_eq!(name, krate.name);
@@ -601,7 +609,7 @@ mod tests {
             "build".repeat(100)
         ))?;
 
-        queue.add_crate(&KRATE, &long_version, 0)?;
+        queue.add_crate(&KRATE, &long_version, 0.into())?;
 
         queue.process_next_crate(|krate| {
             assert_eq!(long_version, krate.version);

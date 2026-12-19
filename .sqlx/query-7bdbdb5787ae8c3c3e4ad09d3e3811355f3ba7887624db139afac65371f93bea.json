@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT override_build_priority FROM repositories WHERE name = $1",
+  "query": "SELECT override_build_priority as \"prio: Priority\" FROM repositories WHERE name = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "override_build_priority",
+        "name": "prio: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -24,5 +24,5 @@
       true
     ]
   },
-  "hash": "f625fd73215b3a8b6868c2ac54aed281d3f167434871497dfea16378be3b81ed"
+  "hash": "7bdbdb5787ae8c3c3e4ad09d3e3811355f3ba7887624db139afac65371f93bea"
 }

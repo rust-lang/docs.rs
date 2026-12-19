@@ -1,8 +1,7 @@
 use crate::{Config, Index, db::delete, index_watcher::set_yanked};
 use anyhow::{Context as _, Result};
-use docs_rs_build_queue::PRIORITY_CONSISTENCY_CHECK;
 use docs_rs_context::Context;
-use docs_rs_types::{KrateName, Version};
+use docs_rs_types::{KrateName, Priority, Version};
 use itertools::Itertools;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
@@ -157,7 +156,7 @@ where
                     if !dry_run
                         && let Err(err) = ctx
                             .build_queue()?
-                            .add_crate(name, version, PRIORITY_CONSISTENCY_CHECK)
+                            .add_crate(name, version, Priority::CONSISTENCY_CHECK)
                             .await
                     {
                         warn!(?difference, ?err, "error handling CrateNotInDb");
@@ -179,7 +178,7 @@ where
                 if !dry_run
                     && let Err(err) = ctx
                         .build_queue()?
-                        .add_crate(name, version, PRIORITY_CONSISTENCY_CHECK)
+                        .add_crate(name, version, Priority::CONSISTENCY_CHECK)
                         .await
                 {
                     warn!(?difference, ?err, "error handling ReleaseNotInDb");
@@ -517,7 +516,7 @@ mod tests {
                 .into_iter()
                 .map(|c| (c.name, V1, c.priority))
                 .collect::<Vec<_>>(),
-            vec![(KRATE, V1, 15)]
+            vec![(KRATE, V1, 15.into())]
         );
         Ok(())
     }
@@ -542,7 +541,7 @@ mod tests {
                 .into_iter()
                 .map(|c| (c.name, c.version, c.priority))
                 .collect::<Vec<_>>(),
-            vec![(KRATE, V1, 15), (KRATE, V2, 15)]
+            vec![(KRATE, V1, 15.into()), (KRATE, V2, 15.into())]
         );
         Ok(())
     }

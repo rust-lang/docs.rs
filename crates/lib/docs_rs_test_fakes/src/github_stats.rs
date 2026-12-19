@@ -15,7 +15,7 @@ pub struct FakeGithubStats {
     #[builder(default)]
     issues: i32,
 
-    override_build_priority: Option<i32>,
+    override_build_priority: Option<Priority>,
 }
 
 impl FakeGithubStats {
@@ -57,7 +57,7 @@ impl FakeGithubStats {
             self.stars,
             self.forks,
             self.issues,
-            self.override_build_priority,
+            self.override_build_priority as _,
         )
         .fetch_one(&mut *conn)
         .await?;
@@ -66,6 +66,7 @@ impl FakeGithubStats {
     }
 }
 
+use docs_rs_types::Priority;
 use fake_github_stats_builder::{IsComplete, State};
 
 impl<S: State> FakeGithubStatsBuilder<S> {

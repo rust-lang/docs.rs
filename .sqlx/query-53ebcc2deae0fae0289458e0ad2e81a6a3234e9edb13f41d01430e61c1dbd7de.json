@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                id,\n                name as \"name: KrateName\",\n                version as \"version: Version\",\n                priority,\n                attempt,\n                enqueued_at as \"enqueued_at!: NullableTimestamp\"\n             FROM queue\n             ORDER BY priority ASC, attempt ASC, id ASC",
+  "query": "SELECT\n                id,\n                name as \"name: KrateName\",\n                version as \"version: Version\",\n                priority as \"priority: Priority\",\n                attempt,\n                enqueued_at as \"enqueued_at!: NullableTimestamp\"\n             FROM queue\n             ORDER BY priority ASC, attempt ASC, id ASC",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "priority",
+        "name": "priority: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -82,5 +82,5 @@
       true
     ]
   },
-  "hash": "ae7f675646c9c11cb5de03352c58d5afeb30ee8f92d45cd7c7ef19bc47012a01"
+  "hash": "53ebcc2deae0fae0289458e0ad2e81a6a3234e9edb13f41d01430e61c1dbd7de"
 }
