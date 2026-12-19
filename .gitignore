@@ -16,3 +16,5 @@ archive_cache
 node_modules/
 docs/book/
 docs/src/generated/
+integration_tests/test-results/
+integration_tests/.ferridriver/
