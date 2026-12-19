@@ -133,6 +133,7 @@ Beyond the per-version cache tag, we can take this opportunity to close a few ho
 - Delete a version's docs when it becomes unavailable, then rebuild them after restore
   - Storage is cheap; builds are expensive. If there is a bulk restore, for example after an account freeze is lifted, it could stall out the rebuild queue.
   - Restoring them depends on a rebuild, and old crates might no longer build with the current toolchain.
+  - If we start to care about having no storage whatsoever, we could, but this is a gap that cuts across crates.io and docs.rs already (since we only use delete markers rather than hard deletes). I imagine that we would mostly want this for eg GDPR hard deletes, rather than unavailable crates, anyway, so somewhat separate scope.
 - Have the builder check availability before it builds
   - We could, but it doesn't buy us very much, since we are already guarding against serving built docs.
   - It doesn't seem worth the added code complexity to cover a rare/harmless case.
