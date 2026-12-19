@@ -13,17 +13,19 @@ async fn assert_sidebar_below_topbar(
 /// content of the page is too small, making the sidebar being positioned under docs.rs top navbar.
 #[ferritest]
 async fn rustdoc_sidebar_is_below_topbar(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/gethostname").await?;
-    set_window_size(page, 1000, 2000).await?;
+    page.goto("/gethostname").await?;
+    page.set_viewport_size(1000, 2000).await?;
 
     // First we check that the rustdoc sidebar is not overlaying the docs.rs topbar.
     let nav = ".rustdoc-page .nav-container";
-    let topbar_height = store_size(page, nav).await?.height;
-    assert_css(page, nav, "position", "fixed").await?;
+    let topbar_height = bounding_box(page, nav).await?.height;
+    expect(page.locator(nav).first())
+        .to_have_css("position", "fixed")
+        .await?;
     assert_sidebar_below_topbar(page, topbar_height).await?;
 
     // We check the same in "mobile mode".
-    set_window_size(page, 600, 2000).await?;
+    page.set_viewport_size(600, 2000).await?;
     expect(page.locator("rustdoc-topbar"))
         .not()
         .to_have_css("display", "none")
@@ -37,7 +39,7 @@ async fn rustdoc_sidebar_is_below_topbar(page: &Page) -> ferridriver_test::Resul
         .to_be_attached()
         .await?;
     // The mobile sidebar is supposed to be under the rustdoc mobile topbar + docs.rs topbar.
-    let rustdoc_topbar_height = store_size(page, "rustdoc-topbar").await?.height;
+    let rustdoc_topbar_height = bounding_box(page, "rustdoc-topbar").await?.height;
     assert_position(
         page,
         ".rustdoc .sidebar.shown",
@@ -47,14 +49,16 @@ async fn rustdoc_sidebar_is_below_topbar(page: &Page) -> ferridriver_test::Resul
     .await?;
 
     // We reset the window's size and go to the source code page.
-    set_window_size(page, 1000, 2000).await?;
+    page.set_viewport_size(1000, 2000).await?;
     page.locator(".main-heading a.src").click().await?;
 
     // We wait for the page to load (by waiting for the sidebar to be filled)...
     expect(page.locator("#src-sidebar"))
         .to_be_attached()
         .await?;
-    assert_css(page, nav, "position", "fixed").await?;
+    expect(page.locator(nav).first())
+        .to_have_css("position", "fixed")
+        .await?;
     // We check that the sidebar has the correct position.
     assert_sidebar_below_topbar(page, topbar_height).await?;
     // We expand the sidebar and check the position again.
@@ -65,7 +69,7 @@ async fn rustdoc_sidebar_is_below_topbar(page: &Page) -> ferridriver_test::Resul
     assert_sidebar_below_topbar(page, topbar_height).await?;
 
     // We check in "mobile mode".
-    set_window_size(page, 600, 2000).await?;
+    page.set_viewport_size(600, 2000).await?;
     assert_sidebar_below_topbar(page, topbar_height).await
 }
 
@@ -73,8 +77,10 @@ async fn rustdoc_sidebar_is_below_topbar(page: &Page) -> ferridriver_test::Resul
 #[ferritest]
 async fn topbar_is_sticky_outside_rustdoc(page: &Page) -> ferridriver_test::Result<()> {
     for path in ["/", "/releases/queue"] {
-        go_to(page, path).await?;
-        assert_css(page, "body > .nav-container", "position", "sticky").await?;
+        page.goto(path).await?;
+        expect(page.locator("body > .nav-container").first())
+            .to_have_css("position", "sticky")
+            .await?;
     }
     Ok(())
 }

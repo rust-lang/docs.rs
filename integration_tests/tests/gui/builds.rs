@@ -1,4 +1,3 @@
-use crate::goml::go_to;
 use ferridriver_test::prelude::*;
 
 const RELEASES: &str = ".recent-releases-container li a.release";
@@ -7,7 +6,7 @@ const FAILURE: &str = ".recent-releases-container li a.release span.fa-xmark";
 
 #[ferritest]
 async fn builds_page_with_failures(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/crate/zbus/5.15.0/builds").await?;
+    page.goto("/crate/zbus/5.15.0/builds").await?;
 
     // Some builds failed, so it should display a warning sign.
     let summary = page.locator(".recent-releases-container a.release").first();
@@ -31,7 +30,7 @@ async fn builds_page_with_failures(page: &Page) -> ferridriver_test::Result<()> 
 
 #[ferritest]
 async fn builds_page_all_succeeded(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/crate/sysinfo/0.23.5/builds").await?;
+    page.goto("/crate/sysinfo/0.23.5/builds").await?;
 
     let summary = page.locator(".recent-releases-container a.release").first();
     expect(

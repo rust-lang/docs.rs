@@ -1,4 +1,3 @@
-use crate::goml::{go_to, store_css};
 use ferridriver_test::prelude::*;
 use std::sync::Arc;
 
@@ -36,19 +35,14 @@ async fn check_tabs(
             ("body:not(.centered)", "0px")
         };
         expect(page.locator(body)).to_be_attached().await?;
-        for side in ["margin-top", "margin-bottom"] {
-            assert_eq!(
-                store_css(page, "div.container", side).await?,
-                "0px",
-                "{name}: {side}"
-            );
-        }
-        for side in ["margin-left", "margin-right"] {
-            assert_eq!(
-                store_css(page, "div.container", side).await?,
-                margin,
-                "{name}: {side}"
-            );
+        let container = page.locator("div.container").first();
+        for (side, value) in [
+            ("margin-top", "0px"),
+            ("margin-bottom", "0px"),
+            ("margin-left", margin),
+            ("margin-right", margin),
+        ] {
+            expect(&container).to_have_css(side, value).await?;
         }
 
         if let Some(next) = (idx + 1 < tabs.len()).then_some(idx + 2) {
@@ -63,7 +57,7 @@ async fn check_tabs(
 /// The "crate pages" have all the same style (ie: not centered).
 #[ferritest]
 async fn crate_pages_are_not_centered(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/crate/sysinfo").await?;
+    page.goto("/crate/sysinfo").await?;
     check_tabs(
         page,
         false,
@@ -75,7 +69,7 @@ async fn crate_pages_are_not_centered(page: &Page) -> ferridriver_test::Result<(
 /// The "release pages" have all the same style (ie: centered).
 #[ferritest]
 async fn release_pages_are_centered(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/releases").await?;
+    page.goto("/releases").await?;
     check_tabs(
         page,
         true,

@@ -8,13 +8,17 @@ use ferridriver_test::prelude::*;
 #[ferritest]
 async fn theme_follows_rustdoc_theme(page: &Page) -> ferridriver_test::Result<()> {
     for (theme, color) in [("light", "rgb(255, 255, 255)"), ("ayu", "rgb(15, 20, 25)")] {
-        go_to(page, "/sysinfo").await?;
+        page.goto("/sysinfo").await?;
         set_local_storage(page, "rustdoc-theme", theme).await?;
-        assert_css(page, ".nav-container", "background-color", color).await?;
+        expect(page.locator(".nav-container").first())
+            .to_have_css("background-color", color)
+            .await?;
 
-        go_to(page, "/crate/sysinfo").await?;
+        page.goto("/crate/sysinfo").await?;
         assert_local_storage(page, "rustdoc-theme", theme).await?;
-        assert_css(page, "body", "background-color", color).await?;
+        expect(page.locator("body").first())
+            .to_have_css("background-color", color)
+            .await?;
     }
     Ok(())
 }

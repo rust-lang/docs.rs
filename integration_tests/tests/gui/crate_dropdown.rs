@@ -7,7 +7,7 @@ const ITEMS: &str = ".package-details-menu > ul > .pure-menu-item";
 /// The same padding is applied to the items of the "crate" dropdown menu from the topbar.
 #[ferritest]
 async fn dropdown_items_padding(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/sysinfo").await?;
+    page.goto("/sysinfo").await?;
 
     // The dropdown should not be "open" for now, and its content isn't loaded yet.
     expect(page.locator(ACTIVE_DROPDOWN))
@@ -36,10 +36,14 @@ async fn dropdown_items_padding(page: &Page) -> ferridriver_test::Result<()> {
     expect(page.locator(ITEMS)).to_have_count(4).await?;
 
     for width in [900, 730, 690, 510] {
-        set_window_size(page, width, 800).await?;
+        page.set_viewport_size(width, 800).await?;
         // They should all have the same padding.
         let children = format!("{ITEMS} > *");
-        let padding = store_css(page, &children, "padding").await?;
+        let padding: String = page
+            .locator(&children)
+            .first()
+            .eval("el => getComputedStyle(el).padding")
+            .await?;
         assert_css_all(page, &children, "padding", &padding).await?;
     }
     Ok(())

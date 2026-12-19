@@ -1,4 +1,3 @@
-use crate::goml::go_to;
 use ferridriver_test::prelude::*;
 use std::sync::Arc;
 
@@ -27,7 +26,7 @@ async fn check_url_anchor(page: &Arc<Page>, anchor: &str) -> ferridriver_test::R
 /// The permalink link should keep the anchor and query from the current URL.
 #[ferritest]
 async fn permalink_keeps_anchor(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/sysinfo/latest/sysinfo/index.html#test").await?;
+    page.goto("/sysinfo/latest/sysinfo/index.html#test").await?;
     assert!(
         page.url().ends_with("#test") && page.url().contains("/latest/"),
         "{}",
@@ -36,13 +35,14 @@ async fn permalink_keeps_anchor(page: &Page) -> ferridriver_test::Result<()> {
     check_url_anchor(page, "test").await?;
 
     // The permalink should also keep the query.
-    go_to(page, "/sysinfo/latest/sysinfo/index.html?foo=bar#test").await?;
+    page.goto("/sysinfo/latest/sysinfo/index.html?foo=bar#test")
+        .await?;
     check_url_anchor(page, "test").await?;
     assert!(page.url().ends_with("?foo=bar#test"), "{}", page.url());
 
     // The `y` shortcut works without opening the dropdown, it reads the permalink from
     // `#crate-metadata`.
-    go_to(page, "/sysinfo/latest/sysinfo/index.html#test").await?;
+    page.goto("/sysinfo/latest/sysinfo/index.html#test").await?;
     page.keyboard().press("y").await?;
     expect(page)
         .to_have_url(regex::Regex::new("#test$")?)
@@ -50,7 +50,7 @@ async fn permalink_keeps_anchor(page: &Page) -> ferridriver_test::Result<()> {
     assert!(!page.url().contains("/latest/"), "{}", page.url());
 
     // Clicking a link in the sidebar changes the anchor.
-    go_to(page, "/sysinfo/latest/sysinfo/index.html").await?;
+    page.goto("/sysinfo/latest/sysinfo/index.html").await?;
     page.locator("//*[@id=\"rustdoc-toc\"]//a[@href=\"#structs\"]")
         .first()
         .click()

@@ -1,10 +1,9 @@
-use crate::goml::go_to;
 use ferridriver_test::prelude::*;
 
 /// The warning is loaded asynchronously into the rustdoc topbar.
 #[ferritest]
 async fn std_alternative_warning(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/lazy_static/1.5.0/lazy_static/").await?;
+    page.goto("/lazy_static/1.5.0/lazy_static/").await?;
     expect(page.locator("#rustdoc_body_wrapper"))
         .to_be_attached()
         .await?;
@@ -38,7 +37,7 @@ async fn std_alternative_warning(page: &Page) -> ferridriver_test::Result<()> {
 
 #[ferritest]
 async fn unmaintained_warning(page: &Page) -> ferridriver_test::Result<()> {
-    go_to(page, "/owned-alloc/0.2.0/owned_alloc/").await?;
+    page.goto("/owned-alloc/0.2.0/owned_alloc/").await?;
     expect(page.locator("#rustdoc_body_wrapper"))
         .to_be_attached()
         .await?;
