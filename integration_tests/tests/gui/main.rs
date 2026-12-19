@@ -17,8 +17,11 @@ mod links_color;
 mod long_text;
 mod not_found;
 mod permalink;
+mod sidebar;
+mod source_viewer;
 mod tabs;
 mod theme;
 mod topbar_crate_name;
+mod topbar_resize;
 
 ferridriver_test::main!();
