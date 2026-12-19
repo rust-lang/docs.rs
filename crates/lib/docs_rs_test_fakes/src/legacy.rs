@@ -48,7 +48,7 @@ where
     let version = version.try_into()?;
     let crate_id = initialize_crate(&mut *conn, &name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let build_id = initialize_build(&mut *conn, release_id).await?;
+    let build_id = initialize_build(&mut *conn, release_id, None).await?;
 
     sqlx::query_scalar!(
         "UPDATE builds
@@ -674,7 +674,8 @@ impl FakeBuild {
         release_id: ReleaseId,
         default_target: &str,
     ) -> Result<()> {
-        let build_id = docs_rs_database::releases::initialize_build(&mut *conn, release_id).await?;
+        let build_id =
+            docs_rs_database::releases::initialize_build(&mut *conn, release_id, None).await?;
 
         let rustc_version = self
             .rustc_version

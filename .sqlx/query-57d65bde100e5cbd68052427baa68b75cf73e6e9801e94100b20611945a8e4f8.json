@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             build_server = $4,\n             errors = $5,\n             documentation_size = $6,\n             documentation_file_count = $11,\n             rustc_nightly_date = $7,\n             build_finished = NOW(),\n             error_kind = $8,\n             memory_peak = $9\n         WHERE\n            id = $10\n         RETURNING rid as \"rid: ReleaseId\" ",
+  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             errors = $4,\n             documentation_size = $5,\n             documentation_file_count = $10,\n             rustc_nightly_date = $6,\n             build_finished = NOW(),\n             error_kind = $7,\n             memory_peak = $8\n         WHERE\n            id = $9\n         RETURNING rid as \"rid: ReleaseId\" ",
   "describe": {
     "columns": [
       {
@@ -33,7 +33,6 @@
           }
         },
         "Text",
-        "Text",
         "Int8",
         "Date",
         "Text",
@@ -46,5 +45,5 @@
       false
     ]
   },
-  "hash": "bfeb0e634758ab9be9e2f898dfbc14ac68094f043165331ca529d07e1264dff0"
+  "hash": "57d65bde100e5cbd68052427baa68b75cf73e6e9801e94100b20611945a8e4f8"
 }

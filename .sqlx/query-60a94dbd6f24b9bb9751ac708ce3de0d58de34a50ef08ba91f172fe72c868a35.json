@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                   name,\n                   rustc_version as \"rustc_version: RustcVersion\",\n                   sandbox_image,\n                   last_ping as \"last_ping: jiff_sqlx::Timestamp\"\n               FROM build_servers\n               ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "build_servers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rustc_version: RustcVersion",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "build_servers",
+            "name": "rustc_version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sandbox_image",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "build_servers",
+            "name": "sandbox_image"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "last_ping: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "build_servers",
+            "name": "last_ping"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "60a94dbd6f24b9bb9751ac708ce3de0d58de34a50ef08ba91f172fe72c868a35"
+}

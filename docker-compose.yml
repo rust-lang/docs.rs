@@ -185,6 +185,9 @@ services:
 
     builder-a:
         <<: *builder
+        environment:
+            <<: *builder-environment
+            DOCSRS_BUILD_SERVER_NAME: builder-a
         volumes:
             - "rustwide-builder-a:/opt/docsrs/rustwide"
             - "./ignored/docker-builder-a/prefix:/opt/docsrs/prefix"
@@ -197,6 +200,9 @@ services:
 
     builder-b:
         <<: *builder
+        environment:
+            <<: *builder-environment
+            DOCSRS_BUILD_SERVER_NAME: builder-b
         volumes:
             - "rustwide-builder-b:/opt/docsrs/rustwide"
             - "./ignored/docker-builder-b/prefix:/opt/docsrs/prefix"
@@ -209,6 +215,9 @@ services:
 
     builder-cli:
         <<: *builder
+        environment:
+            <<: *builder-environment
+            DOCSRS_BUILD_SERVER_NAME: builder-cli
         volumes:
             - "rustwide-builder-cli:/opt/docsrs/rustwide"
             - "./ignored/docker-builder-cli/prefix:/opt/docsrs/prefix"

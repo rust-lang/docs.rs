@@ -439,6 +439,11 @@ impl BuildEnvironment {
         self.workspace.get()
     }
 
+    /// The sandbox image in use, with its registry digest when it has one.
+    pub fn sandbox_image_name(&self) -> Option<String> {
+        self.workspace().sandbox_image().get_name_with_hash()
+    }
+
     pub(crate) fn configured_toolchain(&self) -> &Toolchain {
         self.toolchain.get()
     }

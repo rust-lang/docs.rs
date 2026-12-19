@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO build_servers (name, rustc_version, sandbox_image, last_ping)\n             VALUES ($1, $2, $3, $4)\n             ON CONFLICT (name) DO UPDATE\n             SET rustc_version = $2, sandbox_image = $3, last_ping = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1b963ec7d71cc3c68781b36b9959a549a1c04e2164994ce88e99b3db476bfa35"
+}

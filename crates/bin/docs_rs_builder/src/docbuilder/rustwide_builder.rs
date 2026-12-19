@@ -7,12 +7,13 @@ use docs_rs_cargo_metadata::MetadataPackage;
 use docs_rs_context::Context;
 use docs_rs_database::{
     Pool,
+    build_servers::BuildServerReport,
     releases::{
         add_build_logs, add_doc_coverage, finish_build, finish_release, initialize_build,
         initialize_crate, initialize_release, update_build_with_error,
         update_crate_data_in_database,
     },
-    service_config::{ConfigName, get_config, set_config},
+    service_config::{ConfigName, get_config},
 };
 use docs_rs_registry_api::RegistryApi;
 use docs_rs_registry_api::ReleaseData;
@@ -40,6 +41,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use tokio::task::AbortHandle;
 use tracing::{debug, error, info, info_span, instrument, warn};
 
 async fn get_configured_toolchain(conn: &mut sqlx::PgConnection) -> Result<Toolchain> {
@@ -59,6 +61,28 @@ async fn get_configured_toolchain(conn: &mut sqlx::PgConnection) -> Result<Toolc
     }
 }
 
+/// Keep `last_ping` of a build server's row fresh while the builder lives.
+///
+/// The row stays after shutdown, so a stale `last_ping` marks a stopped server.
+///
+/// A missing row is logged on every ping; restarting the build server recreates it.
+async fn ping_build_server(pool: Pool, name: String) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+    loop {
+        interval.tick().await;
+        let result = async {
+            let mut conn = pool.get_async().await?;
+            BuildServerReport::ping(&mut conn, &name).await
+        }
+        .await;
+        match result {
+            Ok(true) => {}
+            Ok(false) => warn!(name, "build server row is missing, ping has no effect"),
+            Err(err) => error!(?err, "could not update build server ping"),
+        }
+    }
+}
+
 pub struct RustwideBuilder {
     environment: BuildEnvironment,
     runtime: Handle,
@@ -69,7 +93,17 @@ pub struct RustwideBuilder {
     registry_api: Arc<RegistryApi>,
     registry_config: Arc<docs_rs_registry_api::Config>,
     repository_stats: Arc<RepositoryStatsUpdater>,
+    /// Background tasks that live as long as the builder, aborted on drop.
+    background_tasks: Vec<AbortHandle>,
     pub(crate) builder_metrics: Arc<BuilderMetrics>,
+}
+
+impl Drop for RustwideBuilder {
+    fn drop(&mut self) {
+        for task in &self.background_tasks {
+            task.abort();
+        }
+    }
 }
 
 /// Completed build and source data needed to publish a release.
@@ -106,7 +140,7 @@ impl RustwideBuilder {
             .default_limits(Limits::from_config(&config.build_limits))
             .build()?;
 
-        Ok(RustwideBuilder {
+        let mut builder = RustwideBuilder {
             environment,
             config: config.clone(),
             db: context.pool()?.clone(),
@@ -116,8 +150,45 @@ impl RustwideBuilder {
             registry_api: context.registry_api()?.clone(),
             registry_config: context.config().registry_api()?.clone(),
             repository_stats: context.repository_stats()?.clone(),
+            background_tasks: Vec::new(),
             builder_metrics: BuilderMetrics::new(context.meter_provider()).into(),
-        })
+        };
+        // report initial info for the build server, and keep it alive
+        if let Some(name) = &config.name {
+            builder.report_build_server_info();
+            let task = builder
+                .runtime
+                .as_handle()
+                .spawn(ping_build_server(builder.db.clone(), name.clone()));
+            builder.background_tasks.push(task.abort_handle());
+        }
+        Ok(builder)
+    }
+
+    /// Store this build server's current rustc version and sandbox image, creating its row if
+    /// needed, and refresh its `last_ping`.
+    ///
+    /// Does nothing without a configured build server name.
+    /// Call whenever the rustc version or image may have changed.
+    ///
+    /// This is only informational, so failures are logged and never stop the builder.
+    fn report_build_server_info(&self) {
+        let Some(name) = &self.config.name else {
+            return;
+        };
+        let send = || -> Result<()> {
+            let rustc_version = self.environment.rustc_version()?;
+            let image = self.environment.sandbox_image_name();
+            self.runtime.block_on(async {
+                let mut conn = self.db.get_async().await?;
+                BuildServerReport::new(name, rustc_version, image)
+                    .send(&mut conn)
+                    .await
+            })
+        };
+        if let Err(err) = send() {
+            error!(?err, name, "could not report build server info");
+        }
     }
 
     /// Perform interval-based workspace and toolchain maintenance.
@@ -127,33 +198,41 @@ impl RustwideBuilder {
     /// before another release is built.
     #[instrument(skip(self))]
     pub fn perform_maintenance(&mut self) -> Result<()> {
-        self.sync_configured_toolchain()?;
+        let toolchain_changed = self.sync_configured_toolchain()?;
         let maintenance = self.environment.perform_maintenance()?;
+        if toolchain_changed || maintenance.workspace_refreshed || maintenance.toolchain_updated {
+            self.report_build_server_info();
+        }
         self.publish_essential_files_if_needed(maintenance.toolchain_updated)
     }
 
     /// Force a toolchain update and publish new shared rustdoc files when needed.
     #[instrument(skip_all)]
     pub fn update_toolchain_and_add_essential_files(&mut self) -> Result<()> {
-        self.sync_configured_toolchain()?;
+        let toolchain_changed = self.sync_configured_toolchain()?;
         let updated = self
             .environment
             .update_toolchain()
             .context("downloading new toolchain failed")?;
+        if toolchain_changed || updated {
+            self.report_build_server_info();
+        }
 
         debug!(updated, "toolchain update check complete");
         self.publish_essential_files_if_needed(updated)
     }
 
-    fn sync_configured_toolchain(&mut self) -> Result<()> {
+    /// Returns whether the selected toolchain changed.
+    fn sync_configured_toolchain(&mut self) -> Result<bool> {
         let toolchain = self.runtime.block_on(async {
             let mut conn = self.db.get_async().await?;
             get_configured_toolchain(&mut conn).await
         })?;
-        if self.environment.toolchain() != &toolchain {
+        let changed = self.environment.toolchain() != &toolchain;
+        if changed {
             self.environment.set_toolchain(toolchain)?;
         }
-        Ok(())
+        Ok(changed)
     }
 
     fn publish_essential_files_if_needed(&mut self, toolchain_updated: bool) -> Result<()> {
@@ -214,8 +293,7 @@ impl RustwideBuilder {
             )
             .execute(&mut *conn)
             .await?;
-            // only shown on the about page; last writer wins with several builders
-            set_config(&mut conn, ConfigName::RustcVersion, &rustc_version).await
+            anyhow::Ok(())
         })?;
         Ok(())
     }
@@ -230,7 +308,8 @@ impl RustwideBuilder {
             let mut conn = self.db.get_async().await?;
             let crate_id = initialize_crate(&mut conn, name).await?;
             let release_id = initialize_release(&mut conn, crate_id, version).await?;
-            let build_id = initialize_build(&mut conn, release_id).await?;
+            let build_id =
+                initialize_build(&mut conn, release_id, self.config.name.as_deref()).await?;
             Ok::<_, Error>((crate_id, release_id, build_id))
         })?;
 
@@ -693,6 +772,7 @@ mod tests {
 
     use super::*;
     use crate::testing::{TestEnvironment, TestEnvironmentExt as _};
+    use docs_rs_database::service_config::{remove_config, set_config};
     use docs_rs_registry_api::ReleaseData;
     use docs_rs_rustwide::{DUMMY_CRATE_NAME, DUMMY_CRATE_VERSION};
     use docs_rs_types::{
@@ -762,6 +842,135 @@ mod tests {
                     .await;
             }
         });
+        Ok(())
+    }
+
+    const BUILD_SERVER_NAME: &str = "test-builder";
+
+    /// A builder registered as [`BUILD_SERVER_NAME`], `configure` can change the config first.
+    fn named_builder(
+        configure: impl FnOnce(&mut Config),
+    ) -> Result<(TestEnvironment, RustwideBuilder)> {
+        use docs_rs_config::AppConfig as _;
+
+        let mut config = Config::test_config()?;
+        config.name = Some(BUILD_SERVER_NAME.into());
+        configure(&mut config);
+        let env = TestEnvironment::builder().config(config).build()?;
+        let builder = env.build_builder()?;
+        Ok((env, builder))
+    }
+
+    #[test]
+    #[ignore]
+    fn build_server_info_is_reported() -> Result<()> {
+        let (env, builder) = named_builder(|_| {})?;
+
+        let fetch = || -> Result<BuildServerReport> {
+            fetch_build_server(&env)?.context("missing build server row")
+        };
+
+        // init registers the row
+        let report = fetch()?;
+        assert_eq!(report.rustc_version, builder.environment.rustc_version()?);
+        assert_eq!(
+            report.sandbox_image,
+            builder.environment.sandbox_image_name()
+        );
+
+        // reporting again repairs stale data and refreshes the ping
+        let hour_ago = report.last_ping - std::time::Duration::from_secs(3600);
+        block_on_async_with_conn!(env, |mut conn| async {
+            let mut old = BuildServerReport::new(
+                BUILD_SERVER_NAME,
+                "rustc 1.0.0-nightly (abcdef123 2015-01-01)".parse()?,
+                None,
+            );
+            old.last_ping = hour_ago;
+            old.send(conn).await
+        })?;
+        let stale = fetch()?;
+        assert_ne!(stale.rustc_version, report.rustc_version);
+
+        builder.report_build_server_info();
+        let repaired = fetch()?;
+        assert_eq!(repaired.rustc_version, report.rustc_version);
+        assert_eq!(repaired.sandbox_image, report.sandbox_image);
+        assert!(repaired.last_ping > stale.last_ping);
+
+        Ok(())
+    }
+
+    fn fetch_build_server(env: &TestEnvironment) -> Result<Option<BuildServerReport>> {
+        block_on_async_with_conn!(env, |mut conn| async {
+            BuildServerReport::fetch(conn, BUILD_SERVER_NAME).await
+        })
+    }
+
+    fn delete_build_server_row(env: &TestEnvironment) -> Result<()> {
+        block_on_async_with_conn!(env, |mut conn| async {
+            BuildServerReport::delete(conn, BUILD_SERVER_NAME).await?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore]
+    fn toolchain_switch_recreates_the_build_server_row() -> Result<()> {
+        let (env, mut builder) = named_builder(|_| {})?;
+        assert!(fetch_build_server(&env)?.is_some());
+
+        let set_toolchain = |name: Option<&str>| {
+            block_on_async_with_conn!(env, |mut conn| async {
+                match name {
+                    Some(name) => set_config(conn, ConfigName::Toolchain, name).await,
+                    None => remove_config(conn, ConfigName::Toolchain).await,
+                }
+            })
+        };
+
+        set_toolchain(Some("stable"))?;
+        delete_build_server_row(&env)?;
+        // publishing the essential files fails on stable, after the report
+        let _ = builder.perform_maintenance();
+        assert!(fetch_build_server(&env)?.is_some(), "perform_maintenance");
+
+        set_toolchain(None)?;
+        delete_build_server_row(&env)?;
+        builder.update_toolchain_and_add_essential_files()?;
+        assert!(
+            fetch_build_server(&env)?.is_some(),
+            "update_toolchain_and_add_essential_files"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn workspace_refresh_recreates_the_build_server_row() -> Result<()> {
+        // every maintenance run refreshes the workspace
+        let (env, mut builder) = named_builder(|config| {
+            config.build_workspace_reinitialization_interval = docs_rs_types::Duration::ZERO;
+        })?;
+
+        delete_build_server_row(&env)?;
+        builder.perform_maintenance()?;
+        assert!(fetch_build_server(&env)?.is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn no_build_server_name_reports_nothing() -> Result<()> {
+        let (env, _builder) = named_builder(|config| config.name = None)?;
+
+        let servers = block_on_async_with_conn!(env, |mut conn| async {
+            BuildServerReport::list_active(conn).await
+        })?;
+        assert!(servers.is_empty());
+
         Ok(())
     }
 
@@ -1084,7 +1293,7 @@ mod tests {
         let release_id = block_on_async_with_conn!(env, |mut conn| async {
             let crate_id = initialize_crate(&mut *conn, &crate_).await?;
             let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-            let build_id = initialize_build(&mut *conn, release_id).await?;
+            let build_id = initialize_build(&mut *conn, release_id, None).await?;
             finish_build(
                 &mut *conn,
                 build_id,
