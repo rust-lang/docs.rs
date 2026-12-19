@@ -2084,6 +2084,7 @@ dependencies = [
  "serde",
  "sqlx",
  "tempfile",
+ "test-case",
  "tokio",
  "tracing",
  "walkdir 3.1.1",

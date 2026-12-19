@@ -1,6 +1,9 @@
 use crate::{
     common::{DOCS_RS, download, download_to_temp_file},
-    rustdoc::{download_static_files, find_static_paths, find_successful_build_targets},
+    rustdoc::{
+        download_css_assets, download_static_files, find_static_paths,
+        find_successful_build_targets,
+    },
     rustdoc_status::fetch_rustdoc_status,
 };
 use anyhow::{Result, anyhow, bail};
@@ -53,6 +56,7 @@ pub(crate) async fn import_test_release(
     if !status.doc_status {
         bail!("No rustdoc available for {name} {version}");
     }
+    let name = &status.name;
     let version = status.version;
 
     let crate_id = initialize_crate(&mut *conn, name).await?;
@@ -174,7 +178,27 @@ async fn import_test_release_inner(
     info!("finding used rustdoc static files in HTML...");
     {
         let static_files = find_static_paths(&rustdoc_dir).await?;
-        download_static_files(storage, static_files.iter().map(AsRef::as_ref)).await?;
+        download_static_files(
+            storage,
+            static_files.required.iter().map(AsRef::as_ref),
+            true,
+        )
+        .await?;
+        download_css_assets(
+            storage,
+            static_files
+                .required
+                .iter()
+                .filter(|path| path.ends_with(".css"))
+                .map(AsRef::as_ref),
+        )
+        .await?;
+        download_static_files(
+            storage,
+            static_files.optional.iter().map(AsRef::as_ref),
+            false,
+        )
+        .await?;
     }
 
     info!("writing rustdoc files to storage...");
@@ -192,15 +216,17 @@ async fn import_test_release_inner(
         info!("copying rustdoc json for target {target}...");
 
         let json_compression = RUSTDOC_JSON_COMPRESSION_ALGORITHMS[0];
-        let rustdoc_json = decompress(
-            &*download(format!(
-                "{DOCS_RS}/crate/{name}/{version}/{target}/json.{}",
-                json_compression.file_extension()
-            ))
-            .await?,
-            json_compression,
-            usize::MAX,
-        )?;
+        // old releases have no rustdoc json
+        let Some(compressed) = download(format!(
+            "{DOCS_RS}/crate/{name}/{version}/{target}/json.{}",
+            json_compression.file_extension()
+        ))
+        .await?
+        else {
+            info!("no rustdoc json for target {target}, skipping");
+            continue;
+        };
+        let rustdoc_json = decompress(&*compressed, json_compression, usize::MAX)?;
         if rustdoc_json.is_empty() || rustdoc_json[0] != b'{' {
             bail!("invalid rustdoc json for {name} {version} {target}");
         }

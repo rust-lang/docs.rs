@@ -1,6 +1,7 @@
 [files]
 extend-exclude = [
     "docs/js/*",
+    "crates/bin/docs_rs_import_release/tests/fixtures/",
     "crates/bin/docs_rs_web/vendor/",
     "crates/bin/docs_rs_web/static/",
     "crates/bin/docs_rs_web/assets/*",
