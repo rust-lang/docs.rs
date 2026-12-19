@@ -29,6 +29,24 @@ prepare-gui-tests:
     just _builder build add-essential-files
     just cli database alert set --alert-id 123 'Scheduled <em>maintenance</em>'
 
+# Build the crate fixtures required by the GUI test suite.
+# Faster version for testing locally for now.
+[group('testing')]
+prepare-gui-tests-fast:
+    # The web server opens this local snapshot during startup. This keeps the
+    # RustSec warning widget deterministic in browser tests.
+    mkdir -p ignored
+    if [ ! -d ignored/rustsec-advisory-db/.git ]; then git clone https://github.com/RustSec/advisory-db.git ignored/rustsec-advisory-db; fi
+    just _ensure_db_migrated
+    just import-release sysinfo 0.23.4
+    just import-release sysinfo 0.23.5
+    just import-release gethostname 1.1.0
+    just import-release lazy_static 1.5.0
+    just import-release owned-alloc 0.2.0
+    just import-release zbus 5.15.0
+    just import-release smallvec 0.6.4
+    just cli database alert set --alert-id 123 'Scheduled <em>maintenance</em>'
+
 # Run browser assertions against DOCSRS_WEB_SERVER_URL (defaults to the local web port).
 [group('testing')]
 run-gui-browser-tests *args:
