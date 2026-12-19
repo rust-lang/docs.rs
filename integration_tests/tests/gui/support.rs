@@ -32,3 +32,37 @@ pub async fn css(page: &Arc<Page>, selector: &str, prop: &str) -> ferridriver_te
     )
     .await
 }
+
+/// `localStorage.setItem` on the current page.
+pub async fn set_local_storage(
+    page: &Arc<Page>,
+    key: &str,
+    value: &str,
+) -> ferridriver_test::Result<()> {
+    eval::<()>(page, "([k, v]) => localStorage.setItem(k, v)", (key, value)).await
+}
+
+pub async fn local_storage(
+    page: &Arc<Page>,
+    key: &str,
+) -> ferridriver_test::Result<Option<String>> {
+    eval(page, "(k) => localStorage.getItem(k)", key).await
+}
+
+/// Size (width, height) and position (x, y) of the first element matching `selector`.
+pub async fn rect(page: &Arc<Page>, selector: &str) -> ferridriver_test::Result<Rect> {
+    eval(
+        page,
+        "(s) => { const r = document.querySelector(s).getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; }",
+        selector,
+    )
+    .await
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
