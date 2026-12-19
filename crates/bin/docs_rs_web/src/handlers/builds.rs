@@ -18,10 +18,10 @@ use axum_extra::{
 };
 use constant_time_eq::constant_time_eq;
 use docs_rs_build_limits::Limits;
-use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_MANUAL_FROM_CRATES_IO};
+use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_context::Context;
 use docs_rs_types::{
-    BuildId, BuildStatus, Duration, KrateName, NullableTimestamp, RustcVersion, Version,
+    BuildId, BuildStatus, Duration, KrateName, NullableTimestamp, Priority, RustcVersion, Version,
 };
 use http::StatusCode;
 use jiff::Timestamp;
@@ -170,7 +170,7 @@ pub(crate) async fn build_trigger_rebuild_handler(
         .map_err(JsonAxumNope)?;
 
     build_queue
-        .add_crate(&name, &version, PRIORITY_MANUAL_FROM_CRATES_IO)
+        .add_crate(&name, &version, Priority::MANUAL_FROM_CRATES_IO)
         .await
         .map_err(|e| JsonAxumNope(e.into()))?;
 

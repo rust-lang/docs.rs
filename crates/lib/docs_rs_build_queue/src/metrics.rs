@@ -1,5 +1,5 @@
 use docs_rs_opentelemetry::AnyMeterProvider;
-use docs_rs_types::Duration;
+use docs_rs_types::{Duration, Priority};
 use opentelemetry::{
     KeyValue,
     metrics::{Counter, Histogram},
@@ -68,7 +68,7 @@ impl BuildQueueMetrics {
         }
     }
 
-    pub(crate) fn record_queue_time(&self, elapsed: Duration, priority: i32) {
+    pub(crate) fn record_queue_time(&self, elapsed: Duration, priority: Priority) {
         self.queue_time.record(
             elapsed.as_secs_f64(),
             &[KeyValue::new("priority", priority.to_string())],

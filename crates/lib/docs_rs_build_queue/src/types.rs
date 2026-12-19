@@ -1,4 +1,4 @@
-use docs_rs_types::{KrateName, Version};
+use docs_rs_types::{KrateName, Priority, Version};
 use jiff::Timestamp;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -6,7 +6,7 @@ pub struct QueuedCrate {
     pub(crate) id: i32,
     pub name: KrateName,
     pub version: Version,
-    pub priority: i32,
+    pub priority: Priority,
     pub attempt: i32,
     pub enqueued_at: Option<Timestamp>,
 }

@@ -20,10 +20,10 @@ use axum::{
     response::{IntoResponse, Response as AxumResponse},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as b64};
-use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_CONTINUOUS, QueuedCrate};
+use docs_rs_build_queue::{AsyncBuildQueue, QueuedCrate};
 use docs_rs_database::service_config::{ConfigName, DocumentationStatistics, get_config};
 use docs_rs_registry_api::{self as registry_api, RegistryApi};
-use docs_rs_types::{Duration, KrateName, ReqVersion, Version};
+use docs_rs_types::{Duration, KrateName, Priority, ReqVersion, Version};
 use docs_rs_uri::encode_url_path;
 use futures_util::stream::TryStreamExt;
 use http::StatusCode;
@@ -851,8 +851,9 @@ pub(crate) async fn activity_handler(mut conn: DbConnection) -> AxumResult<impl 
 #[derive(Debug, Clone, PartialEq)]
 struct BuildQueuePage {
     description: &'static str,
-    queue: Vec<QueuedCrate>,
+    queue: Vec<PriorityQueue>,
     rebuild_queue: Vec<QueuedCrate>,
+    rebuild_queue_start: usize,
     in_progress_builds: Vec<InProgressBuild>,
     expand_rebuild_queue: bool,
     show_length_warning: bool,
@@ -860,6 +861,13 @@ struct BuildQueuePage {
 }
 
 impl_axum_webpage! { BuildQueuePage }
+
+#[derive(Debug, Clone, PartialEq)]
+struct PriorityQueue {
+    priority: Priority,
+    start: usize,
+    crates: Vec<QueuedCrate>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InProgressBuild {
@@ -911,8 +919,7 @@ pub(crate) async fn build_queue_handler(
     .fetch_all(&mut *conn)
     .await?;
 
-    let mut rebuild_queue = Vec::new();
-    let mut queue = build_queue
+    let queued_crates = build_queue
         .queued_crates()
         .await?
         .into_iter()
@@ -924,20 +931,27 @@ pub(crate) async fn build_queue_handler(
         })
         .collect::<Vec<_>>();
 
-    let show_length_warning = build_queue.build_queue_is_too_long(queue.iter());
+    let show_length_warning = build_queue.build_queue_is_too_long(queued_crates.iter());
 
-    queue.retain_mut(|krate| {
-        if krate.priority >= PRIORITY_CONTINUOUS {
-            rebuild_queue.push(krate.clone());
-            false
-        } else {
-            // The priority here is inverted: in the database if a crate has a higher priority it
-            // will be built after everything else, which is counter-intuitive for people not
-            // familiar with docs.rs's inner workings.
-            krate.priority = -krate.priority;
-            true
-        }
-    });
+    // `queued_crates()` is ordered by priority, so equal priorities are adjacent.
+    let mut queued_crates = queued_crates;
+    let rebuild_queue = queued_crates
+        .split_off(queued_crates.partition_point(|k| k.priority < Priority::CONTINUOUS));
+    let rebuild_queue_start = queued_crates.len() + 1;
+
+    let mut start = 1;
+    let queue = queued_crates
+        .chunk_by(|a, b| a.priority == b.priority)
+        .map(|crates| {
+            let group = PriorityQueue {
+                priority: crates[0].priority,
+                start,
+                crates: crates.to_vec(),
+            };
+            start += crates.len();
+            group
+        })
+        .collect();
 
     for url in &config.build_queue_graph_urls {
         csp.allow_frame(url);
@@ -947,6 +961,7 @@ pub(crate) async fn build_queue_handler(
         description: "crate documentation scheduled to build & deploy",
         queue,
         rebuild_queue,
+        rebuild_queue_start,
         in_progress_builds,
         expand_rebuild_queue: params.expand.is_some(),
         show_length_warning,
@@ -996,6 +1011,7 @@ mod tests {
             description: "test",
             queue: Vec::new(),
             rebuild_queue: Vec::new(),
+            rebuild_queue_start: 1,
             in_progress_builds: Vec::new(),
             expand_rebuild_queue: false,
             show_length_warning: false,
@@ -1910,6 +1926,12 @@ mod tests {
                     .expect("missing heading")
                     .any(|el| el.text_contents().contains("nothing"))
             );
+            assert!(
+                empty
+                    .select(".release > strong")
+                    .expect("missing heading")
+                    .any(|el| el.text_contents() == "Build Queue")
+            );
 
             assert!(
                 !empty
@@ -1920,9 +1942,9 @@ mod tests {
             assert_eq!(empty.select(".warning").unwrap().count(), 0);
 
             let queue = env.build_queue()?;
-            queue.add_crate(&FOO, &V1, 0).await?;
-            queue.add_crate(&BAR, &V2, -10).await?;
-            queue.add_crate(&BAZ, &V3, 10).await?;
+            queue.add_crate(&FOO, &V1, 0.into()).await?;
+            queue.add_crate(&BAR, &V2, 10.into()).await?;
+            queue.add_crate(&BAZ, &V3, 10.into()).await?;
 
             let full = kuchikiki::parse_html().one(web.get("/releases/queue").await?.text().await?);
             let items = full
@@ -1931,11 +1953,30 @@ mod tests {
                 .collect::<Vec<_>>();
 
             assert_eq!(items.len(), 3);
-            let expected = [
-                ("bar", V2, Some(10)),
-                ("foo", V1, None),
-                ("baz", V3, Some(-10)),
-            ];
+            let headings: Vec<_> = full
+                .select(".queue-priority .release > strong")
+                .unwrap()
+                .map(|node| node.text_contents().trim().to_string())
+                .collect();
+            assert_eq!(headings, ["high priority", "repair rebuilds (-10)"]);
+            let descriptions: Vec<_> = full
+                .select(".queue-priority .about > p")
+                .unwrap()
+                .map(|node| node.text_contents())
+                .collect();
+            assert_eq!(
+                descriptions,
+                [Priority::BROKEN_RUSTDOC.description().unwrap()]
+            );
+            // numbering continues across the priority sections
+            let starts: Vec<_> = full
+                .select("ol.queue-list")
+                .unwrap()
+                .map(|node| node.attributes.borrow().get("start").unwrap().to_string())
+                .collect();
+            assert_eq!(starts, ["1", "2"]);
+
+            let expected = [("foo", V1), ("bar", V2), ("baz", V3)];
             for (li, expected) in items.iter().zip(&expected) {
                 let a = li.as_node().select_first("a").expect("missing link");
                 assert!(a.text_contents().contains(expected.0));
@@ -1946,13 +1987,6 @@ mod tests {
                         format!("https://crates.io/crates/{}/{}", expected.0, expected.1).as_str()
                     )
                 );
-
-                if let Some(priority) = expected.2 {
-                    assert!(
-                        li.text_contents()
-                            .contains(&format!("priority: {priority}"))
-                    );
-                }
             }
 
             Ok(())
@@ -1967,7 +2001,7 @@ mod tests {
 
         for idx in 0..1001 {
             let name = KrateName::from_str(&format!("queued-crate-{idx}"))?;
-            queue.add_crate(&name, &V1, 0).await?;
+            queue.add_crate(&name, &V1, 0.into()).await?;
         }
 
         let page = kuchikiki::parse_html().one(web.get("/releases/queue").await?.text().await?);
@@ -1990,8 +2024,8 @@ mod tests {
 
             // we have two queued releases, where the build for one is already in progress
             let queue = env.build_queue()?;
-            queue.add_crate(&FOO, &V1, 0).await?;
-            queue.add_crate(&BAR, &V2, 0).await?;
+            queue.add_crate(&FOO, &V1, 0.into()).await?;
+            queue.add_crate(&BAR, &V2, 0.into()).await?;
 
             env.fake_release()
                 .await
@@ -2065,9 +2099,9 @@ mod tests {
         async_wrapper(|env| async move {
             let web = env.web_app().await;
             let queue = env.build_queue()?;
-            queue.add_crate(&FOO, &V1, PRIORITY_CONTINUOUS).await?;
-            queue.add_crate(&BAR, &V2, PRIORITY_CONTINUOUS + 1).await?;
-            queue.add_crate(&BAZ, &V3, PRIORITY_CONTINUOUS - 1).await?;
+            queue.add_crate(&FOO, &V1, Priority::CONTINUOUS).await?;
+            queue.add_crate(&BAR, &V2, 21.into()).await?;
+            queue.add_crate(&BAZ, &V3, 19.into()).await?;
 
             let full = kuchikiki::parse_html().one(web.get("/releases/queue").await?.text().await?);
             let items = full
@@ -2077,6 +2111,20 @@ mod tests {
 
             // empty because expand_rebuild_queue is not set
             assert_eq!(items.len(), 0);
+            let headings: Vec<_> = full
+                .select(".release > strong")
+                .unwrap()
+                .map(|node| node.text_contents().trim().to_string())
+                .collect();
+            assert_eq!(
+                headings,
+                [
+                    "Currently being built",
+                    "Build Queue",
+                    "custom priority (-19)",
+                    "automated rebuilds (-20)"
+                ]
+            );
             assert!(
                 full.select(".about > p")
                     .expect("missing heading")
@@ -2098,6 +2146,12 @@ mod tests {
 
             assert_eq!(build_queue_list.len(), 1);
             assert_eq!(rebuild_queue_list.len(), 2);
+            let starts: Vec<_> = full
+                .select("ol.queue-list, ol.rebuild-queue-list")
+                .unwrap()
+                .map(|node| node.attributes.borrow().get("start").unwrap().to_string())
+                .collect();
+            assert_eq!(starts, ["1", "2"]);
             for li in build_queue_list.iter().chain(&rebuild_queue_list) {
                 let a = li.as_node().select_first("a").expect("missing link");
                 let text = a.text_contents();

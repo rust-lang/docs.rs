@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT pattern, priority FROM crate_priorities",
+  "query": "SELECT pattern, priority as \"priority: Priority\" FROM crate_priorities",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "priority",
+        "name": "priority: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "8f1900a52809215672eb6c5ca684082c77a81874c88cab453681eaa660a13ae0"
+  "hash": "5526588fa871aa5ab51bc6ce708cb0add6abc550b6072eacf7f6b79df74152e0"
 }

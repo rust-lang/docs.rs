@@ -19,7 +19,7 @@ use docs_rs_fastly::CdnBehaviour as _;
 use docs_rs_headers::SurrogateKey;
 use docs_rs_repository_stats::workspaces;
 use docs_rs_types::{
-    ByteSize, CompressionAlgorithm, CrateId, Duration, KrateName, ReleaseId, Version,
+    ByteSize, CompressionAlgorithm, CrateId, Duration, KrateName, Priority, ReleaseId, Version,
 };
 use docs_rs_uri::EscapedURI;
 use futures_util::{StreamExt, TryStreamExt as _};
@@ -122,10 +122,9 @@ enum QueueSubcommand {
             name = "BUILD_PRIORITY",
             short = 'p',
             long = "priority",
-            default_value = "5",
-            allow_negative_numbers = true
+            default_value_t = Priority::MANUAL_FROM_CRATES_IO,
         )]
-        build_priority: i32,
+        build_priority: Priority,
     },
 
     /// Interactions with build queue priorities
@@ -216,8 +215,7 @@ enum RepositoryPrioritySubcommand {
     Set {
         #[arg(name = "REPOSITORY")]
         repository_name: String,
-        #[arg(allow_negative_numbers = true)]
-        priority: i32,
+        priority: Priority,
     },
 
     /// Remove build priority override for a repository
@@ -281,8 +279,7 @@ enum PrioritySubcommand {
         #[arg(name = "PATTERN")]
         pattern: String,
         /// The priority to give crates matching the given `PATTERN`
-        #[arg(allow_negative_numbers = true)]
-        priority: i32,
+        priority: Priority,
     },
 
     /// Remove the prioritization of crates for a pattern

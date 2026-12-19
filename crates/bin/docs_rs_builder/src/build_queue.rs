@@ -99,26 +99,26 @@ mod tests {
     use docs_rs_build_queue::BuildPackageSummary;
     use docs_rs_headers::SurrogateKey;
     use docs_rs_types::{
-        KrateName,
+        KrateName, Priority,
         testing::{BAR, BAZ, FOO, V1},
     };
     use pretty_assertions::assert_eq;
 
     #[test_case::test_case(None, 3; "unrestricted")]
     #[test_case::test_case(Some(15), 2; "excludes continuous rebuilds")]
-    #[test_case::test_case(Some(-1), 1; "negative priority cutoff")]
+    #[test_case::test_case(Some(0), 1; "default priority cutoff")]
     fn builder_process_priority(max_priority: Option<i32>, expected_builds: usize) -> Result<()> {
         let env = TestEnvironment::builder()
             .build_queue_config(docs_rs_build_queue::Config {
-                max_process_priority: max_priority,
+                max_process_priority: max_priority.map(Priority::from),
                 ..Default::default()
             })
             .build()?;
         let queue = env.blocking_build_queue()?;
         let metrics = BuilderMetrics::new(env.meter_provider());
-        queue.add_crate(&FOO, &V1, -1)?;
-        queue.add_crate(&BAR, &V1, 15)?;
-        queue.add_crate(&BAZ, &V1, docs_rs_build_queue::PRIORITY_CONTINUOUS)?;
+        queue.add_crate(&FOO, &V1, 0.into())?;
+        queue.add_crate(&BAR, &V1, 15.into())?;
+        queue.add_crate(&BAZ, &V1, Priority::CONTINUOUS)?;
 
         assert_eq!(queue.processable_count()?, expected_builds);
         let mut built = Vec::new();
@@ -146,7 +146,7 @@ mod tests {
 
         const WILL_FAIL: KrateName = KrateName::from_static("will_fail");
 
-        queue.add_crate(&WILL_FAIL, &V1, 0)?;
+        queue.add_crate(&WILL_FAIL, &V1, 0.into())?;
 
         process_next_crate(&env, &builder_metrics, |krate| {
             assert_eq!(WILL_FAIL, krate.name);
@@ -168,7 +168,7 @@ mod tests {
         let builder_metrics = BuilderMetrics::new(env.meter_provider());
 
         const WILL_SUCCEED: KrateName = KrateName::from_static("will_succeed");
-        queue.add_crate(&WILL_SUCCEED, &V1, -1)?;
+        queue.add_crate(&WILL_SUCCEED, &V1, 1.into())?;
 
         process_next_crate(&env, &builder_metrics, |krate| {
             assert_eq!(WILL_SUCCEED, krate.name);

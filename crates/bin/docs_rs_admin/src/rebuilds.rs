@@ -1,6 +1,6 @@
 use anyhow::Result;
-use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_BROKEN_RUSTDOC};
-use docs_rs_types::{KrateName, Version};
+use docs_rs_build_queue::AsyncBuildQueue;
+use docs_rs_types::{KrateName, Priority, Version};
 use futures_util::StreamExt;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx as _;
@@ -51,11 +51,11 @@ pub(crate) async fn queue_rebuilds_faulty_rustdoc(
             info!(
                 name=%row.name,
                 version=%row.version,
-                priority=PRIORITY_BROKEN_RUSTDOC,
+                priority=%Priority::BROKEN_RUSTDOC,
                "queueing rebuild"
             );
             queue
-                .add_crate(&row.name, &row.version, PRIORITY_BROKEN_RUSTDOC)
+                .add_crate(&row.name, &row.version, Priority::BROKEN_RUSTDOC)
                 .await?;
         }
     }
@@ -115,13 +115,13 @@ mod tests {
         assert_eq!(queue.len(), 3);
         assert_eq!(queue[0].name, FOO);
         assert_eq!(queue[0].version, V1);
-        assert_eq!(queue[0].priority, PRIORITY_BROKEN_RUSTDOC);
+        assert_eq!(queue[0].priority, Priority::BROKEN_RUSTDOC);
         assert_eq!(queue[1].name, FOO);
         assert_eq!(queue[1].version, V2);
-        assert_eq!(queue[1].priority, PRIORITY_BROKEN_RUSTDOC);
+        assert_eq!(queue[1].priority, Priority::BROKEN_RUSTDOC);
         assert_eq!(queue[2].name, BAR);
         assert_eq!(queue[2].version, V1);
-        assert_eq!(queue[2].priority, PRIORITY_BROKEN_RUSTDOC);
+        assert_eq!(queue[2].priority, Priority::BROKEN_RUSTDOC);
 
         Ok(())
     }
@@ -212,13 +212,13 @@ mod tests {
         assert_eq!(queue.len(), 3);
         assert_eq!(queue[0].name, FOO);
         assert_eq!(queue[0].version, V1);
-        assert_eq!(queue[0].priority, PRIORITY_BROKEN_RUSTDOC);
+        assert_eq!(queue[0].priority, Priority::BROKEN_RUSTDOC);
         assert_eq!(queue[1].name, FOO);
         assert_eq!(queue[1].version, V2);
-        assert_eq!(queue[1].priority, PRIORITY_BROKEN_RUSTDOC);
+        assert_eq!(queue[1].priority, Priority::BROKEN_RUSTDOC);
         assert_eq!(queue[2].name, BAR);
         assert_eq!(queue[2].version, V1);
-        assert_eq!(queue[2].priority, PRIORITY_BROKEN_RUSTDOC);
+        assert_eq!(queue[2].priority, Priority::BROKEN_RUSTDOC);
 
         Ok(())
     }

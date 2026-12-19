@@ -1,13 +1,13 @@
 use anyhow::Result;
 use docs_rs_config::AppConfig;
 use docs_rs_env_vars::maybe_env;
-use docs_rs_types::Duration;
+use docs_rs_types::{Duration, Priority};
 
 #[derive(Debug)]
 pub struct Config {
     /// Only process jobs with a numerically equal or lower priority.
     /// When unset, all priorities are eligible.
-    pub max_process_priority: Option<i32>,
+    pub max_process_priority: Option<Priority>,
     pub build_attempts: u16,
     pub deprioritize_workspace_size: u16,
     pub delay_between_build_attempts: Duration,

@@ -1,7 +1,7 @@
 use crate::Config;
 use anyhow::Result;
-use docs_rs_build_queue::{AsyncBuildQueue, PRIORITY_CONTINUOUS};
-use docs_rs_types::{KrateName, Version};
+use docs_rs_build_queue::AsyncBuildQueue;
+use docs_rs_types::{KrateName, Priority, Version};
 use tracing::{info, instrument};
 
 /// Queue continuous rebuilds for
@@ -26,7 +26,9 @@ pub async fn queue_rebuilds(
         .pending_count_by_priority()
         .await?
         .iter()
-        .filter_map(|(priority, count)| (*priority >= PRIORITY_CONTINUOUS).then_some(*count as i64))
+        .filter_map(|(priority, count)| {
+            (*priority >= Priority::CONTINUOUS).then_some(*count as i64)
+        })
         .sum();
 
     let (latest_to_queue, old_to_queue) = rebuild_slots(
@@ -116,7 +118,7 @@ async fn queue_rebuilds_for(
     for (name, version) in releases {
         info!("queueing rebuild for {} {}...", &name, &version);
         queue
-            .add_crate(&name, &version, PRIORITY_CONTINUOUS)
+            .add_crate(&name, &version, Priority::CONTINUOUS)
             .await?;
     }
     Ok(())
@@ -126,7 +128,6 @@ async fn queue_rebuilds_for(
 mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
-    use docs_rs_build_queue::PRIORITY_DEFAULT;
     use docs_rs_config::AppConfig as _;
     use docs_rs_types::Duration;
     use docs_rs_types::testing::{BAR, BAZ, FOO, V0_1, V1, V2};
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!(queued_releases(&env).await?, vec![(FOO, V1)]);
         assert_eq!(
             env.build_queue()?.queued_crates().await?[0].priority,
-            PRIORITY_CONTINUOUS
+            Priority::CONTINUOUS
         );
 
         Ok(())
@@ -234,10 +235,10 @@ mod tests {
 
         let build_queue = env.build_queue()?;
         build_queue
-            .add_crate(&FOO, &V1, PRIORITY_CONTINUOUS)
+            .add_crate(&FOO, &V1, Priority::CONTINUOUS)
             .await?;
         build_queue
-            .add_crate(&BAR, &V1, PRIORITY_CONTINUOUS)
+            .add_crate(&BAR, &V1, Priority::CONTINUOUS)
             .await?;
 
         create_releases(&env, &BAZ, &[V1]).await?;
@@ -326,7 +327,7 @@ mod tests {
 
         // oldest build, but already queued for another reason
         env.build_queue()?
-            .add_crate(&FOO, &V1, PRIORITY_DEFAULT)
+            .add_crate(&FOO, &V1, Priority::DEFAULT)
             .await?;
 
         run_queue_rebuilds(&env).await?;
@@ -339,8 +340,8 @@ mod tests {
             .map(|c| (c.name, c.priority))
             .collect();
         assert_eq!(queued.len(), 2);
-        assert!(queued.contains(&(FOO, PRIORITY_DEFAULT)));
-        assert!(queued.contains(&(BAR, PRIORITY_CONTINUOUS)));
+        assert!(queued.contains(&(FOO, Priority::DEFAULT)));
+        assert!(queued.contains(&(BAR, Priority::CONTINUOUS)));
         Ok(())
     }
 }

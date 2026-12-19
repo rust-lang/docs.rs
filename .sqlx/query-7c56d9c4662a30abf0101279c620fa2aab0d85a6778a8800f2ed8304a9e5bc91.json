@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.name as \"name: KrateName\",\n            repo.override_build_priority as \"priority!\"\n\n        FROM\n            crates AS c\n            INNER JOIN releases AS r ON c.latest_version_id = r.id\n            INNER JOIN repositories AS repo ON r.repository_id = repo.id\n\n        WHERE\n            repo.override_build_priority IS NOT NULL\n        ",
+  "query": "\n        SELECT\n            c.name as \"name: KrateName\",\n            repo.override_build_priority as \"priority!: Priority\"\n\n        FROM\n            crates AS c\n            INNER JOIN releases AS r ON c.latest_version_id = r.id\n            INNER JOIN repositories AS repo ON r.repository_id = repo.id\n\n        WHERE\n            repo.override_build_priority IS NOT NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "priority!",
+        "name": "priority!: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -34,5 +34,5 @@
       true
     ]
   },
-  "hash": "78749956731e17cee4cf54fa5284da4e0fcf9c7edd8485731e4e6db04d752774"
+  "hash": "7c56d9c4662a30abf0101279c620fa2aab0d85a6778a8800f2ed8304a9e5bc91"
 }

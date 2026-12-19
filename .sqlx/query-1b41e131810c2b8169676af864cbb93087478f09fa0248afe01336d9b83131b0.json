@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM crate_priorities WHERE pattern = $1 RETURNING priority",
+  "query": "DELETE FROM crate_priorities WHERE pattern = $1 RETURNING priority as \"priority: Priority\"",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "priority",
+        "name": "priority: Priority",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "cd568b56b5d3e43427218845ee19c4e9d598f61cf18eab47b36205b1aa1be301"
+  "hash": "1b41e131810c2b8169676af864cbb93087478f09fa0248afe01336d9b83131b0"
 }
