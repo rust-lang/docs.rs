@@ -3,18 +3,20 @@ name = "docs_rs_integration_tests"
 version = "0.1.0"
 edition = "2024"
 
-[dev-dependencies]
+[dependencies]
 anyhow = { workspace = true }
-docs_rs_config = { path = "../crates/lib/docs_rs_config", features = ["testing"] }
 docs_rs_context = { path = "../crates/lib/docs_rs_context", features = ["testing"] }
 docs_rs_web = { path = "../crates/bin/docs_rs_web" }
-ferridriver-test = "0.9"
-regex = { workspace = true }
 reqwest = { workspace = true }
-serde = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+docs_rs_config = { path = "../crates/lib/docs_rs_config", features = ["testing"] }
+ferridriver-test = "0.9"
+regex = { workspace = true }
+serde = { workspace = true }
 
 [[test]]
 name = "gui"
