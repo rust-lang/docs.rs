@@ -2,15 +2,9 @@ use ferridriver_test::prelude::*;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 
-/// Where the docs.rs web server under test is expected to be running.
-pub const BASE_URL: &str = "http://localhost:43389";
-
-pub fn url(path: &str) -> String {
-    format!("{BASE_URL}{path}")
-}
-
 pub async fn goto(page: &Arc<Page>, path: &str) -> ferridriver_test::Result<()> {
-    page.goto(&url(path)).await?;
+    // relative to the harness `base_url`
+    page.goto(path).await?;
     Ok(())
 }
 
