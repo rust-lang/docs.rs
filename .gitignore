@@ -6,6 +6,7 @@ target
 *.css.map
 !vendor/**/*.css
 !static/ayu-highlight.css
+!crates/bin/docs_rs_import_release/tests/fixtures/*.css
 .sass-cache
 .vagrant
 .rustwide
