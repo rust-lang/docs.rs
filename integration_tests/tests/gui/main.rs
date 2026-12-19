@@ -13,7 +13,7 @@ use docs_rs_web::{Config, build_context};
 use ferridriver_test::prelude::*;
 use std::sync::Arc;
 
-mod support;
+mod goml;
 
 mod alert;
 mod basic;

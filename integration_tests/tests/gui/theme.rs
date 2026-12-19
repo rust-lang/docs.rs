@@ -1,4 +1,4 @@
-use crate::support::{goto, local_storage, set_local_storage};
+use crate::goml::*;
 use ferridriver_test::prelude::*;
 
 /// Setting local-storage emulates how we detect rustdoc changing the theme. We only run this
@@ -8,20 +8,13 @@ use ferridriver_test::prelude::*;
 #[ferritest]
 async fn theme_follows_rustdoc_theme(page: &Page) -> ferridriver_test::Result<()> {
     for (theme, color) in [("light", "rgb(255, 255, 255)"), ("ayu", "rgb(15, 20, 25)")] {
-        goto(page, "/sysinfo").await?;
+        go_to(page, "/sysinfo").await?;
         set_local_storage(page, "rustdoc-theme", theme).await?;
-        expect(page.locator(".nav-container"))
-            .to_have_css("background-color", color)
-            .await?;
+        assert_css(page, ".nav-container", "background-color", color).await?;
 
-        goto(page, "/crate/sysinfo").await?;
-        assert_eq!(
-            local_storage(page, "rustdoc-theme").await?.as_deref(),
-            Some(theme)
-        );
-        expect(page.locator("body"))
-            .to_have_css("background-color", color)
-            .await?;
+        go_to(page, "/crate/sysinfo").await?;
+        assert_local_storage(page, "rustdoc-theme", theme).await?;
+        assert_css(page, "body", "background-color", color).await?;
     }
     Ok(())
 }

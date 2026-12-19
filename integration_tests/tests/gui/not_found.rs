@@ -1,9 +1,9 @@
-use crate::support::goto;
+use crate::goml::go_to;
 use ferridriver_test::prelude::*;
 
 #[ferritest]
 async fn missing_crate(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/non-existing-crate").await?;
+    go_to(page, "/non-existing-crate").await?;
     expect(page.locator("#crate-title"))
         .to_have_text("The requested crate does not exist")
         .await?;
@@ -12,7 +12,7 @@ async fn missing_crate(page: &Page) -> ferridriver_test::Result<()> {
 
 #[ferritest]
 async fn missing_page_in_existing_crate(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/sysinfo/latest/sysinfo/removed_module/index.html").await?;
+    go_to(page, "/sysinfo/latest/sysinfo/removed_module/index.html").await?;
     expect(page.locator("#crate-title"))
         .to_have_text("This page does not exist")
         .await?;

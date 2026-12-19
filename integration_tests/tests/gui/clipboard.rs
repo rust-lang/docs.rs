@@ -1,4 +1,4 @@
-use crate::support::{eval, goto};
+use crate::goml::*;
 use ferridriver_test::prelude::*;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ async fn check_clipboard(
         .to_have_count(1)
         .await?;
     expect(&button).to_have_text("").await?;
-    eval::<()>(page, "() => navigator.clipboard.writeText('')", ()).await?;
+    set_clipboard(page, "").await?;
 
     button.click().await?;
     // The icon is replaced with the `✓`, then comes back.
@@ -28,8 +28,7 @@ async fn check_clipboard(
     expect(&button).to_have_text("").await?;
 
     if expect_content {
-        let clipboard: String = eval(page, "() => navigator.clipboard.readText()", ()).await?;
-        assert!(clipboard.contains("sysinfo = "), "clipboard: {clipboard:?}");
+        assert_clipboard_contains(page, "sysinfo = ").await?;
     }
     Ok(())
 }
@@ -40,7 +39,7 @@ async fn copy_button_on_crate_page(page: &Page) -> ferridriver_test::Result<()> 
         .expect("page has a context")
         .grant_permissions(&["clipboard-read".into(), "clipboard-write".into()], None)
         .await?;
-    goto(page, "/crate/sysinfo/latest").await?;
+    go_to(page, "/crate/sysinfo/latest").await?;
     check_clipboard(page, ".description-container #clipboard", true).await
 }
 
@@ -51,7 +50,7 @@ async fn copy_button_in_topbar_dropdown(page: &Page) -> ferridriver_test::Result
         .expect("page has a context")
         .grant_permissions(&["clipboard-read".into(), "clipboard-write".into()], None)
         .await?;
-    goto(page, "/sysinfo").await?;
+    go_to(page, "/sysinfo").await?;
     page.locator("#nav-search-form .crate-dropdown")
         .click()
         .await?;

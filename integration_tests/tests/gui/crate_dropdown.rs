@@ -1,4 +1,4 @@
-use crate::support::{eval, goto, resize};
+use crate::goml::*;
 use ferridriver_test::prelude::*;
 
 const ACTIVE_DROPDOWN: &str = "#nav-search-form .crate-dropdown.pure-menu-active";
@@ -7,7 +7,7 @@ const ITEMS: &str = ".package-details-menu > ul > .pure-menu-item";
 /// The same padding is applied to the items of the "crate" dropdown menu from the topbar.
 #[ferritest]
 async fn dropdown_items_padding(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/sysinfo").await?;
+    go_to(page, "/sysinfo").await?;
 
     // The dropdown should not be "open" for now, and its content isn't loaded yet.
     expect(page.locator(ACTIVE_DROPDOWN))
@@ -36,18 +36,11 @@ async fn dropdown_items_padding(page: &Page) -> ferridriver_test::Result<()> {
     expect(page.locator(ITEMS)).to_have_count(4).await?;
 
     for width in [900, 730, 690, 510] {
-        resize(page, width, 800).await?;
-        let paddings: Vec<String> = eval(
-            page,
-            "(s) => [...document.querySelectorAll(s + ' > *')].map(e => getComputedStyle(e).padding)",
-            ITEMS,
-        )
-        .await?;
-        assert!(!paddings.is_empty());
-        assert!(
-            paddings.iter().all(|p| p == &paddings[0]),
-            "different paddings at {width}px: {paddings:?}"
-        );
+        set_window_size(page, width, 800).await?;
+        // They should all have the same padding.
+        let children = format!("{ITEMS} > *");
+        let padding = store_css(page, &children, "padding").await?;
+        assert_css_all(page, &children, "padding", &padding).await?;
     }
     Ok(())
 }

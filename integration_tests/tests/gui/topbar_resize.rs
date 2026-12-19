@@ -1,4 +1,4 @@
-use crate::support::{approx, css, eval, goto, rect, resize};
+use crate::goml::*;
 use ferridriver_test::prelude::*;
 use std::sync::Arc;
 
@@ -25,29 +25,21 @@ const WIDTHS: &[(i64, &str)] = &[
 /// The topbar is correctly displayed, whatever the screen width, and the page has no horizontal
 /// scrollbar because of it.
 async fn check_topbar_sizes(page: &Arc<Page>) -> ferridriver_test::Result<()> {
-    resize(page, 1100, HEIGHT).await?;
-    let nav_height = rect(page, NAV).await?.height;
+    set_window_size(page, 1100, HEIGHT).await?;
+    let top_navbar_height = store_size(page, NAV).await?.height;
 
     for &(width, text_display) in WIDTHS {
-        resize(page, width, HEIGHT).await?;
-        expect(page.locator(TITLE).first())
-            .to_have_css("display", text_display)
-            .await?;
+        set_window_size(page, width, HEIGHT).await?;
+        assert_css(page, TITLE, "display", text_display).await?;
 
-        assert_eq!(
-            eval::<i64>(page, "() => window.innerWidth", ()).await?,
-            width
-        );
-        assert_eq!(css(page, NAV, "position").await?, "fixed");
-        // The top navbar height didn't change.
-        let height = rect(page, NAV).await?.height;
-        assert!(
-            approx(height, nav_height),
-            "at {width}px: {height} != {nav_height}"
-        );
-        // There is no x-axis scrollbar: the scroll width is the same as the viewport width.
-        let scroll_width: i64 = eval(page, "() => document.body.scrollWidth", ()).await?;
-        assert_eq!(scroll_width, width, "horizontal scrollbar at {width}px");
+        // We check that there is no horizontal scrollbar (which would be because of docs.rs
+        // topbar).
+        assert_window_property(page, "innerWidth", width).await?;
+        assert_css(page, NAV, "position", "fixed").await?;
+        // And we check that the top navbar height didn't change.
+        assert_size(page, NAV, None, Some(top_navbar_height)).await?;
+        // If the scroll width is the same as the viewport width, then all good!
+        assert_document_property(page, "body.scrollWidth", width).await?;
     }
     Ok(())
 }
@@ -55,16 +47,18 @@ async fn check_topbar_sizes(page: &Arc<Page>) -> ferridriver_test::Result<()> {
 /// Like [`check_topbar_sizes`], but only checks that the topbar doesn't end up narrower than
 /// the rustdoc content.
 async fn check_topbar_vs_content(page: &Arc<Page>, is_crate: bool) -> ferridriver_test::Result<()> {
-    resize(page, 1100, HEIGHT).await?;
+    set_window_size(page, 1100, HEIGHT).await?;
     for &(width, text_display) in WIDTHS {
-        resize(page, width, HEIGHT).await?;
-        expect(page.locator(TITLE).first())
-            .to_have_css("display", text_display)
-            .await?;
+        set_window_size(page, width, HEIGHT).await?;
+        assert_css(page, TITLE, "display", text_display).await?;
         if is_crate {
-            let nav = rect(page, ".nav-container").await?.width;
-            let rust = rect(page, "main .rust").await?.width;
-            assert!(nav >= rust, "at {width}px: nav {nav} < content {rust}");
+            expect(page.locator("main .rust")).to_be_attached().await?;
+            let nav_width = store_size(page, ".nav-container").await?.width;
+            let rust_width = store_size(page, "main .rust").await?.width;
+            assert!(
+                nav_width >= rust_width,
+                "at {width}px: nav {nav_width} < content {rust_width}"
+            );
         }
     }
     Ok(())
@@ -72,16 +66,16 @@ async fn check_topbar_vs_content(page: &Arc<Page>, is_crate: bool) -> ferridrive
 
 #[ferritest]
 async fn topbar_on_crate_page(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/sysinfo").await?;
+    go_to(page, "/sysinfo").await?;
     check_topbar_sizes(page).await?;
 
-    goto(page, "/sysinfo").await?;
+    go_to(page, "/sysinfo").await?;
     check_topbar_vs_content(page, true).await
 }
 
 #[ferritest]
 async fn topbar_on_search_page(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/releases/search?query=sysinfo").await?;
+    go_to(page, "/releases/search?query=sysinfo").await?;
     check_topbar_vs_content(page, false).await
 }
 
@@ -89,7 +83,7 @@ async fn topbar_on_search_page(page: &Page) -> ferridriver_test::Result<()> {
 /// we reduce everything, the more items get reduced, starting from the right-most first.
 #[ferritest]
 async fn topbar_items_shrink_from_the_right(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/smallvec/0.6.4/smallvec/").await?;
+    go_to(page, "/smallvec/0.6.4/smallvec/").await?;
 
     let min_width = 53.0;
     let (max1, max2, max3) = (172.0, 105.0, 128.0);
@@ -102,18 +96,13 @@ async fn topbar_items_shrink_from_the_right(page: &Page) -> ferridriver_test::Re
         (1124, [min_width, min_width, max3 - 48.0]),
     ];
     for (width, expected) in cases {
-        page.set_viewport_size(width, 600).await?;
-        // `nth-last-child(1..=3)`
-        let actual: Vec<f64> = eval(
-            page,
-            "() => [1, 2, 3].map(n => document.querySelector(`#nav-search-form .pure-menu-list.shrinkable > .pure-menu-item:nth-last-child(${n})`).getBoundingClientRect().width)",
-            (),
-        )
-        .await?;
-        assert!(
-            actual.iter().zip(expected).all(|(a, e)| approx(*a, e)),
-            "at {width}px: expected {expected:?}, got {actual:?}"
-        );
+        set_window_size(page, width, 600).await?;
+        for (nth, expected_width) in (1..=3).zip(expected) {
+            let item = format!(
+                "#nav-search-form .pure-menu-list.shrinkable > .pure-menu-item:nth-last-child({nth})"
+            );
+            assert_size(page, &item, Some(expected_width), None).await?;
+        }
     }
     Ok(())
 }

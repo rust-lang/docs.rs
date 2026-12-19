@@ -1,20 +1,18 @@
-use crate::support::{css, goto, local_storage, set_local_storage};
+use crate::goml::*;
 use ferridriver_test::prelude::*;
 
 /// The alert fixture is configured by `just prepare-gui-tests`.
 #[ferritest]
 async fn dismissing_the_alert_is_remembered(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/").await?;
+    go_to(page, "/").await?;
     set_local_storage(page, "hide-alert-id", "").await?;
     page.reload().await?;
 
-    // the popup is loaded asynchronously
+    // Wait for the asynchronously loaded popup to be visible.
     expect(page.locator("#alerts:not(.hidden) #docsrs-alert"))
         .to_be_visible()
         .await?;
-    expect(page.locator("#docsrs-alert"))
-        .to_have_css("display", "flex")
-        .await?;
+    assert_css(page, "#docsrs-alert", "display", "flex").await?;
     expect(page.locator("#docsrs-alert .alert-text"))
         .to_have_text("Scheduled maintenance")
         .await?;
@@ -23,18 +21,13 @@ async fn dismissing_the_alert_is_remembered(page: &Page) -> ferridriver_test::Re
         .await?;
 
     page.locator("#docsrs-alert-hide").click().await?;
-    expect(page.locator("#docsrs-alert"))
-        .to_have_css("display", "none")
-        .await?;
-    assert_eq!(
-        local_storage(page, "hide-alert-id").await?.as_deref(),
-        Some("123")
-    );
+    assert_css(page, "#docsrs-alert", "display", "none").await?;
+    assert_local_storage(page, "hide-alert-id", "123").await?;
 
     page.reload().await?;
-    expect(page.locator("#alerts:not(.hidden)"))
+    expect(page.locator("#alerts:not(.hidden) #docsrs-alert"))
         .to_be_attached()
         .await?;
-    assert_eq!(css(page, "#docsrs-alert", "display").await?, "none");
+    assert_css(page, "#docsrs-alert", "display", "none").await?;
     Ok(())
 }

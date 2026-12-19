@@ -1,4 +1,4 @@
-use crate::support::goto;
+use crate::goml::go_to;
 use ferridriver_test::prelude::*;
 
 const SIZE: &str = "div.package-page-container div.package-menu .documented-info .size";
@@ -6,7 +6,7 @@ const SIZE: &str = "div.package-page-container div.package-menu .documented-info
 /// The size popup is shown on hover or click, and hidden again on blur.
 #[ferritest]
 async fn size_popup(page: &Page) -> ferridriver_test::Result<()> {
-    goto(page, "/crate/sysinfo/latest").await?;
+    go_to(page, "/crate/sysinfo/latest").await?;
     let size = page.locator(SIZE).first();
     let info = page.locator(&format!("{SIZE} .info")).first();
 
