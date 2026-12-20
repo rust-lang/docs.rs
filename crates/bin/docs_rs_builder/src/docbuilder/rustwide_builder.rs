@@ -176,17 +176,37 @@ impl RustwideBuilder {
         let Some(name) = &self.config.name else {
             return;
         };
-        let send = || -> Result<()> {
+        let generate_and_send = || -> Result<()> {
             let rustc_version = self.environment.rustc_version()?;
             let image = self.environment.sandbox_image_name();
+
+            // only informational, and new, the rest of the report is still worth sending
+            let labels = self
+                .environment
+                .sandbox_image_labels()
+                .inspect_err(|err| {
+                    error!(
+                        ?err,
+                        name,
+                        ?image,
+                        "could not read the sandbox image labels"
+                    )
+                })
+                .unwrap_or_default();
+
+            let report = BuildServerReport::builder(name)
+                .rustc_version(rustc_version)
+                .maybe_sandbox_image(image)
+                .maybe_sandbox_image_revision(labels.revision)
+                .maybe_sandbox_image_repository(labels.repository)
+                .build();
             self.runtime.block_on(async {
                 let mut conn = self.db.get_async().await?;
-                BuildServerReport::new(name, rustc_version, image)
-                    .send(&mut conn)
-                    .await
+                report.send(&mut conn).await
             })
         };
-        if let Err(err) = send() {
+
+        if let Err(err) = generate_and_send() {
             error!(?err, name, "could not report build server info");
         }
     }
@@ -877,6 +897,9 @@ mod tests {
             report.sandbox_image,
             builder.environment.sandbox_image_name()
         );
+        let labels = builder.environment.sandbox_image_labels()?;
+        assert_eq!(report.sandbox_image_revision, labels.revision);
+        assert_eq!(report.sandbox_image_repository, labels.repository);
 
         // reporting again repairs stale data and refreshes the ping
         let hour_ago = report.last_ping - std::time::Duration::from_secs(3600);
@@ -896,6 +919,14 @@ mod tests {
         let repaired = fetch()?;
         assert_eq!(repaired.rustc_version, report.rustc_version);
         assert_eq!(repaired.sandbox_image, report.sandbox_image);
+        assert_eq!(
+            repaired.sandbox_image_revision,
+            report.sandbox_image_revision
+        );
+        assert_eq!(
+            repaired.sandbox_image_repository,
+            report.sandbox_image_repository
+        );
         assert!(repaired.last_ping > stale.last_ping);
 
         Ok(())
@@ -912,6 +943,39 @@ mod tests {
             BuildServerReport::delete(conn, BUILD_SERVER_NAME).await?;
             Ok(())
         })
+    }
+
+    #[test]
+    #[ignore]
+    fn labelled_sandbox_image_reports_its_commit() -> Result<()> {
+        // published by crates-build-env#214, the first image with OCI labels
+        let image = "ghcr.io/rust-lang/crates-build-env/linux-micro:sha-15458c1";
+        let (env, _builder) = named_builder(|config| {
+            config.docker_image =
+                Some(docs_rs_rustwide::SandboxImageSource::local_or_remote(image));
+        })?;
+
+        let report = fetch_build_server(&env)?.context("missing build server row")?;
+        assert_eq!(
+            report.sandbox_image_revision.as_deref(),
+            Some("15458c19cf5eeadd48989c35dac7cd3664360390")
+        );
+        assert_eq!(
+            report.sandbox_image_repository.as_deref(),
+            Some("https://github.com/rust-lang/crates-build-env")
+        );
+        assert_eq!(report.sandbox_image_revision_short(), Some("15458c1"));
+        assert_eq!(
+            report
+                .sandbox_image_commit_url()
+                .map(String::from)
+                .as_deref(),
+            Some(
+                "https://github.com/rust-lang/crates-build-env/commit/15458c19cf5eeadd48989c35dac7cd3664360390"
+            )
+        );
+
+        Ok(())
     }
 
     #[test]

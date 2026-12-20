@@ -35,7 +35,7 @@ pub use rustwide_ext::ToolchainExt;
 pub use sandbox::{BuildCores, CpuLimit, CpuQuota, InvalidCpuQuota, ParseBuildCoresError};
 pub use workspace::{
     BuildEnvironment, ImagePullPolicy, MaintenanceResult, RustdocLints, SANDBOX_IMAGE_LINUX,
-    SANDBOX_IMAGE_LINUX_MICRO, SandboxImageSource,
+    SANDBOX_IMAGE_LINUX_MICRO, SandboxImageLabels, SandboxImageSource,
 };
 
 use docs_rs_types::{KrateName, Version};

@@ -1987,6 +1987,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-stream",
+ "bon",
  "docs_rs_cargo_metadata",
  "docs_rs_config",
  "docs_rs_env_vars",
@@ -2267,6 +2268,7 @@ dependencies = [
  "log",
  "pretty_assertions",
  "rustwide",
+ "serde",
  "serde_json",
  "strum",
  "sysinfo",
