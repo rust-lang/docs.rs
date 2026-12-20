@@ -139,12 +139,12 @@ mod tests {
         let env = TestEnvironment::new().await?;
         let mut conn = env.async_conn().await?;
 
-        BuildServerReport::new(
-            "builder-1",
-            "rustc 1.97.0-nightly (abcdef123 2026-12-18)".parse()?,
-            Some("ghcr.io/rust-lang/crates-build-env/linux@sha256:61361fe0a1c2aabbccddeeff00112233445566778899aabbccddeeff00112233".into()),
-        )
-        .send(&mut conn)
+        BuildServerReport::builder("builder-1")
+            .rustc_version("rustc 1.97.0-nightly (abcdef123 2026-12-18)".parse()?)
+            .sandbox_image("ghcr.io/rust-lang/crates-build-env/linux@sha256:61361fe0a1c2aabbccddeeff00112233445566778899aabbccddeeff00112233")
+            .sandbox_image_revision("15458c19cf5eeadd48989c35dac7cd3664360390")
+            .sandbox_image_repository("https://github.com/rust-lang/crates-build-env")
+            .send(&mut conn)
         .await?;
 
         let html = env
@@ -159,6 +159,9 @@ mod tests {
         assert!(html.contains(r#"title="Last seen "#));
         assert!(html.contains("1.97.0-nightly (2026-12-18)"));
         assert!(html.contains("linux@sha256:61361fe0a1c2<"));
+        assert!(html.contains(
+            r#"(<code><a href="https://github.com/rust-lang/crates-build-env/commit/15458c19cf5eeadd48989c35dac7cd3664360390">15458c1</a></code>)"#
+        ));
 
         Ok(())
     }

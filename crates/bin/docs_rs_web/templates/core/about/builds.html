@@ -28,6 +28,9 @@
                         <td>
                             {%- if let Some(short) = server.short_sandbox_image() -%}
                                 <code title="{{ server.sandbox_image.as_deref().unwrap_or_default() }}">{{ short }}</code>
+                                {%- if let Some(short) = server.sandbox_image_revision_short() %}
+                                    (<code>{% if let Some(url) = server.sandbox_image_commit_url() %}<a href="{{ url }}">{{ short }}</a>{% else %}{{ short }}{% endif %}</code>)
+                                {%- endif -%}
                             {%- endif -%}
                         </td>
                     </tr>

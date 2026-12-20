@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                   name,\n                   rustc_version as \"rustc_version: RustcVersion\",\n                   sandbox_image,\n                   last_ping as \"last_ping: jiff_sqlx::Timestamp\"\n               FROM build_servers\n               WHERE name = $1",
+  "query": "SELECT\n                   name,\n                   rustc_version as \"rustc_version: RustcVersion\",\n                   sandbox_image,\n                   sandbox_image_revision,\n                   sandbox_image_repository,\n                   last_ping as \"last_ping: jiff_sqlx::Timestamp\"\n               FROM build_servers\n               WHERE name = $1",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,28 @@
       },
       {
         "ordinal": 3,
+        "name": "sandbox_image_revision",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "build_servers",
+            "name": "sandbox_image_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "sandbox_image_repository",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "build_servers",
+            "name": "sandbox_image_repository"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "last_ping: jiff_sqlx::Timestamp",
         "type_info": "Timestamptz",
         "origin": {
@@ -57,8 +79,10 @@
       false,
       false,
       true,
+      true,
+      true,
       false
     ]
   },
-  "hash": "fa4aa98f643596d948f37ecbd386f4664d3fa75629e285699939c74c38300feb"
+  "hash": "122995491404521eb7eed2033f0d2007a1ebd3febb8ae0aeca68cbc49a706ee3"
 }
