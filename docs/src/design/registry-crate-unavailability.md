@@ -94,7 +94,7 @@ A restore's steps:
 ## Web server
 
 - The crate's page (`/crate/{name}/{version}`) becomes the placeholder. It includes name, version, availability status badge, and a link to the version's crates.io page.
-- Every other route of an unavailable version redirects redirects to its placeholder page showing availability status. Other assets, such as rustdoc JSON or static files, return 404.
+- Every route that currently redirects to the crate details page if docs aren't built, will redirect to the placeholder page showing availability status. Other routes and or static assets return 404.
 - `status.json` will return `doc_status: false`, so crates.io won't link to the docs.
 - "Latest" links and 
 - `status.json` reports `doc_status: false`, so crates.io stops linking to
