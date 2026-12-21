@@ -22,6 +22,6 @@ actionlint = "1.7.12"
 deno = "2.9.9"
 fd = "10.5.2"
 "github:github/gh-actions-lock" = { version = "0.5.1", bin = "gh-actions-lock" }
-just = "1.59.0"
+just = "1.60.0"
 node = "26.15.1"
 typos = "1.53.0"
