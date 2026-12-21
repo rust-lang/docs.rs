@@ -52,7 +52,7 @@ successfully.
 ## Guarantees
 
 - The watcher will apply a hide or restore on the poll that sees that change, ~within a minute. While the consistency check is running, or other reasons for a locked database row, the change will instead run on the subsequent poll.
-- After a successful hide, the web server only serves the placeholder page, and the CDN does not cache any version pages or static files.
+- After a successful hide, the web server only serves the placeholder page, and the CDN does not cache any pre-unavailable version pages or static files.
 - If a change fails, the watcher will log an error that reaches docs.rs alert channels. The consistency check will then finish the operation on its daily run, unless an operator intervenes sooner.
 
 The following pre-existing gaps remain unaddressed, and also affect deletes:
