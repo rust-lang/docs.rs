@@ -27,11 +27,9 @@ centered
             </div>
         {%- endif %}
 
-        <div class="{% if !graph_urls.is_empty() %}build-queue-layout{% endif %}">
+        <div{% if !graph_urls.is_empty() +%} class="build-queue-layout"{% endif %}>
             <div class="recent-releases-container">
-                <div class="release">
-                    <strong>Currently being built</strong>
-                </div>
+                <h3>Currently being built</h3>
                 <table class="in-progress-builds">
                     <thead>
                         <tr>
@@ -74,16 +72,12 @@ centered
                     </tbody>
                 </table>
 
-                <div class="release">
-                    <strong>Build Queue</strong>
-                </div>
+                <h3>Build Queue</h3>
 
                 {%- if !queue.is_empty() -%}
                     {% for group in queue -%}
                         <section class="queue-priority">
-                            <div class="release">
-                                <strong>{{ group.priority.title() }}</strong>
-                            </div>
+                            <h4>{{ group.priority.title() }}</h4>
                             {%- if let Some(description) = group.priority.description() %}
                                 <div class="about">
                                     <p>{{ description }}</p>
@@ -106,9 +100,7 @@ centered
                     </div>
                 {%- endif %}
 
-                <div class="release">
-                    <strong>{{ Priority::CONTINUOUS.title() }}</strong>
-                </div>
+                <h4>{{ Priority::CONTINUOUS.title() }}</h4>
 
                 <div class="about">
                     {%- if let Some(description) = Priority::CONTINUOUS.description() %}

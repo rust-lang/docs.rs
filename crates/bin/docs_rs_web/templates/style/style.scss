@@ -338,7 +338,12 @@ html[data-docs-rs-theme="ayu"] {
 }
 
 div.recent-releases-container {
+    > :first-child {
+        margin-top: 0;
+    }
+
     text-align: left;
+    padding: 5px;
     padding-bottom: 50px;
 
     table.in-progress-builds {
