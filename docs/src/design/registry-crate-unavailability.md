@@ -85,7 +85,7 @@ A hide's steps:
 A restore's steps:
 
 1. If the version was never successfully built, queue a low-priority build, if one is not already queued.[^3]
-2. Clear the `availability` column, and update the crate's latest version, in a single transaction.
+2. Clear the `availability` column, and update the crate's latest version using `update_latest_version_id`, in a single transaction.
 3. Purge the crate tag and the version's tag.
 
 Bonus: A delete's steps:
