@@ -94,6 +94,7 @@ A restore's steps:
 ## Web server
 
 - The crate's page (`/crate/{name}/{version}`) becomes the placeholder. It includes name, version, availability status badge, and a link to the version's crates.io page.
+  - This will adapt the contents of `initialize_release`, including the version switcher, but remove relevant parts of the page.
 - Every route that currently redirects to the crate details page if docs aren't built, will redirect to the placeholder page showing availability status. Other routes and or static assets return 404.
 - `status.json` will return `doc_status: false`, so crates.io won't link to the docs.
 - "Latest" links and 
