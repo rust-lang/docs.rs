@@ -53,9 +53,9 @@ successfully.
 
 - The watcher will apply a hide or restore on the poll that sees that change, ~within a minute. While the consistency check is running, or other reasons for a locked database row, the change will instead run on the subsequent poll.
 - After a successful hide, the web server only serves the placeholder page, and the CDN does not cache any pre-unavailable version pages or static files.
+  - Today, we do not associate static assets with the crate's cache tag and thus are unpurgeable. We will extend the cache tag to cover them.
 - If a change fails, the watcher will log an error that reaches docs.rs alert channels. The consistency check will then finish the operation on its daily run, unless an operator intervenes sooner.
   - Today, the consistency check is not scheduled run on the legacy infrastructure. An early implementation task will be to add a cronjob for the task.
-
 The following pre-existing gaps remain unaddressed, and also affect deletes:
 - If a purge fails after client-side retries, pages are cached until the next cache purge (with an alert sent to docs.rs operations channels)
 - Old S3 object versions and database backups retain removed files, though they are not served to users
@@ -80,21 +80,16 @@ A hide's steps:
 1. Create the version's `releases` row if it doesn't exist.
 2. Set the `availability` column, and update the crate's latest version, in a single transaction.
 3. Don't queue a new build. Instead, remove any existing entries for the version in the build queue (ignoring any already-running builds)[^1].
-4. Purge the crate tag and the version's tag.[^2]
+3. Purge the crate tag.
 
 A restore's steps:
 
 1. If the version was never successfully built, queue a low-priority build, if one is not already queued.[^3]
 2. Clear the `availability` column, and update the crate's latest version using `update_latest_version_id`, in a single transaction.
-3. Purge the crate tag and the version's tag.
-
-Bonus: A delete's steps:
-1. Same as before
-2. When purging, also purge the version's tag (or for a crate-wide delete, the tag for all versions).
+3. Purge the crate tag.
 
 [^1]: We prevent races when hiding versions with already-running builds by guaranteeing that it has a row in `releases` with the `availability` column set. The builder will never touch that column. This means that even if docs are built, the webserver will refrain from serving them. This means that the watcher can purge immediately and continue without waiting on the build, avoiding stalling other changes.
-[^2]: Version tags are a new addition, see [Per-version CDN cache tag](#per-version-cdn-cache-tag).
-[^3]: Restore-triggered builds fire their own purge, like all builds, so the watcher can purge immediately, without waiting for the build to finish.
+[^2]: Restore-triggered builds fire their own purge, like all builds, so the watcher can purge immediately, without waiting for the build to finish.
 
 ## Web server
 
@@ -107,21 +102,9 @@ Bonus: A delete's steps:
 - "Latest" and and semver-matching redirects skip unavailable versions, similar to yanked versions
 - The crate's version list and search pages include the unavailable status badge, taking precedence over yanked. The badge is not displayed on other multi-version views, similar to yanked (recent, feed, and owner pages).
 
-## Per-version CDN cache tag
-
-rustdoc's static files (search index, source file lists, sidebar item lists, impl listings, and images) have a one-year CDN cache policy. They don't have the crate-scoped cache tag, so they aren't purged by existing workflows.
-
-This is because, unlike most doc page HTML, they do not contain references to other versions, and rarely change. Because they can be fairly large (particularly the search index), docs.rs would rather avoid unnecessarily purging them on every build for a crate.
-
-But, this leaves a hole for deletes and hides, particularly for DMCA takedowns. For example, `type.impl` assets could contain method docs and potentially code samples.
-
-We can cheaply close this hole by associating a per-version cache tag with all static files. Hides, restores, and deletes purge it along with the crate tag. This does not add significant code complexity (one new tag creation, one new tag purge, in existing flows).
-
-We have no plans to backfill historical static assets with the tag. This means that static files associated with already-built versions will not have the tag, and will continue to be cached for up to a year despite hides or deletes.
-
 ## Resilience improvements
 
-Beyond the per-version cache tag, we can take this opportunity to close a few holes that impact existing operations, particularly deletes:
+We can take this opportunity to close a few holes that also impact existing operations, particularly deletes:
 
 - The consistency check now purge the CDN for every repair it makes, including delete/yank fixes (and availability repairs).
 - The consistency check's failures log as errors, so they reach docs.rs alerting channels.
@@ -140,6 +123,8 @@ Beyond the per-version cache tag, we can take this opportunity to close a few ho
   - It doesn't seem worth the added code complexity to cover a rare/harmless case.
 - Store a boolean for `availability` column
   - RFC 4016 intentionally leaves open the possibility of future statuses beyond "unavailable", so the boolean would be lossy in showing those statuses.
+- Per-crate-version cache tags: This would allow us to purge static assets (which are currently not purged, 1 year TTL) only for impacted versions on deletes or availability changes.
+  - We opted against this to avoid added complexity; we can revisit if we start to see meaningful infrastructure load from the extra crate-wide static asset purges.
 
 ## Future work
 
