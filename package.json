@@ -4,6 +4,6 @@
     "browser-ui-test": "^0.26.0"
   },
   "overrides": {
-    "puppeteer": "26.1.0"
+    "puppeteer": "26.3.0"
   }
 }
