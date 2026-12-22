@@ -1928,14 +1928,14 @@ mod tests {
             );
             assert!(
                 empty
-                    .select(".release > strong")
+                    .select("h3")
                     .expect("missing heading")
                     .any(|el| el.text_contents() == "Build Queue")
             );
 
             assert!(
                 !empty
-                    .select(".release > strong")
+                    .select("h3, h4")
                     .expect("missing heading")
                     .any(|el| el.text_contents().contains("active CDN deployments"))
             );
@@ -1954,7 +1954,7 @@ mod tests {
 
             assert_eq!(items.len(), 3);
             let headings: Vec<_> = full
-                .select(".queue-priority .release > strong")
+                .select(".queue-priority > h4")
                 .unwrap()
                 .map(|node| node.text_contents().trim().to_string())
                 .collect();
@@ -2112,7 +2112,7 @@ mod tests {
             // empty because expand_rebuild_queue is not set
             assert_eq!(items.len(), 0);
             let headings: Vec<_> = full
-                .select(".release > strong")
+                .select("h3, h4")
                 .unwrap()
                 .map(|node| node.text_contents().trim().to_string())
                 .collect();
