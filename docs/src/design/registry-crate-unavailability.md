@@ -51,10 +51,10 @@ successfully.
 
 ## Guarantees
 
-- The watcher will apply a hide or restore on the poll that sees that change, ~within a minute. While the consistency check is running, or other reasons for a locked database row, the change will instead run on the subsequent poll.
+- The watcher normally applies a hide or restore on the poll that sees that change, typically within a minute. Polling may be delayed while the consistency check is running.
 - After a successful hide, the web server only serves the placeholder page, and the CDN does not cache any pre-unavailable version pages or static files.
   - Today, we do not associate static assets with the crate's cache tag and thus are unpurgeable. We will extend the cache tag to cover them.
-- If a change fails, the watcher will log an error that reaches docs.rs alert channels. The consistency check will then finish the operation on its daily run, unless an operator intervenes sooner.
+- If an individual change fails, the watcher logs an error that reaches docs.rs alert channels. The daily consistency check retries outstanding availability discrepancies, unless an operator intervenes sooner.
   - Today, the consistency check is not scheduled run on the legacy infrastructure. An early implementation task will be to add a cronjob for the task.
 The following pre-existing gaps remain unaddressed, and also affect deletes:
 - If a purge fails after client-side retries, pages are cached until the next cache purge (with an alert sent to docs.rs operations channels)
