@@ -100,7 +100,7 @@ A restore's steps:
   - This will adapt the contents of `initialize_release`, including the version switcher, but remove relevant parts of the page.
 - Every route that currently redirects to the crate details page if docs aren't built, will redirect to the placeholder page showing availability status. Other routes and or static assets return 404.
 - `status.json` will return `doc_status: false`, so crates.io won't link to the docs.
-- "Latest" and semver-matching redirects skip unavailable versions, similar to yanked versions. This includes `latest_release()`, both selection paths in `best_release_for_req()`, and propagating `availability` in the fast path via release_and_latest().
+- "Latest" and semver-matching redirects skip unavailable versions, similar to yanked versions. This requires checking availability in `latest_release()` and both selection paths in `best_release_for_req()`, and propagating it through the fast path via `release_and_latest()`.
 - The crate's version list and search pages include the unavailable status badge, taking precedence over yanked. The badge is not displayed on other multi-version views, similar to yanked (recent, feed, and owner pages).
 
 ## Resilience improvements
@@ -110,6 +110,14 @@ We can take this opportunity to close a few holes that also impact existing oper
 - The consistency check now purge the CDN for every repair it makes, including delete/yank fixes (and availability repairs).
 - The consistency check's failures log as errors, so they reach docs.rs alerting channels.
 - Fastly calls have a request timeout to avoid stalling the watcher or builder.
+
+## Rollout plan
+
+- Ship the prerequisite changes in `crates-index-diff` and `crates-index`
+- Roll out docs.rs changes
+- In parallel, roll out crates.io changes to staging
+- Temporarily repoint docs.rs staging to crates.io staging and validate end to end
+- Update runbooks and await crates.io prod rollout
 
 ## Alternatives considered
 
