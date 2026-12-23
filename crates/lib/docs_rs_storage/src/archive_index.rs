@@ -828,7 +828,6 @@ where
                     .ok_or_else(|| anyhow!("missing data_start in zip directory"))?;
                 let end = start + entry.compressed_size() - 1;
                 let compression = match entry.compression() {
-                    zip::CompressionMethod::Bzip2 => CompressionAlgorithm::Bzip2 as i32,
                     zip::CompressionMethod::Deflated => CompressionAlgorithm::Deflate as i32,
                     c => bail!("unsupported compression algorithm {} in zip-file", c),
                 };
@@ -1287,7 +1286,7 @@ mod tests {
             let tf = tempfile::tempfile()?;
             let mut archive = zip::ZipWriter::new(tf);
             let options = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Bzip2)
+                .compression_method(zip::CompressionMethod::Deflated)
                 .compression_level(Some(1));
             for (path, content) in entries {
                 archive.start_file(path, options)?;
@@ -1501,22 +1500,6 @@ mod tests {
 
         assert!(index.find("some_other_file",).await?.is_none());
         assert!(index.find("/testfile0").await?.is_none());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn index_create_save_load_sqlite_legacy_bzip2() -> Result<()> {
-        let tf = create_test_archive_with_compression(1, zip::CompressionMethod::Bzip2).await?;
-
-        let tempfile = tempfile::NamedTempFile::new()?.into_temp_path();
-        create(tf, &tempfile).await?;
-
-        let mut index = open_archive_index(&tempfile).await?;
-        let fi = index.find("testfile0").await?.unwrap();
-
-        assert_eq!(fi.compression, CompressionAlgorithm::Bzip2);
-
-        assert!(index.find("some_other_file").await?.is_none());
         Ok(())
     }
 
@@ -2491,11 +2474,11 @@ mod tests {
         let entries: Vec<FileInfo> = index.list().try_collect().await?;
 
         assert_eq!(entries.len(), 1);
-        // The range should be non-empty and compression should be Bzip2
+        // The range should be non-empty and compression should be Deflate
         // (set by create_archive_from_entries).
         let fi = &entries[0];
         assert!(!fi.range().is_empty());
-        assert_eq!(fi.compression(), CompressionAlgorithm::Bzip2);
+        assert_eq!(fi.compression(), CompressionAlgorithm::Deflate);
 
         Ok(())
     }

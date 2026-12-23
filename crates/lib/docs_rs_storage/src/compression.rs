@@ -1,5 +1,4 @@
 use anyhow::Error;
-use bzip2::read::{BzDecoder, BzEncoder};
 use docs_rs_types::CompressionAlgorithm;
 use flate2::read::{DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder};
 use std::io::{self, Read};
@@ -9,13 +8,6 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
 pub fn compress(content: impl Read, algorithm: CompressionAlgorithm) -> Result<Vec<u8>, Error> {
     match algorithm {
         CompressionAlgorithm::Zstd => Ok(zstd::encode_all(content, 9)?),
-        CompressionAlgorithm::Bzip2 => {
-            let mut compressor = BzEncoder::new(content, bzip2::Compression::best());
-
-            let mut data = vec![];
-            compressor.read_to_end(&mut data)?;
-            Ok(data)
-        }
         CompressionAlgorithm::Gzip => {
             let mut compressor = GzEncoder::new(content, flate2::Compression::default());
             let mut data = vec![];
@@ -50,11 +42,6 @@ where
             io::copy(&mut reader, &mut enc).await?;
             enc.shutdown().await?;
         }
-        CompressionAlgorithm::Bzip2 => {
-            let mut enc = write::BzEncoder::new(writer);
-            io::copy(&mut reader, &mut enc).await?;
-            enc.shutdown().await?;
-        }
         CompressionAlgorithm::Gzip => {
             let mut enc = write::GzipEncoder::new(writer);
             io::copy(&mut reader, &mut enc).await?;
@@ -82,7 +69,6 @@ pub fn wrap_reader_for_decompression<'a>(
 
     match algorithm {
         CompressionAlgorithm::Zstd => Box::new(bufread::ZstdDecoder::new(input)),
-        CompressionAlgorithm::Bzip2 => Box::new(bufread::BzDecoder::new(input)),
         CompressionAlgorithm::Gzip => Box::new(bufread::GzipDecoder::new(input)),
         CompressionAlgorithm::Deflate => Box::new(bufread::DeflateDecoder::new(input)),
     }
@@ -98,9 +84,6 @@ pub fn decompress(
 
     match algorithm {
         CompressionAlgorithm::Zstd => zstd::stream::copy_decode(content, &mut buffer)?,
-        CompressionAlgorithm::Bzip2 => {
-            io::copy(&mut BzDecoder::new(content), &mut buffer)?;
-        }
         CompressionAlgorithm::Gzip => {
             io::copy(&mut GzDecoder::new(content), &mut buffer)?;
         }
@@ -176,7 +159,6 @@ mod tests {
 
     #[tokio::test]
     #[test_case(CompressionAlgorithm::Zstd)]
-    #[test_case(CompressionAlgorithm::Bzip2)]
     #[test_case(CompressionAlgorithm::Gzip)]
     #[test_case(CompressionAlgorithm::Deflate)]
     async fn test_async_compression(alg: CompressionAlgorithm) -> Result<()> {

@@ -96,7 +96,7 @@ There are two different compression layers involved:
 
 - ZIP entry compression (inside rustdoc/source archives): this is what the
   archive index stores per file and what is used to decompress range responses.
-  At the time of writing, archive index creation supports bzip2 ZIP entries.
+  At the time of writing, archive index creation supports deflate ZIP entries.
 - Object storage compression (for regular blob uploads): this is separate and
   represented by blob `Content-Encoding`/storage metadata.
 
@@ -107,8 +107,8 @@ from the index.
 
 - these archives can also [be downloaded](https://docs.rs/about/download) to be
   used for offline docs.
-- This is also why we used a more widely supported algorithm (Bz2) instead of
-  zstd inside zip, which would theoretically also have been possible.
+- This is also why we use a widely supported algorithm (Deflate) instead of zstd
+  inside zip, which would theoretically also have been possible.
 
 ## Handler behavior and fallbacks
 
