@@ -70,7 +70,7 @@ The following pre-existing gaps remain unaddressed, and also affect deletes:
 
 ## Data model
 
-- `releases` table adds an `availability` column which holds a status string, or `NULL` when available (meaning explicitly `"available"` on the index, or null/unset). The status string is shown literally (with escaping) in the placeholder badge on unavailable pages.
+- `releases` table adds an `availability` column which holds the raw status string as written in the index (which may be unset, which we cast to `NULL`). The status string is shown literally (with escaping) in the placeholder badge on unavailable pages.
 - Unavailable releases get a row even if never built; the watcher creates it directly if not existing.
 - Only the watcher and consistency check ever write to the `availability` column. The builder ignores it.
 
