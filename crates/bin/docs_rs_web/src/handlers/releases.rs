@@ -958,7 +958,7 @@ pub(crate) async fn build_queue_handler(
     }
 
     Ok(BuildQueuePage {
-        description: "crate documentation scheduled to build & deploy",
+        description: "Crate documentation scheduled to build and deploy",
         queue,
         rebuild_queue,
         rebuild_queue_start,
