@@ -59,8 +59,9 @@ successfully.
 The following pre-existing gaps remain unaddressed, and also affect deletes:
 - If a purge fails after client-side retries, pages are cached until the next cache purge (with an alert sent to docs.rs operations channels)
 - Old S3 object versions and database backups retain removed files, though they are not served to users
-- Pre-existing static assets will not have a per-crate cache tag and thus will not be removed on unavailable unless we do a CDN-wide cache purge.
+- Pre-existing static assets will not have a per-crate CDN cache tag and thus will not be removed on unavailable unless we do a CDN-wide cache purge.
 - Legacy root assets from old rustdocs are served from the root path and thus cannot have a per-crate cache tag. They will not be purged unless we rebuild old rustdocs (which is currently happening).
+- Previously available documentation which subsequently became `unavailable` may remain in browser caches, which we can't purge. We don't want to drop the existing cache policies (except for `unavailable` placeholders). Static assets in particular may remain cached in the browser for up to a year.
 
 ## Prerequisites
 
