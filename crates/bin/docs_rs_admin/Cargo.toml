@@ -25,11 +25,8 @@ futures-util = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 sqlx = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true }
-tokio-util = { workspace = true, features = ["io-util"] }
 tracing = { workspace = true }
-zip = { workspace = true }
 
 [dev-dependencies]
 bon = { workspace = true }

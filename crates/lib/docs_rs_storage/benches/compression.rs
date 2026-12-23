@@ -14,7 +14,6 @@ pub fn regex_capture_matches(c: &mut Criterion) {
 
     // Pre-compress data for decompression benchmarks
     let compressed_zstd = compress(html_slice, CompressionAlgorithm::Zstd).unwrap();
-    let compressed_bzip2 = compress(html_slice, CompressionAlgorithm::Bzip2).unwrap();
     let compressed_gzip = compress(html_slice, CompressionAlgorithm::Gzip).unwrap();
     let compressed_deflate = compress(html_slice, CompressionAlgorithm::Deflate).unwrap();
 
@@ -29,18 +28,6 @@ pub fn regex_capture_matches(c: &mut Criterion) {
                 decompress(
                     black_box(compressed_zstd.as_slice()),
                     CompressionAlgorithm::Zstd,
-                    max_size,
-                )
-            });
-        })
-        .bench_function("compress bzip2", |b| {
-            b.iter(|| compress(black_box(html_slice), CompressionAlgorithm::Bzip2));
-        })
-        .bench_function("decompress bzip2", |b| {
-            b.iter(|| {
-                decompress(
-                    black_box(compressed_bzip2.as_slice()),
-                    CompressionAlgorithm::Bzip2,
                     max_size,
                 )
             });

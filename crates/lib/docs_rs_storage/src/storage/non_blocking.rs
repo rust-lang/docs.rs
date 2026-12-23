@@ -254,7 +254,7 @@ impl AsyncStorage {
                 Err(err) if attempt == 0 => {
                     // We have some existing race conditions where the local cache of the index
                     // file is outdated.
-                    // These mostly appear as "invalid bzip2 header" errors from the decompression
+                    // These mostly appear as "invalid header" errors from the decompression
                     // of the downloaded data, because we're fetching the wrong range from the
                     // archive.
                     // While we're also working on fixing the root causes, we want to have a fallback

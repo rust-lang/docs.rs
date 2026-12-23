@@ -1,6 +1,5 @@
 mod build_logs;
 mod rebuilds;
-mod repackage;
 #[cfg(test)]
 pub(crate) mod testing;
 
@@ -19,11 +18,9 @@ use docs_rs_database::{
 use docs_rs_fastly::CdnBehaviour as _;
 use docs_rs_headers::SurrogateKey;
 use docs_rs_repository_stats::workspaces;
-use docs_rs_types::{
-    ByteSize, CompressionAlgorithm, CrateId, Duration, KrateName, Priority, ReleaseId, Version,
-};
+use docs_rs_types::{ByteSize, CrateId, Duration, KrateName, Priority, Version};
 use docs_rs_uri::EscapedURI;
-use futures_util::{StreamExt, TryStreamExt as _};
+use futures_util::StreamExt;
 use jiff::{Timestamp, civil::Date};
 use rebuilds::queue_rebuilds_faulty_rustdoc;
 use std::iter;
@@ -397,17 +394,6 @@ enum DatabaseSubcommand {
         command: AbnormalitySubcommand,
     },
 
-    /// temporary command to repackage bzip2 archives with deflate.
-    /// starts at the earliest release and works forwards.
-    RepackageBzip2 {
-        /// process at most this amount of releases
-        #[arg(long)]
-        limit: Option<u32>,
-        /// how many releases to repackage in parallel
-        #[arg(long, default_value_t = 1)]
-        concurrency: usize,
-    },
-
     /// temporary command to move legacy build logs to S3 and create missing
     /// `builds_logs` entries (with unknown `success`).
     MigrateBuildLogs {
@@ -459,55 +445,6 @@ impl DatabaseSubcommand {
             Self::Abnormality { command } => command.handle_args(ctx).await?,
 
             Self::Alert { command } => command.handle_args(ctx).await?,
-
-            Self::RepackageBzip2 { limit, concurrency } => {
-                let pool = ctx.pool()?;
-                let storage = ctx.storage()?;
-                let mut list_conn = pool.get_async().await?;
-
-                let stream = sqlx::query!(
-                    r#"SELECT
-                           r.id as "rid: ReleaseId",
-                           c.name as "name: KrateName",
-                           r.version as "version: Version"
-                       FROM
-                            crates as c
-                            INNER JOIN releases as r ON c.id = r.crate_id
-                       WHERE EXISTS (
-                            SELECT 1 FROM compression_rels as cr
-                            WHERE cr.release = r.id AND cr.algorithm = $1
-                       )
-                       ORDER BY r.id
-                       LIMIT $2
-                    "#,
-                    CompressionAlgorithm::Bzip2 as i32,
-                    limit.unwrap_or(u32::MAX) as i64,
-                )
-                .fetch(&mut *list_conn);
-
-                stream
-                    // on Ctrl+C, finish the releases in progress but don't start new ones.
-                    .take_until(tokio::signal::ctrl_c())
-                    .err_into::<anyhow::Error>()
-                    .try_for_each_concurrent(concurrency, |row| async move {
-                        let mut conn = pool.get_async().await?;
-                        // keep going, a failed release keeps its bzip2 rel and is retried next run.
-                        if let Err(err) = repackage::repackage_bzip2(
-                            &mut conn,
-                            storage,
-                            row.rid,
-                            &row.name,
-                            &row.version,
-                        )
-                        .await
-                        {
-                            tracing::error!(?err, name=%row.name, version=%row.version, "failed to repackage release");
-                        }
-                        Ok(())
-                    })
-                    .await
-            }
-            .context("Failed to repackage bzip2 archives")?,
 
             Self::MigrateBuildLogs { limit, concurrency } => {
                 build_logs::migrate_all(ctx.pool()?, ctx.storage()?, limit, concurrency)
