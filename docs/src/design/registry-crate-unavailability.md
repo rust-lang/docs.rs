@@ -7,7 +7,7 @@ changes as specified in [RFC 4016](https://github.com/rust-lang/rfcs/pull/4016).
 
 `availability` is a mutable field that is used to indicate when
 an index entry's bytes are no longer available. It currently has two statuses:
-- `available` (equivalent to absent, `null`, or `"available`"): bytes are available
+- `available` (equivalent to absent, `null`, or `available`): bytes are available
 and the crate can be resolved normally.
 - `unavailable` (equivalent to `unavailable` or any unknown value): bytes are no longer
 available and the crate should not be resolved.
@@ -19,7 +19,7 @@ source code. So, serving them would undo the unavailability guarantee of the fea
 Per the RFC, if a version becomes unavailable, docs.rs must redact its built documentation
 and any other crate-provided data, leaving only an indicator that it is unavailable, with
 a pointer to its crates.io page. If docs.rs first sees a version already set to `unavailable`, it should skip
-building documentation but still generate the placeholder page indicating unavailable staus.
+building documentation but still generate the placeholder page indicating unavailable status.
 
 Meanwhile, because `availability` field is mutable, the version might later be restored to an `available`
 state. In this case, docs.rs should restore its documentation to its original state, or build
@@ -33,7 +33,7 @@ the documentation fresh if not yet stored.
 - "restore": clear the unavailable marker, and queue a build if the version never built
 successfully.
 - "purge": tell the CDN to drop its cached copies of the version's pages and files, and of the crate's pages that list it.
-- "delete": the closest existing equivalent to "hide". When a version, or entire crate, is deleted from the index, docs.rs deletes its database rows, stored artifact, and purges its cached pages. Requests for it then return 404 or redirect to a different matching verison.
+- "delete": the closest existing equivalent to "hide". When a version, or entire crate, is deleted from the index, docs.rs deletes its database rows, stored artifact, and purges its cached pages. Requests for it then return 404 or redirect to a different matching version.
 
 ### Goals
 
@@ -46,7 +46,7 @@ successfully.
 ### Non-goals
 
 - Showing why a version is unavailable. docs.rs just links to crates.io. This could change in the future if the index started to show the availability reason.
-- A docs.rs-specific takedown workflow. docs.rs mirrors avilability from the crates.io index. Admins retain the ability to manually delete versions via existing operational processes.
+- A docs.rs-specific takedown workflow. docs.rs mirrors availability from the crates.io index. Admins retain the ability to manually delete versions via existing operational processes.
 - An event feed from crates.io. This design only covers the current polling implementation.
 
 ## Guarantees
@@ -82,11 +82,11 @@ A hide's steps:
 1. Create the version's `releases` row if it doesn't exist.
 2. Set the `availability` column, and update the crate's latest version, in a single transaction.
 3. Don't queue a new build. Instead, remove any existing entries for the version in the build queue (ignoring any already-running builds)[^1].
-3. Purge the crate tag.
+4. Purge the crate tag.
 
 A restore's steps:
 
-1. If the version was never successfully built, queue a low-priority build, if one is not already queued.[^3]
+1. If the version was never successfully built, queue a low-priority build, if one is not already queued.[^2]
 2. Clear the `availability` column, and update the crate's latest version using `update_latest_version_id`, in a single transaction.
 3. Purge the crate tag.
 
@@ -99,10 +99,7 @@ A restore's steps:
   - This will adapt the contents of `initialize_release`, including the version switcher, but remove relevant parts of the page.
 - Every route that currently redirects to the crate details page if docs aren't built, will redirect to the placeholder page showing availability status. Other routes and or static assets return 404.
 - `status.json` will return `doc_status: false`, so crates.io won't link to the docs.
-- "Latest" links and 
-- `status.json` reports `doc_status: false`, so crates.io stops linking to
-  the docs.
-- "Latest" and and semver-matching redirects skip unavailable versions, similar to yanked versions
+- "Latest" and semver-matching redirects skip unavailable versions, similar to yanked versions
 - The crate's version list and search pages include the unavailable status badge, taking precedence over yanked. The badge is not displayed on other multi-version views, similar to yanked (recent, feed, and owner pages).
 
 ## Resilience improvements
