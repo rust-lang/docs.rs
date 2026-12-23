@@ -100,7 +100,7 @@ A restore's steps:
   - This will adapt the contents of `initialize_release`, including the version switcher, but remove relevant parts of the page.
 - Every route that currently redirects to the crate details page if docs aren't built, will redirect to the placeholder page showing availability status. Other routes and or static assets return 404.
 - `status.json` will return `doc_status: false`, so crates.io won't link to the docs.
-- "Latest" and semver-matching redirects skip unavailable versions, similar to yanked versions
+- "Latest" and semver-matching redirects skip unavailable versions, similar to yanked versions. This includes `latest_release()`, both selection paths in `best_release_for_req()`, and propagating `availability` in the fast path via release_and_latest().
 - The crate's version list and search pages include the unavailable status badge, taking precedence over yanked. The badge is not displayed on other multi-version views, similar to yanked (recent, feed, and owner pages).
 
 ## Resilience improvements
