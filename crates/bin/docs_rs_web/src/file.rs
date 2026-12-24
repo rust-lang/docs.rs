@@ -14,13 +14,16 @@ use axum_extra::{
 };
 use docs_rs_headers::IfNoneMatch;
 use docs_rs_storage::{AsyncStorage, StreamingBlob};
+use docs_rs_types::ByteSize;
 use std::time::SystemTime;
 use tracing::warn;
 
 // https://docs.fastly.com/products/compute-resource-limits#default-limits
 // https://www.fastly.com/documentation/guides/full-site-delivery/performance/failure-modes-with-large-objects/
 // https://www.fastly.com/documentation/guides/full-site-delivery/caching/segmented-caching/
-const FASTLY_CACHE_MAX_OBJECT_SIZE: usize = 100 * 1024 * 1024; // 100 MB
+//
+// The limit is 100 MB (not MiB), we stay a little below it as a safeguard.
+const FASTLY_CACHE_MAX_OBJECT_SIZE: ByteSize = ByteSize::mb(95);
 
 #[derive(Debug)]
 pub(crate) struct StreamingFile(pub(crate) StreamingBlob);
@@ -36,9 +39,9 @@ impl StreamingFile {
         if_none_match: Option<&IfNoneMatch>,
         mut cache_policy: CachePolicy,
     ) -> AxumResponse {
-        // by default Fastly can only cache objects up to 100 MiB.
+        // by default Fastly can only cache objects up to 100 MB.
         // Since we're streaming the response via chunked encoding, fastly itself doesn't know
-        // the object size until the streamed data size is > 100 MiB. In this case fastly just
+        // the object size until the streamed data size is > 100 MB. In this case fastly just
         // cuts the connection.
         // To avoid issues with caching large files, we disable CDN caching for files that are too
         // big.
@@ -59,11 +62,11 @@ impl StreamingFile {
         // so for zip-archives & rustdoc-json files, which are also the cases where we did hit these
         // fastly limits.
         // Streams we decompress (rustdoc content, assets) would lead to errors in fastly if the
-        // decompressed file is >100 MiB.
+        // decompressed file is >100 MB.
         if self
             .0
             .content_length
-            .map(|cl| cl > FASTLY_CACHE_MAX_OBJECT_SIZE)
+            .map(|cl| cl > FASTLY_CACHE_MAX_OBJECT_SIZE.as_usize())
             .unwrap_or(false)
             && !matches!(cache_policy, CachePolicy::NoStoreMustRevalidate)
         {
@@ -140,7 +143,7 @@ mod tests {
     #[test]
     fn test_big_file_stream_drops_cache_policy() {
         let mut stream = streaming_blob(CONTENT, None);
-        stream.content_length = Some(FASTLY_CACHE_MAX_OBJECT_SIZE + 1);
+        stream.content_length = Some(FASTLY_CACHE_MAX_OBJECT_SIZE.as_usize() + 1);
 
         let response =
             StreamingFile(stream).into_response(None, CachePolicy::ForeverInCdnAndBrowser);
