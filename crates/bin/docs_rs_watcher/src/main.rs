@@ -92,7 +92,7 @@ impl CommandLine {
                 docs_rs_watcher::start_background_statistics_collector(config.clone(), &ctx)
                     .await?;
 
-                docs_rs_watcher::watch_registry(&config, &ctx, &shutdown_token).await?;
+                docs_rs_watcher::watch(&config, &ctx, &shutdown_token).await;
             }
             Self::Queue { subcommand } => subcommand.handle_args(config, ctx).await?,
             Self::Database { subcommand } => subcommand.handle_args(config, ctx).await?,

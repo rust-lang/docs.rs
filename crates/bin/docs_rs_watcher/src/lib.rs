@@ -7,6 +7,7 @@ mod metrics;
 mod rebuilds;
 mod service_metrics;
 mod statistics;
+mod subscriber;
 #[cfg(test)]
 mod testing;
 
@@ -26,22 +27,74 @@ use docs_rs_utils::start_async_cron;
 use std::{sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, error, info, trace, warn};
+
+/// main index-watcher / subscriber loop.
+/// mostly wraps either the git index watcher loop, or the sqs subscriber loop.
+/// Only here so unexpected errors lead to a sentry report & restart instead of
+/// the daemon / watcher just stopping.
+pub async fn watch(config: &Config, context: &Context, shutdown_token: &CancellationToken) {
+    let metrics = WatcherMetrics::new(context.meter_provider());
+
+    while !shutdown_token.is_cancelled() {
+        if config.crates_io_events_active() {
+            if let Err(err) =
+                subscriber::run_sqs_subscriber(config, context, &metrics, shutdown_token).await
+            {
+                error!(?err, "unexpected error watching SQS, will retry");
+                sleep_unless_cancelled(Duration::from_secs(10), shutdown_token).await;
+            }
+        } else {
+            // intermediate mode:
+            // - still fetch from git for events
+            // - listen so SQS, and log the events so we can test SQS connection, and compare events
+            //
+            // We don't retry on unespected SQS errors yet.
+
+            let registry_watcher = watch_registry(config, context, &metrics, shutdown_token);
+            tokio::pin!(registry_watcher);
+
+            let registry_result = tokio::select! {
+                result = &mut registry_watcher => result,
+                sqs_result = subscriber::run_sqs_subscriber(config, context, &metrics, shutdown_token) => {
+                    // Unexpected SQS errors stop the test subscriber, but the registry watcher
+                    // remains the authoritative source and must keep running.
+                    if let Err(err) = sqs_result {
+                        error!(?err, "error setting up SQS test subscriber");
+                    }
+                    registry_watcher.await
+                }
+            };
+
+            if let Err(err) = registry_result {
+                // unexpected index watcher errors lead to a report & retry.
+                error!(?err, "unexpected error watching registry, will retry");
+                sleep_unless_cancelled(Duration::from_secs(10), shutdown_token).await;
+            }
+        }
+    }
+}
+
+async fn sleep_unless_cancelled(duration: Duration, shutdown_token: &CancellationToken) {
+    tokio::select! {
+        _ = shutdown_token.cancelled() => {},
+        _ = time::sleep(duration) => {},
+    }
+}
 
 /// Run the registry watcher
 /// Registry polling and consistency checks share a database lock.
 ///
 /// Stops polling when `shutdown_token` is cancelled, letting an in-flight
 /// fetch finish (including committing the last seen reference) first.
-pub async fn watch_registry(
+async fn watch_registry(
     config: &Config,
     context: &Context,
+    metrics: &WatcherMetrics,
     shutdown_token: &CancellationToken,
 ) -> Result<()> {
     let mut last_gc = Instant::now();
-
     let queue = context.build_queue()?;
-    let metrics = WatcherMetrics::new(context.meter_provider());
 
     let mut fetch_from_registry = async || -> anyhow::Result<()> {
         if queue.is_locked().await? {
@@ -52,7 +105,7 @@ pub async fn watch_registry(
             let mut index = Index::from_config(config, &mut conn).await?;
 
             let (added, new_reference) =
-                get_new_crates(context, &mut index, config, &metrics).await?;
+                get_new_crates(context, &mut index, config, metrics).await?;
             debug!("{} crates added to queue", added);
 
             if last_gc.elapsed() >= *config.registry_gc_interval {

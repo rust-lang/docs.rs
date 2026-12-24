@@ -266,6 +266,7 @@ impl<'conn> Index<'conn> {
 mod tests {
     use super::*;
     use crate::{
+        metrics::WatcherMetrics,
         testing::{TestEnvironment, git_head, registry_history},
         watch_registry,
     };
@@ -442,11 +443,12 @@ mod tests {
         let mut lock_conn = env.async_conn().await?;
         let mut index = Index::from_config(env.config(), &mut lock_conn).await?;
         let shutdown_token = CancellationToken::new();
+        let metrics = WatcherMetrics::new(env.meter_provider());
 
         assert!(
             timeout(
                 Duration::from_millis(100),
-                watch_registry(&config, &env, &shutdown_token)
+                watch_registry(&config, &env, &metrics, &shutdown_token)
             )
             .await
             .is_err()
@@ -457,7 +459,7 @@ mod tests {
 
         timeout(Duration::from_secs(10), async {
             tokio::select! {
-                result = watch_registry(&config, &env, &shutdown_token) => result,
+                result = watch_registry(&config, &env, &metrics, &shutdown_token) => result,
                 result = async {
                     loop {
                         let mut index = Index::from_config(env.config(), &mut conn).await?;
