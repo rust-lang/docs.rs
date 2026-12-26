@@ -19,8 +19,10 @@ use axum::{
     extract::{RawQuery, State},
     response::{IntoResponse, Response as AxumResponse},
 };
+use axum_extra::TypedHeader;
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
+use docs_rs_headers::Origin;
 use docs_rs_registry_api::OwnerKind;
 use docs_rs_storage::{AsyncStorage, PathNotFoundError};
 use docs_rs_types::{
@@ -565,9 +567,12 @@ impl_axum_webpage! {
 pub(crate) async fn get_crate_details_menu(
     params: RustdocParams,
     RawQuery(original_query): RawQuery,
+    origin: Option<TypedHeader<Origin>>,
     mut conn: DbConnection,
 ) -> AxumResult<AxumResponse> {
-    let params = params.with_page_kind(PageKind::Rustdoc);
+    let params = params
+        .with_page_kind(PageKind::Rustdoc)
+        .with_embedding_origin(origin.as_deref());
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
         .await?
         .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
@@ -588,6 +593,7 @@ pub(crate) async fn get_crate_details_menu(
         .rustdoc_url()
         .append_raw_query(original_query.as_deref());
 
+    // `Vary: Origin` comes from the route's CORS layer.
     Ok(CrateDetailsMenu {
         krate: details,
         releases,
@@ -618,6 +624,7 @@ impl_axum_webpage! {
 #[tracing::instrument]
 pub(crate) async fn get_all_platforms_inner(
     mut params: RustdocParams,
+    origin: Option<TypedHeader<Origin>>,
     mut conn: DbConnection,
     is_crate_root: bool,
 ) -> AxumResult<AxumResponse> {
@@ -647,7 +654,11 @@ pub(crate) async fn get_all_platforms_inner(
                 CachePolicy::ForeverInCdn(confirmed_name.into()),
             )
         })?;
-    let params = params.apply_matched_release(&matched_release);
+
+    // after the redirects, they stay on the apex.
+    let params = params
+        .apply_matched_release(&matched_release)
+        .with_embedding_origin(origin.as_deref());
 
     if !matched_release.build_status().is_success() {
         // when the build wasn't finished, we don't have any target platforms
@@ -686,16 +697,18 @@ pub(crate) async fn get_all_platforms_inner(
 
 pub(crate) async fn get_all_platforms_root(
     params: RustdocParams,
+    origin: Option<TypedHeader<Origin>>,
     conn: DbConnection,
 ) -> AxumResult<AxumResponse> {
-    get_all_platforms_inner(params.with_inner_path(""), conn, true).await
+    get_all_platforms_inner(params.with_inner_path(""), origin, conn, true).await
 }
 
 pub(crate) async fn get_all_platforms(
     params: RustdocParams,
+    origin: Option<TypedHeader<Origin>>,
     conn: DbConnection,
 ) -> AxumResult<AxumResponse> {
-    get_all_platforms_inner(params, conn, false).await
+    get_all_platforms_inner(params, origin, conn, false).await
 }
 
 #[cfg(test)]
@@ -706,13 +719,15 @@ mod tests {
         async_wrapper,
     };
     use anyhow::Error;
+    use axum_extra::headers::{AccessControlAllowOrigin, HeaderMapExt as _, Vary};
     use docs_rs_database::Pool;
     use docs_rs_database::{crate_details::releases_for_crate, releases::update_build_status};
+    use docs_rs_headers::{Origin, X_FORWARDED_HOST};
     use docs_rs_registry_api::CrateOwner;
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
-    use docs_rs_types::testing::{DUMMY, FOO, V1, V2, V3};
+    use docs_rs_types::testing::{DUMMY, FOO, V0_1, V1, V2, V3};
     use docs_rs_types::{KrateName, SimpleBuildError};
-    use http::StatusCode;
+    use http::{StatusCode, header::ORIGIN};
     use kuchikiki::traits::TendrilSink;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
@@ -2335,6 +2350,145 @@ path = "src/lib.rs"
                 .has_data()
         );
 
+        Ok(())
+    }
+
+    // the crate subdomain fetches the menu cross-origin from the apex.
+    #[test_case(None, "/dummy_underscore/0.1.0/dummy_underscore/", "/crate/dummy_underscore/latest"; "apex page")]
+    #[test_case(
+        Some("https://dummy-underscore.docs.rs"),
+        "/0.1.0/dummy_underscore/",
+        "https://docs.rs/crate/dummy_underscore/latest";
+        "crate subdomain page"
+    )]
+    #[test_case(
+        Some("https://other.docs.rs"),
+        "https://dummy-underscore.docs.rs/0.1.0/dummy_underscore/",
+        "https://docs.rs/crate/dummy_underscore/latest";
+        "other crate subdomain"
+    )]
+    #[test_case(Some("https://evil.example"), "/dummy_underscore/0.1.0/dummy_underscore/", "/crate/dummy_underscore/latest"; "foreign origin")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn details_menu_links_for_origin(
+        origin: Option<&'static str>,
+        permalink: &str,
+        crate_page: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name("dummy_underscore")
+            .version(V0_1)
+            .rustdoc_file("dummy_underscore/index.html")
+            .create()
+            .await?;
+
+        let response = env
+            .web_app()
+            .await
+            .get_with_headers(
+                "/crate/dummy_underscore/latest/menus/details/dummy_underscore/",
+                |h| {
+                    if let Some(origin) = origin {
+                        h.typed_insert(origin.parse::<Origin>().unwrap());
+                    }
+                },
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        // all our crate subdomains may read it, nobody else.
+        let allowed = origin.filter(|origin| origin.ends_with(".docs.rs"));
+        assert_eq!(
+            response.headers().typed_get(),
+            allowed.map(|origin| AccessControlAllowOrigin::try_from(origin).unwrap())
+        );
+        let vary = response.headers().typed_get::<Vary>().unwrap();
+        assert_eq!(
+            vary.iter_strs().collect::<Vec<_>>(),
+            [ORIGIN.as_str(), X_FORWARDED_HOST.as_str()]
+        );
+
+        let menu = kuchikiki::parse_html().one(response.text().await?);
+        let href = |selector: &str| {
+            menu.select_first(selector)
+                .unwrap_or_else(|_| panic!("missing {selector}"))
+                .attributes
+                .borrow()
+                .get("href")
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(href("#permalink"), permalink);
+        assert_eq!(
+            href(r#"a[title^="See dummy_underscore in docs.rs"]"#),
+            crate_page
+        );
+        Ok(())
+    }
+
+    #[test_case(None, "/crate/dummy_underscore/0.1.0/target-redirect/dummy_underscore/"; "apex page")]
+    #[test_case(
+        Some("https://dummy-underscore.docs.rs"),
+        "/crate/0.1.0/target-redirect/dummy_underscore/";
+        "crate subdomain page"
+    )]
+    #[test_case(
+        Some("https://other.docs.rs"),
+        "https://dummy-underscore.docs.rs/crate/0.1.0/target-redirect/dummy_underscore/";
+        "other crate subdomain"
+    )]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn platforms_menu_links_for_origin(
+        origin: Option<&'static str>,
+        expected: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name("dummy_underscore")
+            .version(V0_1)
+            .rustdoc_file("dummy_underscore/index.html")
+            .create()
+            .await?;
+        let web = env.web_app().await;
+        let get = async |path: &str| {
+            web.get_with_headers(path, |h| {
+                if let Some(origin) = origin {
+                    h.typed_insert(origin.parse::<Origin>().unwrap());
+                }
+            })
+            .await
+        };
+
+        // redirects stay on the apex, the browser follows them with CORS.
+        let response = get("/crate/dummy_underscore/0.1/menus/platforms/dummy_underscore/").await?;
+        assert_eq!(
+            response.redirect_target(),
+            Some("/crate/dummy_underscore/0.1.0/menus/platforms/dummy_underscore/")
+        );
+        assert_eq!(
+            response.headers().typed_get(),
+            origin.map(|origin| AccessControlAllowOrigin::try_from(origin).unwrap())
+        );
+
+        // the root route has no path in the crate, but the same CORS rules.
+        let response = get("/crate/dummy_underscore/0.1.0/menus/platforms/").await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().typed_get(),
+            origin.map(|origin| AccessControlAllowOrigin::try_from(origin).unwrap())
+        );
+
+        let response =
+            get("/crate/dummy_underscore/0.1.0/menus/platforms/dummy_underscore/").await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let menu = kuchikiki::parse_html().one(response.text().await?);
+        let hrefs: Vec<_> = menu
+            .select("a")
+            .unwrap()
+            .map(|a| a.attributes.borrow().get("href").unwrap().to_owned())
+            .collect();
+        assert_eq!(hrefs, [expected]);
         Ok(())
     }
 }

@@ -6,7 +6,7 @@
 <div class="nav-container">
     <div class="container">
         <div class="pure-menu pure-menu-horizontal" role="navigation" aria-label="Main navigation">
-            <form action="/releases/search"
+            <form action="{{ requested_host.build_apex_url("/releases/search") }}"
                   method="GET"
                   id="nav-search-form"
                   class="landing-search-form-nav {%

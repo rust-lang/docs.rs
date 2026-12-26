@@ -2,10 +2,10 @@ use crate::{
     Config,
     cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
     error::AxumNope,
-    extractors::Path,
+    extractors::{Path, RequestedHost},
     handlers::{
-        about, build_details, build_status, builds, crate_details, features, health, releases,
-        rustdoc, sitemap, source,
+        StorageChangeDetection, about, build_details, build_status, builds, crate_details,
+        features, health, releases, rustdoc, sitemap, source,
         statics::{build_static_router, static_root_dir},
         status,
     },
@@ -13,23 +13,28 @@ use crate::{
     state::AppState,
 };
 use anyhow::Result;
-use askama::Template;
 use axum::{
     Extension, Router as AxumRouter,
     extract::{Request as AxumHttpRequest, State},
     handler::Handler as AxumHandler,
-    http::Method,
+    http::{Method, header::ORIGIN},
     middleware::{self, Next},
     response::{IntoResponse, Redirect},
     routing::{MethodRouter, get, post},
 };
-use axum_extra::{headers::ContentType, routing::RouterExt, typed_header::TypedHeader};
-use std::{convert::Infallible, sync::Arc, time::Duration};
-use tower_http::cors::{Any, CorsLayer};
+use axum_extra::{
+    headers::{ContentType, HeaderMapExt as _},
+    routing::RouterExt,
+    typed_header::TypedHeader,
+};
+use docs_rs_headers::Origin;
+use docs_rs_types::Duration;
+use std::{convert::Infallible, sync::Arc};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{debug, instrument};
 
 pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
-const LLMS_TXT: &str = include_str!("../templates/core/llms.md");
+const LLMS_TXT: &str = include_str!("../../templates/core/llms.md");
 
 const ROBOTS_TXT_PATH: &str = "/robots.txt";
 const ROBOTS_TXT_DISALLOW_ALL: &str = "User-agent: *\nDisallow: /\n";
@@ -98,7 +103,10 @@ fn root_sitemap_routes(metrics: &Arc<WebMetrics>) -> AxumRouter<AppState> {
 }
 
 #[instrument(skip_all)]
-fn get_internal<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
+pub(crate) fn get_internal<H, T, S>(
+    metrics: &Arc<WebMetrics>,
+    handler: H,
+) -> MethodRouter<S, Infallible>
 where
     H: AxumHandler<T, S>,
     T: 'static,
@@ -123,7 +131,10 @@ where
 }
 
 #[instrument(skip_all)]
-fn get_rustdoc<H, T, S>(metrics: &Arc<WebMetrics>, handler: H) -> MethodRouter<S, Infallible>
+pub(crate) fn get_rustdoc<H, T, S>(
+    metrics: &Arc<WebMetrics>,
+    handler: H,
+) -> MethodRouter<S, Infallible>
 where
     H: AxumHandler<T, S>,
     T: 'static,
@@ -159,16 +170,33 @@ async fn block_blacklisted_prefixes_middleware(
 }
 
 /// generate a cdn-cached temporary redirect.
-pub(crate) fn cached_static_redirect(uri: &str) -> impl IntoResponse {
+pub(crate) fn cached_static_redirect(host: &RequestedHost, uri: &str) -> impl IntoResponse + use<> {
     (
         Extension(CachePolicy::ForeverInCdn(
             SURROGATE_KEY_DOCSRS_STATIC.into(),
         )),
-        Redirect::temporary(&format!("/-/static/v/{}/{uri}", crate::STATIC_ASSET_HASH)),
+        Redirect::temporary(&host.build_static_url(uri).to_string()),
     )
 }
 
-pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<AppState>> {
+/// For partials that pages on our crate subdomains fetch from the apex.
+fn crate_subdomains_cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|_, parts| {
+            let host = parts.extensions.get::<RequestedHost>();
+            parts
+                .headers
+                .typed_get::<Origin>()
+                .zip(host)
+                .and_then(|(origin, host)| host.subdomain_from_origin(&origin))
+                .is_some()
+        }))
+        .allow_methods([Method::GET])
+        // the allowed origin is echoed back, and the details menu renders differently per origin.
+        .vary([ORIGIN])
+}
+
+pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<AppState>> {
     // hint for naming axum routes:
     // when routes overlap, the route parameters at the same position
     // have to use the same name:
@@ -190,20 +218,23 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         //   https://support.google.com/webmasters/answer/183668?hl=en
         .route(
             ROBOTS_TXT_PATH,
-            get_static(metrics, |State(config): State<Arc<Config>>| async move {
-                if config.disallow_search_engines {
-                    (
-                        Extension(CachePolicy::ForeverInCdn(
-                            SURROGATE_KEY_DOCSRS_STATIC.into(),
-                        )),
-                        TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
-                        ROBOTS_TXT_DISALLOW_ALL,
-                    )
-                        .into_response()
-                } else {
-                    cached_static_redirect("robots.txt").into_response()
-                }
-            }),
+            get_static(
+                metrics,
+                |State(config): State<Arc<Config>>, host: RequestedHost| async move {
+                    if config.disallow_search_engines {
+                        (
+                            Extension(CachePolicy::ForeverInCdn(
+                                SURROGATE_KEY_DOCSRS_STATIC.into(),
+                            )),
+                            TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
+                            ROBOTS_TXT_DISALLOW_ALL,
+                        )
+                            .into_response()
+                    } else {
+                        cached_static_redirect(&host, "robots.txt").into_response()
+                    }
+                },
+            ),
         )
         .route(
             LLMS_TXT_PATH,
@@ -223,7 +254,9 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         )
         .route(
             "/favicon.ico",
-            get_static(metrics, || async { cached_static_redirect("favicon.ico") }),
+            get_static(metrics, |host: RequestedHost| async move {
+                cached_static_redirect(&host, "favicon.ico")
+            }),
         )
         // `.nest` with fallbacks is currently broken, `.nest_service works
         // https://github.com/tokio-rs/axum/issues/3138
@@ -250,8 +283,8 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         )
         .route(
             "/opensearch.xml",
-            get_static(metrics, || async {
-                cached_static_redirect("opensearch.xml")
+            get_static(metrics, |host: RequestedHost| async move {
+                cached_static_redirect(&host, "opensearch.xml")
             }),
         )
         .route_with_tsr(
@@ -361,7 +394,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
                     .allow_origin(Any)
                     .allow_methods([Method::GET])
                     .allow_headers(Any)
-                    .max_age(Duration::from_secs(24 * 60 * 60))
+                    .max_age(*Duration::from_days(1))
                     // the response is the same for every origin, don't split the CDN cache.
                     .vary([]),
             ),
@@ -388,28 +421,33 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         )
         .route(
             "/crate/{name}/{version}/menus/platforms/{target}/",
-            get_internal(metrics, crate_details::get_all_platforms),
+            get_internal(metrics, crate_details::get_all_platforms).layer(crate_subdomains_cors()),
         )
         .route(
             "/crate/{name}/{version}/menus/platforms/{target}/{*path}",
-            get_internal(metrics, crate_details::get_all_platforms),
+            get_internal(metrics, crate_details::get_all_platforms).layer(crate_subdomains_cors()),
         )
         .route(
             "/crate/{name}/{version}/menus/platforms/",
-            get_internal(metrics, crate_details::get_all_platforms_root),
+            get_internal(metrics, crate_details::get_all_platforms_root)
+                .layer(crate_subdomains_cors()),
         )
         .route(
             "/crate/{name}/{version}/menus/details/{*path}",
-            get_internal(metrics, crate_details::get_crate_details_menu),
+            get_internal(metrics, crate_details::get_crate_details_menu)
+                .layer(crate_subdomains_cors()),
         )
-        .route("/-/partial/alerts/", get_internal(metrics, status::alerts))
+        .route(
+            "/-/partial/alerts/",
+            get_internal(metrics, status::alerts).layer(crate_subdomains_cors()),
+        )
         .route(
             "/-/partial/abnormalities/",
-            get_internal(metrics, status::abnormalities),
+            get_internal(metrics, status::abnormalities).layer(crate_subdomains_cors()),
         )
         .route(
             "/-/partial/crate-warnings/{name}/{version}/",
-            get_internal(metrics, status::crate_warnings),
+            get_internal(metrics, status::crate_warnings).layer(crate_subdomains_cors()),
         )
         .route(
             "/-/rustdoc.static/{*path}",
@@ -417,17 +455,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         )
         .route(
             "/-/storage-change-detection.html",
-            get_internal(metrics, || async {
-                #[derive(Template)]
-                #[template(path = "storage-change-detection.html")]
-                #[derive(Debug, Clone)]
-                struct StorageChangeDetection;
-                crate::impl_axum_webpage!(
-                    StorageChangeDetection,
-                    cache_policy = |_| CachePolicy::ForeverInCdnAndBrowser,
-                );
-                StorageChangeDetection
-            }),
+            get_internal(metrics, || async { StorageChangeDetection }),
         )
         .route_with_tsr(
             "/crate/{name}/{version}/download",
@@ -520,7 +548,7 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         .fallback(fallback))
 }
 
-async fn fallback() -> impl IntoResponse {
+pub(crate) async fn fallback() -> impl IntoResponse {
     AxumNope::ResourceNotFound
 }
 

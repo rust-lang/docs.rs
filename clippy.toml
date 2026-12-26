@@ -30,3 +30,7 @@ reason = "use our own custom docs_rs_types::Version so you can use it with sqlx"
 path = "axum_extra::headers::IfNoneMatch"
 reason = "use our own custom docs_rs_headers::IfNoneMatch for sane behaviour with missing headers"
 
+
+[[disallowed-types]]
+path = "axum_extra::headers::Origin"
+reason = "use our own custom docs_rs_headers::Origin, it can be parsed from a string"

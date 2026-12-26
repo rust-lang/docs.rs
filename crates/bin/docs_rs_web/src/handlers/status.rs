@@ -171,15 +171,18 @@ mod tests {
         },
     };
     use anyhow::Result;
+    use axum_extra::headers::{AccessControlAllowOrigin, HeaderMapExt as _, Vary};
     use docs_rs_config::AppConfig as _;
     use docs_rs_database::service_config::{Abnormality, Alert, ConfigName, set_config};
+    use docs_rs_headers::{Origin, X_FORWARDED_HOST};
     use docs_rs_rustsec::{RustsecClient, testing};
     use docs_rs_std_replacements::testing::{StdReplacementMockServer, std_replacement};
     use docs_rs_types::{KrateName, testing::V1};
     use docs_rs_uri::EscapedURI;
-    use http::StatusCode;
+    use http::{StatusCode, header::ORIGIN};
     use kuchikiki::traits::TendrilSink;
     use std::{str::FromStr, sync::Arc};
+    use test_case::test_case;
 
     const OWNED_ALLOC: KrateName = KrateName::from_static("owned-alloc");
 
@@ -209,10 +212,16 @@ mod tests {
         let html = env
             .web_app()
             .await
-            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
-            .await?
-            .text()
+            .get_with_headers("/-/partial/crate-warnings/owned-alloc/1.0.0/", |h| {
+                h.typed_insert("https://owned-alloc.docs.rs".parse::<Origin>().unwrap());
+            })
             .await?;
+        assert_eq!(html.status(), StatusCode::OK);
+        assert_eq!(
+            html.headers().typed_get(),
+            AccessControlAllowOrigin::try_from("https://owned-alloc.docs.rs").ok()
+        );
+        let html = html.text().await?;
 
         let page = kuchikiki::parse_html().one(format!("<ul>{html}</ul>"));
         let labels: Vec<_> = page
@@ -413,15 +422,14 @@ mod tests {
     async fn alerts_partial_is_empty_without_alert() -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
-        let html = web
+        let response = web
             .assert_success_cached(
                 "/-/partial/alerts/",
                 CachePolicy::LongerInCdnAndBrowser,
                 env.config(),
             )
-            .await?
-            .text()
             .await?;
+        let html = response.text().await?;
 
         assert!(html.trim().is_empty());
         Ok(())
@@ -507,8 +515,43 @@ mod tests {
             .next()
             .expect("missing abnormality");
 
-        assert_eq!(alert.attributes.borrow().get("href"), Some("/-/status/"));
+        assert_eq!(
+            alert.attributes.borrow().get("href"),
+            Some("https://docs.rs/-/status/")
+        );
         assert!(alert.text_contents().trim().is_empty());
+        Ok(())
+    }
+
+    #[test_case("/-/partial/alerts/", "https://krate.docs.rs", true; "alerts")]
+    #[test_case("/-/partial/abnormalities/", "https://krate.docs.rs", true; "abnormalities")]
+    #[test_case("/-/partial/abnormalities/", "http://krate.docs.rs", false; "other scheme")]
+    #[test_case("/-/partial/abnormalities/", "https://docs.rs", false; "apex is same-origin")]
+    #[test_case("/-/partial/abnormalities/", "https://evil.example", false; "foreign origin")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn partials_allow_only_crate_subdomains(
+        path: &str,
+        origin: &'static str,
+        allowed: bool,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env
+            .web_app()
+            .await
+            .get_with_headers(path, |h| {
+                h.typed_insert(origin.parse::<Origin>().unwrap());
+            })
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().typed_get(),
+            allowed.then(|| AccessControlAllowOrigin::try_from(origin).unwrap())
+        );
+        let vary = response.headers().typed_get::<Vary>().unwrap();
+        assert_eq!(
+            vary.iter_strs().collect::<Vec<_>>(),
+            [ORIGIN.as_str(), X_FORWARDED_HOST.as_str()]
+        );
         Ok(())
     }
 
@@ -544,7 +587,10 @@ mod tests {
             .next()
             .expect("missing queue alert");
 
-        assert_eq!(alert.attributes.borrow().get("href"), Some("/-/status/"));
+        assert_eq!(
+            alert.attributes.borrow().get("href"),
+            Some("https://docs.rs/-/status/")
+        );
         assert!(alert.text_contents().trim().is_empty());
         Ok(())
     }
