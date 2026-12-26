@@ -1,1 +1,2 @@
-<link rel="stylesheet" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/vendored.css" media="all" />
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
+<link rel="stylesheet" href="{{ requested_host.build_static_url("vendored.css") }}" media="all" />

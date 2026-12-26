@@ -12,6 +12,8 @@ async function main(argv) {
     if (typeof process.env.DOCSRS_WEB_SERVER_URL !== "undefined") {
         server = process.env.DOCSRS_WEB_SERVER_URL;
     }
+    // crate subdomains are below this host.
+    const apex = new URL(process.env.DOCSRS_APEX_URL ?? "http://localhost:3000");
     let nodeModulePath = "./node_modules";
     if (typeof process.env.NODE_MODULE_PATH !== "undefined") {
         nodeModulePath = process.env.NODE_MODULE_PATH;
@@ -26,6 +28,15 @@ async function main(argv) {
         "--variable",
         "DOC_PATH",
         server,
+        "--variable",
+        "APEX_URL",
+        apex.origin,
+        "--variable",
+        "APEX_PROTOCOL",
+        apex.protocol,
+        "--variable",
+        "APEX_HOST",
+        apex.host,
     ];
     if (filesToTest.length === 0) {
         cmd.push("--test-folder");

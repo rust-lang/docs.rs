@@ -76,7 +76,11 @@ fn download_bench(c: &mut Criterion) {
             .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move {
+            axum::serve(listener, tower::make::Shared::new(app))
+                .await
+                .unwrap()
+        });
 
         (env, format!("http://{addr}"))
     });

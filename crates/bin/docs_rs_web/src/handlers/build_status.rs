@@ -50,6 +50,8 @@ mod tests {
         testing::{AxumResponseTestExt, AxumRouterTestExt, TestEnvironmentExt as _, async_wrapper},
     };
     use axum::{body::Body, http::Request};
+    use axum_extra::headers::{HeaderMapExt as _, Vary};
+    use docs_rs_headers::X_FORWARDED_HOST;
     use docs_rs_types::{KrateName, ReqVersion};
     use reqwest::StatusCode;
     use std::str::FromStr as _;
@@ -238,7 +240,12 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()["access-control-allow-origin"], "*");
             assert_eq!(response.headers()["access-control-allow-headers"], "*");
-            assert!(!response.headers().contains_key("vary"));
+            // the CORS layer must not split the CDN cache by origin.
+            let vary = response.headers().typed_get::<Vary>().unwrap();
+            assert_eq!(
+                vary.iter_strs().collect::<Vec<_>>(),
+                [X_FORWARDED_HOST.as_str()]
+            );
 
             Ok(())
         });
