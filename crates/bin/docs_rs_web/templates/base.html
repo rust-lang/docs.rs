@@ -1,4 +1,5 @@
 {%- import "macros.html" as macros -%}
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
 <!DOCTYPE html>
 <html lang="en">
     <head>
@@ -8,11 +9,11 @@
         {%- block meta -%}{%- endblock meta -%}
 
         {#- Docs.rs styles -#}
-        <link rel="stylesheet" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/vendored.css" media="all" />
-        <link rel="stylesheet" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/style.css" media="all" />
-        <link rel="stylesheet" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/font-awesome.css" media="all" />
+        <link rel="stylesheet" href="{{ requested_host.build_static_url("vendored.css") }}" media="all" />
+        <link rel="stylesheet" href="{{ requested_host.build_static_url("style.css") }}" media="all" />
+        <link rel="stylesheet" href="{{ requested_host.build_static_url("font-awesome.css") }}" media="all" />
 
-        <link rel="search" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/opensearch.xml" type="application/opensearchdescription+xml" title="Docs.rs" />
+        <link rel="search" href="{{ requested_host.build_static_url("opensearch.xml") }}" type="application/opensearchdescription+xml" title="Docs.rs" />
 
         <title>{%- block title -%} Docs.rs {%- endblock title -%}</title>
 
@@ -21,7 +22,7 @@
         <script nonce="{{ csp_nonce }}">{%- include "theme.js" -%}</script>
         {%- block css -%}{%- endblock css -%}
 
-        <script defer type="text/javascript" nonce="{{ csp_nonce }}" src="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/menu.js"></script>
+        <script defer type="text/javascript" nonce="{{ csp_nonce }}" src="{{ requested_host.build_static_url("menu.js") }}"></script>
     </head>
 
     <body class="{% block body_classes %}{% endblock body_classes %}">

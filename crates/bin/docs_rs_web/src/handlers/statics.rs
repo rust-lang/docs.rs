@@ -17,13 +17,16 @@ use axum_extra::{
 };
 use docs_rs_headers::IfNoneMatch;
 use docs_rs_mimes::APPLICATION_OPENSEARCH_XML;
-use http::{StatusCode, Uri};
+use http::{Method, StatusCode, Uri};
 use std::{
     env,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tower_http::services::ServeDir;
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::ServeDir,
+};
 
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
 const STATIC_DIR_NAME: &str = "static";
@@ -199,11 +202,20 @@ pub(crate) fn build_static_router(
             cache_policy,
             set_static_cache_policy,
         ))
+        // crate subdomains load these from the apex, fonts need CORS for that.
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::HEAD])
+                // public files, the same for every origin: don't split the caches.
+                .vary([]),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::host_dispatch::{HostDispatchService, host_dispatch_for_test};
     use crate::{
         cache::SURROGATE_KEY_DOCSRS_STATIC,
         handlers::apply_middleware,
@@ -213,15 +225,10 @@ mod tests {
             async_wrapper,
         },
     };
-    use axum::{Router, body::Body};
     use docs_rs_headers::compute_etag;
-    use http::{
-        HeaderMap,
-        header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG},
-    };
+    use http::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG};
     use std::{fs, sync::Arc};
     use test_case::test_case;
-    use tower::ServiceExt as _;
 
     fn content_length(resp: &Response) -> u64 {
         resp.headers()
@@ -237,15 +244,9 @@ mod tests {
         resp.headers().typed_get().unwrap()
     }
 
-    async fn test_conditional_get(web: &Router, path: &str) -> anyhow::Result<()> {
-        fn req(path: &str, f: impl FnOnce(&mut HeaderMap)) -> Request {
-            let mut builder = Request::builder().uri(path);
-            f(builder.headers_mut().unwrap());
-            builder.body(Body::empty()).unwrap()
-        }
-
+    async fn test_conditional_get(web: &impl AxumRouterTestExt, path: &str) -> anyhow::Result<()> {
         // original request = 200
-        let resp = web.clone().oneshot(req(path, |_| {})).await?;
+        let resp = web.get(path).await?;
 
         assert_eq!(resp.status(), StatusCode::OK);
         let etag = etag(&resp);
@@ -255,8 +256,7 @@ mod tests {
             let if_none_match: IfNoneMatch = etag.into();
 
             let cached_response = web
-                .clone()
-                .oneshot(req(path, |h| h.typed_insert(if_none_match)))
+                .get_with_headers(path, |h| h.typed_insert(if_none_match))
                 .await?;
 
             assert_eq!(cached_response.status(), StatusCode::NOT_MODIFIED);
@@ -275,8 +275,7 @@ mod tests {
                 .into();
 
             let uncached_response = web
-                .clone()
-                .oneshot(req(path, |h| h.typed_insert(other_if_none_match)))
+                .get_with_headers(path, |h| h.typed_insert(other_if_none_match))
                 .await?;
 
             assert_eq!(uncached_response.status(), StatusCode::OK);
@@ -473,14 +472,17 @@ mod tests {
         let env = TestEnvironment::new().await?;
 
         /// build a small axum app with middleware, but just with the static router only.
-        async fn build_static_app(env: &TestEnvironment, root: impl AsRef<Path>) -> Result<Router> {
+        async fn build_static_app(
+            env: &TestEnvironment,
+            root: impl AsRef<Path>,
+        ) -> Result<HostDispatchService> {
             let template_data = Arc::new(TemplateData::new(1).unwrap());
             let state = crate::state::AppState::new(
                 env.config().clone(),
                 env.context().clone(),
                 template_data,
             )?;
-            Ok(apply_middleware(
+            Ok(host_dispatch_for_test(apply_middleware(
                 build_static_router(
                     root,
                     state.metrics(),
@@ -488,7 +490,7 @@ mod tests {
                 )
                 .with_state(()),
                 state,
-            ))
+            )))
         }
 
         const PATH: &str = "/menu.js";

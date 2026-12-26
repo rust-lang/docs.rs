@@ -5,9 +5,26 @@ mod test_env;
 pub(crate) use axum_helpers::{AxumResponseTestExt, AxumRouterTestExt, assert_cache_headers_eq};
 pub(crate) use test_env::{TestEnvironment, TestEnvironmentExt};
 
+use crate::routes::host_dispatch::host_dispatch_for_test;
+use anyhow::Context as _;
+use axum::{Extension, Router, extract::FromRequestParts, routing::get};
+use axum_extra::headers::HeaderMapExt as _;
+use docs_rs_headers::{
+    Host,
+    testing::{APEX_HOST, SUBDOMAIN_HOST},
+};
+use http::HeaderMap;
 use kuchikiki::traits::TendrilSink as _;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use tokio::runtime;
+
+pub(crate) fn on_apex(headers: &mut HeaderMap) {
+    headers.typed_insert(Host::from(APEX_HOST));
+}
+
+pub(crate) fn on_subdomain(headers: &mut HeaderMap) {
+    headers.typed_insert(Host::from(SUBDOMAIN_HOST));
+}
 
 /// legacy async wrapper, too much `.expect`.
 /// Use `tokio::test`.
@@ -28,6 +45,32 @@ where
     );
 
     runtime.block_on(f(env.clone())).expect("test failed");
+}
+
+/// Requests `path` with `headers` through the host dispatch, and returns the `T` extracted
+/// on `route`.
+pub(crate) async fn extract<T>(
+    route: &str,
+    path: &str,
+    headers: impl FnOnce(&mut HeaderMap),
+) -> anyhow::Result<T>
+where
+    T: FromRequestParts<()> + Send + Sync + 'static,
+{
+    // the handler hands the value back in the response extensions, which have to be `Clone`.
+    let app = host_dispatch_for_test(Router::new().route(
+        route,
+        get(|value: T| async move { Extension(Arc::new(value)) }),
+    ));
+    let mut response = app
+        .get_with_headers(path, headers)
+        .await?
+        .error_for_status()?;
+    response
+        .extensions_mut()
+        .remove::<Arc<T>>()
+        .and_then(Arc::into_inner)
+        .context("no extracted value in the response")
 }
 
 /// Fetch a rustdoc page, then the lazy-loaded crate dropdown it points to.

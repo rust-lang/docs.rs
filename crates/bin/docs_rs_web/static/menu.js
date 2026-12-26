@@ -379,7 +379,7 @@
         }
 
         try {
-            const response = await fetch("/-/partial/alerts/");
+            const response = await fetch(alerts.dataset.url);
             alerts.innerHTML = await response.text();
             const alertCheckbox = document.getElementById("docsrs-alert-input");
             if (alertCheckbox) {
@@ -405,7 +405,7 @@
         }
 
         try {
-            const response = await fetch("/-/partial/abnormalities/");
+            const response = await fetch(abnormalities.dataset.url);
             abnormalities.innerHTML = await response.text();
             abnormalities.classList.remove("hidden");
         } catch (ex) {

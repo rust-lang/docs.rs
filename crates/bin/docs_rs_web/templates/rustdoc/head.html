@@ -1,9 +1,10 @@
 {%- import "macros.html" as macros -%}
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
 {%- if let Some(css_file) = rustdoc_css_file -%}
-    <link rel="stylesheet" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/{{css_file}}" media="all" />
+    <link rel="stylesheet" href="{{ requested_host.build_static_url(css_file) }}" media="all" />
 {%- endif -%}
-<link rel="stylesheet" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/font-awesome.css" media="all" />
+<link rel="stylesheet" href="{{ requested_host.build_static_url("font-awesome.css") }}" media="all" />
 
-<link rel="search" href="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/opensearch.xml" type="application/opensearchdescription+xml" title="Docs.rs" />
+<link rel="search" href="{{ requested_host.build_static_url("opensearch.xml") }}" type="application/opensearchdescription+xml" title="Docs.rs" />
 
 <script type="text/javascript">{%- include "theme.js" -%}</script>
