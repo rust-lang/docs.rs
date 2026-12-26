@@ -1,4 +1,7 @@
-use crate::config::Config;
+use crate::{
+    config::{ApexUrl, Config},
+    extractors::RequestedHost,
+};
 use axum::{
     extract::{Request as AxumHttpRequest, State},
     middleware::Next,
@@ -19,6 +22,9 @@ pub(crate) struct Csp {
     nonce: String,
     suppress: AtomicBool,
     frame_origins: Mutex<BTreeSet<String>>,
+    /// Set on crate subdomains: our own pages there load styles,
+    /// fonts & partials from the apex.
+    apex_origin: Option<ApexUrl>,
 }
 
 impl Csp {
@@ -32,6 +38,7 @@ impl Csp {
             nonce: b64.encode(random),
             suppress: AtomicBool::new(false),
             frame_origins: Mutex::new(BTreeSet::new()),
+            apex_origin: None,
         }
     }
 
@@ -71,8 +78,17 @@ impl Csp {
         // Images from other HTTPS origins are also temporary allowed until issue #66 is fixed.
         result.push_str("; img-src 'self' https:");
 
+        let apex_origin = self
+            .apex_origin
+            .as_deref()
+            .map(|url| format!(" {}", url.origin().ascii_serialization()))
+            .unwrap_or_default();
+
+        // only needed for a local `http://` apex, `https:` is already allowed above.
+        result.push_str(&apex_origin);
+
         match content_type {
-            ContentType::Html => self.render_html(&mut result),
+            ContentType::Html => self.render_html(&mut result, &apex_origin),
             ContentType::Svg => self.render_svg(&mut result),
             ContentType::Other => {}
         }
@@ -80,7 +96,7 @@ impl Csp {
         Some(result)
     }
 
-    fn render_html(&self, result: &mut String) {
+    fn render_html(&self, result: &mut String, apex_origin: &str) {
         {
             let origins = self.frame_origins.lock().unwrap();
             if !origins.is_empty() {
@@ -92,13 +108,13 @@ impl Csp {
         };
 
         // Allow loading any CSS file from the current origin.
-        result.push_str("; style-src 'self'");
+        write!(result, "; style-src 'self'{apex_origin}").unwrap();
 
         // Allow loading any font from the current origin.
-        result.push_str("; font-src 'self'");
+        write!(result, "; font-src 'self'{apex_origin}").unwrap();
 
         // Allow XHR.
-        result.push_str("; connect-src 'self'");
+        write!(result, "; connect-src 'self'{apex_origin}").unwrap();
 
         // Only allow scripts with the random nonce attached to them.
         //
@@ -125,12 +141,27 @@ enum ContentType {
 
 pub(crate) async fn csp_middleware(
     State(config): State<Arc<Config>>,
+    requested_host: RequestedHost,
     mut req: AxumHttpRequest,
     next: Next,
 ) -> AxumResponse {
     let csp_report_only = config.csp_report_only;
 
-    let csp = Arc::new(Csp::new());
+    let mut csp = Csp::new();
+
+    // When a request comes via crate subdomain, there are
+    // some assets (images / JS / CSS) that we do access via
+    // apex domain, not the subdomain.
+    //
+    // This has to be mentioned in the CSP policy.
+    csp.apex_origin = requested_host
+        .subdomain()
+        .is_some()
+        .then(|| requested_host.apex_domain())
+        .flatten()
+        .cloned();
+
+    let csp = Arc::new(csp);
     req.extensions_mut().insert(csp.clone());
 
     let mut response = next.run(req).await;

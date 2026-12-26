@@ -1,0 +1,21 @@
+// Crate subdomains serve rustdoc, everything else stays on the apex.
+go-to: |APEX_PROTOCOL| + "//sysinfo." + |APEX_HOST| + "/0.23.5/sysinfo/"
+
+// Site-wide alerts are fetched cross-origin from the apex.
+wait-for: "#alerts:not(.hidden) #docsrs-alert"
+assert-text: ("#docsrs-alert .alert-text", "Scheduled maintenance")
+
+// Apex pages are linked with an absolute URL.
+assert-attribute: ("#nav-search-form", {"action": |APEX_URL| + "/releases/search"})
+
+// The crate menu is lazy-loaded from the subdomain.
+click: "#nav-search-form .crate-dropdown"
+wait-for: ".package-details-menu #topbar-owners"
+
+// With few targets the platform list is part of the page, its links stay on the subdomain.
+click: "a[aria-label='Platform']"
+wait-for: "#platforms a:not(.current)"
+assert-attribute: ("#platforms a:not(.current)", {"href": "/crate/0.23.5/target-redirect/"}, STARTS_WITH)
+click: "#platforms a:not(.current)"
+wait-for-document-property: ({"URL": |APEX_PROTOCOL| + "//sysinfo." + |APEX_HOST| + "/0.23.5/"}, STARTS_WITH)
+assert-document-property-false: ({"URL": "target-redirect"}, CONTAINS)

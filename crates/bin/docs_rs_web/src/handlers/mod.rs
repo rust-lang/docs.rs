@@ -14,12 +14,18 @@ pub(crate) mod source;
 pub(crate) mod statics;
 pub(crate) mod status;
 
-use crate::Config;
+use crate::cache::CachePolicy;
 use crate::middleware::csp;
 use crate::page::{self, TemplateData};
 use crate::state::AppState;
-use crate::{cache, routes, routes::LLMS_TXT_PATH};
+use crate::{Config, impl_axum_webpage};
+use crate::{
+    cache, routes,
+    routes::LLMS_TXT_PATH,
+    routes::host_dispatch::{HostDispatchService, host_dispatch},
+};
 use anyhow::{Context as _, Error, Result, anyhow, bail};
+use askama::Template;
 use axum::{
     Router as AxumRouter,
     extract::{MatchedPath, Request as AxumRequest},
@@ -137,11 +143,6 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                 .layer(sentry_tower::NewSentryLayer::new_from_top())
                 .layer(sentry_tower::SentryHttpLayer::new())
                 .layer(middleware::from_fn(set_route_header))
-                .layer(SetResponseHeaderLayer::appending(
-                    LINK,
-                    HeaderValue::from_str(&format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#))
-                        .expect("valid header value"),
-                ))
                 .layer(CatchPanicLayer::new())
                 .layer(option_layer(
                     config
@@ -171,12 +172,25 @@ pub(crate) async fn build_axum_app(
     config: Arc<Config>,
     context: Arc<Context>,
     template_data: Arc<TemplateData>,
-) -> Result<AxumRouter, Error> {
+) -> Result<HostDispatchService, Error> {
+    let apex_url = config.apex_url.clone();
     let state = AppState::new(config, context, template_data)?;
-    Ok(apply_middleware(
-        routes::build_axum_routes(state.metrics())?,
+    let main_router = apply_middleware(
+        routes::main::build_main_axum_routes(state.metrics())?,
+        state.clone(),
+    )
+    // only the apex domain serves `llms.txt`
+    .layer(SetResponseHeaderLayer::appending(
+        LINK,
+        HeaderValue::from_str(&format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#))
+            .expect("valid header value"),
+    ));
+    let subdomain_router = apply_middleware(
+        routes::subdomain::build_subdomain_axum_routes(state.metrics())?,
         state,
-    ))
+    );
+
+    Ok(host_dispatch(main_router, subdomain_router, apex_url))
 }
 
 /// Run the web server until `shutdown` is cancelled, then shut down gracefully.
@@ -194,9 +208,7 @@ pub async fn run_web_server(
 
     let axum_addr = addr.unwrap_or(DEFAULT_BIND);
 
-    let app = build_axum_app(config, context, template_data)
-        .await?
-        .into_make_service();
+    let app = tower::make::Shared::new(build_axum_app(config, context, template_data).await?);
     // The inherited listener takes precedence over the configured bind address.
     let mut listenfd = listenfd::ListenFd::from_env();
     if listenfd.len() > 1 {
@@ -272,6 +284,16 @@ where
     Ok(resp)
 }
 
+#[derive(Template)]
+#[template(path = "storage-change-detection.html")]
+#[derive(Debug, Clone)]
+pub(crate) struct StorageChangeDetection;
+
+impl_axum_webpage!(
+    StorageChangeDetection,
+    cache_policy = |_| CachePolicy::ForeverInCdnAndBrowser,
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,7 +317,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn clipboard_is_present_for_path(path: &str, web: &axum::Router) -> bool {
+    async fn clipboard_is_present_for_path(path: &str, web: &impl AxumRouterTestExt) -> bool {
         let data = web.get(path).await.unwrap().text().await.unwrap();
         let node = kuchikiki::parse_html().one(data);
         node.select("#clipboard").unwrap().count() == 1
@@ -427,7 +449,7 @@ mod tests {
     #[test]
     fn standard_library_redirects() {
         async fn assert_external_redirect_success(
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
             path: &str,
             expected_target: &str,
         ) -> Result<()> {

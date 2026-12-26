@@ -1,3 +1,4 @@
-<script async src="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/menu.js"></script>
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
+<script async src="{{ requested_host.build_static_url("menu.js") }}"></script>
 {# see comment in ../storage-change-detection.html for details #}
 <iframe src="/-/storage-change-detection.html" width="0" height="0" style="display: none"></iframe>
