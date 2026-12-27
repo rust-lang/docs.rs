@@ -1,6 +1,16 @@
 {% extends "base.html" %}
 {%- import "releases/header.html" as release_macros -%}
 
+{%- macro queued_crate_link(krate) -%}
+    {%- if krate.release_id.is_some() -%}
+        {%- set params = RustdocParams::new(krate.name).with_req_version(krate.version) -%}
+        <a href="{{ params.builds_url() }}">{{ krate.name }} {{ krate.version }}</a>
+    {%- else -%}
+        {#- our own pages would be a 404 before the first build -#}
+        <a href="https://crates.io/crates/{{ krate.name }}/{{ krate.version }}">{{ krate.name }} {{ krate.version }}</a>
+    {%- endif -%}
+{%- endmacro queued_crate_link -%}
+
 {%- block title -%}Queue - Docs.rs{%- endblock title -%}
 
 {%- block header -%}
@@ -86,9 +96,7 @@ centered
                             <ol class="queue-list" start="{{ group.start }}">
                                 {% for crate_item in group.crates -%}
                                     <li>
-                                        <a href="https://crates.io/crates/{{ crate_item.name }}/{{ crate_item.version }}">
-                                            {{- crate_item.name }} {{ crate_item.version -}}
-                                        </a>
+                                        {% call queued_crate_link(krate=crate_item) %}{% endcall %}
                                     </li>
                                 {%- endfor %}
                             </ol>
@@ -118,9 +126,7 @@ centered
                         <ol class="rebuild-queue-list" start="{{ rebuild_queue_start }}">
                             {% for crate_item in rebuild_queue -%}
                                 <li>
-                                    <a href="https://crates.io/crates/{{ crate_item.name }}/{{ crate_item.version }}">
-                                        {{- crate_item.name }} {{ crate_item.version -}}
-                                    </a>
+                                    {% call queued_crate_link(krate=crate_item) %}{% endcall %}
                                 </li>
                             {%- endfor %}
                         </ol>

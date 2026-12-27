@@ -5,7 +5,7 @@ use docs_rs_database::{
     service_config::{Abnormality, ConfigName, get_config, set_config},
 };
 use docs_rs_opentelemetry::AnyMeterProvider;
-use docs_rs_types::{KrateName, NullableTimestamp, Priority, Version};
+use docs_rs_types::{KrateName, NullableTimestamp, Priority, ReleaseId, Version};
 use docs_rs_uri::EscapedURI;
 use futures_util::TryStreamExt as _;
 use std::{collections::HashMap, sync::Arc};
@@ -176,7 +176,13 @@ impl AsyncBuildQueue {
                 version as "version: Version",
                 priority as "priority: Priority",
                 attempt,
-                enqueued_at as "enqueued_at!: NullableTimestamp"
+                enqueued_at as "enqueued_at!: NullableTimestamp",
+                (
+                    SELECT releases.id
+                    FROM releases
+                    INNER JOIN crates ON crates.id = releases.crate_id
+                    WHERE crates.name = queue.name AND releases.version = queue.version
+                ) AS "release_id?: ReleaseId"
              FROM queue
              ORDER BY priority ASC, attempt ASC, id ASC"#,
         )
