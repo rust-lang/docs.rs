@@ -41,6 +41,10 @@ pub struct Config {
     #[builder(default = 200i64)]
     pub(crate) release_lists_max_page: i64,
 
+    /// Ask search engines to stay away from the whole site, for non-production environments.
+    #[builder(default)]
+    pub(crate) disallow_search_engines: bool,
+
     // Content Security Policy
     #[builder(default)]
     pub(crate) csp_report_only: bool,
@@ -85,6 +89,7 @@ impl<S: State> ConfigBuilder<S> {
             .maybe_report_request_timeouts(maybe_env("DOCSRS_REPORT_REQUEST_TIMEOUTS")?)
             .maybe_random_crate_search_view_size(maybe_env("DOCSRS_RANDOM_CRATE_SEARCH_VIEW_SIZE")?)
             .maybe_release_lists_max_page(maybe_env("DOCSRS_RELEASE_LISTS_MAX_PAGE")?)
+            .maybe_disallow_search_engines(maybe_env("DOCSRS_DISALLOW_SEARCH_ENGINES")?)
             .maybe_csp_report_only(maybe_env("DOCSRS_CSP_REPORT_ONLY")?)
             .maybe_cache_control_stale_while_revalidate(maybe_env(
                 "CACHE_CONTROL_STALE_WHILE_REVALIDATE",
