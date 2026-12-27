@@ -100,37 +100,37 @@ backend = "cargo:sqlx-cli"
 specifiers = ["0.9.1"]
 
 [[tools.deno]]
-version = "2.9.9"
+version = "2.9.10"
 backend = "core:deno"
-specifiers = ["2.9.9"]
+specifiers = ["2.9.10"]
 
 [tools.deno."platforms.linux-arm64"]
-checksum = "sha256:30dea419548c4eb5c361b4fe4476332f65a8213518af757a316d1e902b413f44"
-url = "https://dl.deno.land/release/v2.9.9/deno-aarch64-unknown-linux-gnu.zip"
+checksum = "sha256:7db6b9499516daa42aab31c1ae5fefe95f091721b1fd664a89b8917ae25fb9a4"
+url = "https://dl.deno.land/release/v2.9.10/deno-aarch64-unknown-linux-gnu.zip"
 
 [tools.deno."platforms.linux-arm64-musl"]
-checksum = "sha256:30dea419548c4eb5c361b4fe4476332f65a8213518af757a316d1e902b413f44"
-url = "https://dl.deno.land/release/v2.9.9/deno-aarch64-unknown-linux-gnu.zip"
+checksum = "sha256:7db6b9499516daa42aab31c1ae5fefe95f091721b1fd664a89b8917ae25fb9a4"
+url = "https://dl.deno.land/release/v2.9.10/deno-aarch64-unknown-linux-gnu.zip"
 
 [tools.deno."platforms.linux-x64"]
-checksum = "sha256:96da89ab0779d69b8448930e5ec04b0313577a0efc6a7ed401e3fb01c5e8cf15"
-url = "https://dl.deno.land/release/v2.9.9/deno-x86_64-unknown-linux-gnu.zip"
+checksum = "sha256:8e107a598f66d9d48f1999265db7a6e9fc4f3454c30a1a0fe5e02b7ea46f2cd4"
+url = "https://dl.deno.land/release/v2.9.10/deno-x86_64-unknown-linux-gnu.zip"
 
 [tools.deno."platforms.linux-x64-musl"]
-checksum = "sha256:96da89ab0779d69b8448930e5ec04b0313577a0efc6a7ed401e3fb01c5e8cf15"
-url = "https://dl.deno.land/release/v2.9.9/deno-x86_64-unknown-linux-gnu.zip"
+checksum = "sha256:8e107a598f66d9d48f1999265db7a6e9fc4f3454c30a1a0fe5e02b7ea46f2cd4"
+url = "https://dl.deno.land/release/v2.9.10/deno-x86_64-unknown-linux-gnu.zip"
 
 [tools.deno."platforms.macos-arm64"]
-checksum = "sha256:f8ef0f6142abfdfed75eecd5fab7acc6a324ab3424a85c8b38dd4ad877dc7371"
-url = "https://dl.deno.land/release/v2.9.9/deno-aarch64-apple-darwin.zip"
+checksum = "sha256:f7fde3590b5f576a51e938fa02aa4dd84765f7056afe5dd525531715f048cd6f"
+url = "https://dl.deno.land/release/v2.9.10/deno-aarch64-apple-darwin.zip"
 
 [tools.deno."platforms.macos-x64"]
-checksum = "sha256:33b6169c2a0a91ab5a95e94a26e000054f5ae0a1574ee8093a827698ada4a703"
-url = "https://dl.deno.land/release/v2.9.9/deno-x86_64-apple-darwin.zip"
+checksum = "sha256:cee473d4b6f2f5ea2b75923805733ffeaabc30d93e59d7cbf6db26f835d33f97"
+url = "https://dl.deno.land/release/v2.9.10/deno-x86_64-apple-darwin.zip"
 
 [tools.deno."platforms.windows-x64"]
-checksum = "sha256:77e69aa3c94aa3f7dd2e0ffdf49257033a55e2492143e261d184450c8188f54e"
-url = "https://dl.deno.land/release/v2.9.9/deno-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:f1b2c14a48f1c4ff949c35068342bc9a001bc7a05e6b2adfed2fe8ddcdd62b1f"
+url = "https://dl.deno.land/release/v2.9.10/deno-x86_64-pc-windows-msvc.zip"
 
 [[tools.fd]]
 version = "10.5.2"
