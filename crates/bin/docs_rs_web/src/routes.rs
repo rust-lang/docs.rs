@@ -1,4 +1,5 @@
 use crate::{
+    Config,
     cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
     error::AxumNope,
     extractors::Path,
@@ -29,6 +30,9 @@ use tracing::{debug, instrument};
 
 pub(crate) const LLMS_TXT_PATH: &str = "/llms.txt";
 const LLMS_TXT: &str = include_str!("../templates/core/llms.md");
+
+const ROBOTS_TXT_PATH: &str = "/robots.txt";
+const ROBOTS_TXT_DISALLOW_ALL: &str = "User-agent: *\nDisallow: /\n";
 
 const INTERNAL_PREFIXES: &[&str] = &["-", "about", "crate", "releases", "sitemap.xml"];
 
@@ -185,8 +189,21 @@ pub(crate) fn build_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRouter<
         //   https://developers.google.com/search/reference/robots_txt#handling-http-result-codes
         //   https://support.google.com/webmasters/answer/183668?hl=en
         .route(
-            "/robots.txt",
-            get_static(metrics, || async { cached_static_redirect("robots.txt") }),
+            ROBOTS_TXT_PATH,
+            get_static(metrics, |State(config): State<Arc<Config>>| async move {
+                if config.disallow_search_engines {
+                    (
+                        Extension(CachePolicy::ForeverInCdn(
+                            SURROGATE_KEY_DOCSRS_STATIC.into(),
+                        )),
+                        TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
+                        ROBOTS_TXT_DISALLOW_ALL,
+                    )
+                        .into_response()
+                } else {
+                    cached_static_redirect("robots.txt").into_response()
+                }
+            }),
         )
         .route(
             LLMS_TXT_PATH,
@@ -509,20 +526,23 @@ async fn fallback() -> impl IntoResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::LLMS_TXT_PATH;
+    use super::{LLMS_TXT_PATH, ROBOTS_TXT_DISALLOW_ALL, ROBOTS_TXT_PATH};
+    use crate::Config;
     use crate::cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC};
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
     };
     use anyhow::Result;
+    use axum_extra::headers::ContentType;
+    use docs_rs_headers::{HeaderMapExt as _, X_ROBOTS_TAG};
     use reqwest::StatusCode;
     use test_case::test_case;
 
     // These are "well-known" resources that will be requested from the root, but support
     // redirection
     #[test_case("/favicon.ico", "/-/static/favicon.ico")]
-    #[test_case("/robots.txt", "/-/static/robots.txt")]
+    #[test_case(ROBOTS_TXT_PATH, "/-/static/robots.txt")]
     // This has previously been served with a url pointing to the root, it may be
     // plausible to remove the redirects in the future, but for now we need to keep serving
     // it.
@@ -548,6 +568,39 @@ mod tests {
             .await?;
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disallow_search_engines() -> Result<()> {
+        let config = Config::builder()
+            .test_config()?
+            .disallow_search_engines(true)
+            .build();
+        let env = TestEnvironment::builder().config(config).build().await?;
+        let web = env.web_app().await;
+
+        for path in ["/", "/-/static/style.css", "/crate/does-not-exist"] {
+            let response = web.get(path).await?;
+            assert_eq!(
+                response.headers().get(&X_ROBOTS_TAG).unwrap(),
+                "noindex",
+                "{path}"
+            );
+        }
+
+        let response = web
+            .assert_success_cached(
+                ROBOTS_TXT_PATH,
+                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                env.config(),
+            )
+            .await?;
+        assert_eq!(
+            response.headers().typed_get::<ContentType>().unwrap(),
+            ContentType::from(mime::TEXT_PLAIN_UTF_8)
+        );
+        assert_eq!(response.text().await?, ROBOTS_TXT_DISALLOW_ALL);
         Ok(())
     }
 

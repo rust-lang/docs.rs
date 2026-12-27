@@ -30,6 +30,7 @@ use axum::{
 };
 use axum_extra::middleware::option_layer;
 use docs_rs_context::Context;
+use docs_rs_headers::X_ROBOTS_TAG;
 use sentry::integrations::tower as sentry_tower;
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -141,6 +142,12 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                     LINK,
                     HeaderValue::from_str(&format!(r#"<{LLMS_TXT_PATH}>; rel="describedby""#))
                         .expect("valid header value"),
+                ))
+                .layer(SetResponseHeaderLayer::overriding(
+                    X_ROBOTS_TAG.clone(),
+                    config
+                        .disallow_search_engines
+                        .then_some(HeaderValue::from_static("noindex")),
                 ))
                 .layer(CatchPanicLayer::new())
                 .layer(option_layer(
