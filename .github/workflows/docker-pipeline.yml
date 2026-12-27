@@ -97,7 +97,7 @@ jobs:
 
       - name: Run release commands
         if: inputs.cluster != ''
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v2.6.4
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2.6.5
         with:
           task-definition: release-task-definition.json
           cluster: ${{ inputs.cluster }}

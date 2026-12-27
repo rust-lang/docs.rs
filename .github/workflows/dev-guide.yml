@@ -22,9 +22,9 @@ jobs:
         run: rustup update stable && rustup default stable
 
       - name: Install development tools
-        uses: jdx/mise-action@v5.6.2
+        uses: jdx/mise-action@v5.7.1
         with:
-          version: 2026.12.14
+          version: 2026.12.20
           install_args: >-
             --jobs=1 just cargo:mdbook cargo:mdbook-linkcheck2
             cargo:mdbook-mermaid
