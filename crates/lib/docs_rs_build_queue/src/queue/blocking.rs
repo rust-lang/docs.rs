@@ -1,6 +1,6 @@
 use crate::{AsyncBuildQueue, QueuedCrate, types::BuildPackageSummary};
 use anyhow::Result;
-use docs_rs_types::{Duration, KrateName, NullableTimestamp, Priority, Version};
+use docs_rs_types::{Duration, KrateName, NullableTimestamp, Priority, ReleaseId, Version};
 use docs_rs_utils::Handle;
 use jiff::Timestamp;
 use sqlx::Connection as _;
@@ -102,7 +102,13 @@ impl BuildQueue {
                     version as "version: Version",
                     priority as "priority: Priority",
                     attempt,
-                    enqueued_at as "enqueued_at!: NullableTimestamp"
+                    enqueued_at as "enqueued_at!: NullableTimestamp",
+                    (
+                        SELECT releases.id
+                        FROM releases
+                        INNER JOIN crates ON crates.id = releases.crate_id
+                        WHERE crates.name = queue.name AND releases.version = queue.version
+                    ) AS "release_id?: ReleaseId"
                  FROM queue
                  WHERE
                     (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)

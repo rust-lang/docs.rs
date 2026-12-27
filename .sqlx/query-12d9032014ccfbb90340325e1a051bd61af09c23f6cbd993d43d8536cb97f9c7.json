@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                    id,\n                    name as \"name: KrateName\",\n                    version as \"version: Version\",\n                    priority as \"priority: Priority\",\n                    attempt,\n                    enqueued_at as \"enqueued_at!: NullableTimestamp\"\n                 FROM queue\n                 WHERE\n                    (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)\n                    AND priority <= $2\n                 ORDER BY priority ASC, attempt ASC, id ASC\n                 LIMIT 1\n                 FOR UPDATE SKIP LOCKED",
+  "query": "SELECT\n                id,\n                name as \"name: KrateName\",\n                version as \"version: Version\",\n                priority as \"priority: Priority\",\n                attempt,\n                enqueued_at as \"enqueued_at!: NullableTimestamp\",\n                (\n                    SELECT releases.id\n                    FROM releases\n                    INNER JOIN crates ON crates.id = releases.crate_id\n                    WHERE crates.name = queue.name AND releases.version = queue.version\n                ) AS \"release_id?: ReleaseId\"\n             FROM queue\n             ORDER BY priority ASC, attempt ASC, id ASC",
   "describe": {
     "columns": [
       {
@@ -68,13 +68,16 @@
             "name": "enqueued_at"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "release_id?: ReleaseId",
+        "type_info": "Int4",
+        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": [
-        "Interval",
-        "Int4"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -82,8 +85,9 @@
       false,
       false,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "5c0b879abc03b3fd48bd67f7c6a026e1acccaec4b28fd9b1ea05656aedb08ae9"
+  "hash": "12d9032014ccfbb90340325e1a051bd61af09c23f6cbd993d43d8536cb97f9c7"
 }

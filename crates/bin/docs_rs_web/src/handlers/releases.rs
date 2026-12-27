@@ -2068,6 +2068,50 @@ mod tests {
         });
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_releases_queue_links_existing_releases_to_builds_page() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let web = env.web_app().await;
+
+        env.fake_release()
+            .await
+            .name(FOO)
+            .version(V1)
+            .create()
+            .await?;
+
+        let queue = env.build_queue()?;
+        queue.add_crate(&FOO, &V1, 0.into()).await?;
+        // known crate, but unknown version
+        queue.add_crate(&FOO, &V2, 0.into()).await?;
+        queue.add_crate(&FOO, &V3, Priority::CONTINUOUS).await?;
+        env.fake_release()
+            .await
+            .name(FOO)
+            .version(V3)
+            .create()
+            .await?;
+
+        let page =
+            kuchikiki::parse_html().one(web.get("/releases/queue?expand=1").await?.text().await?);
+        let links: Vec<_> = page
+            .select(".queue-list > li > a, .rebuild-queue-list > li > a")
+            .unwrap()
+            .map(|a| a.attributes.borrow().get("href").unwrap().to_string())
+            .collect();
+        assert_eq!(
+            links,
+            [
+                format!("/crate/{FOO}/{V1}/builds"),
+                format!("https://crates.io/crates/{FOO}/{V2}"),
+                format!("/crate/{FOO}/{V3}/builds"),
+            ]
+        );
+        web.assert_success(&links[0]).await?;
+
+        Ok(())
+    }
+
     #[test]
     fn test_releases_rebuild_queue_empty() {
         async_wrapper(|env| async move {
