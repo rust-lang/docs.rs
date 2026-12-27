@@ -17,3 +17,4 @@ archive_cache
 node_modules/
 docs/book/
 docs/src/generated/
+package-lock.json
