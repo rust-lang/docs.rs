@@ -17,3 +17,4 @@ jobs:
       environment: production
       aws-iam: "760062276060:role/ci--rust-lang--docs.rs--production"
       cluster: docs-rs-prod
+      builder-asg: docs-rs-builders
