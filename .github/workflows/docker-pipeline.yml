@@ -75,7 +75,11 @@ jobs:
         run: |
           # The web task definition continues to use the latest image tag.
           aws ecs update-service --service "$SERVICE" --cluster "$CLUSTER" --force-new-deployment
-          aws ecs wait services-stable --services "$SERVICE" --cluster "$CLUSTER"
+
+          # Tasks are replaced one by one, which takes over 20 minutes on production.
+          # Each wait gives up after 10 minutes.
+          wait_stable() { aws ecs wait services-stable --services "$SERVICE" --cluster "$CLUSTER"; }
+          wait_stable || wait_stable || wait_stable
 
       - name: Prepare release task
         if: inputs.cluster != ''
