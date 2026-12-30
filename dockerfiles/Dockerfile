@@ -65,7 +65,13 @@ FROM build AS dependencies
 # Do not use a cache mount here: keep cargo-chef's /build/target output in an
 # ordinary image layer so remote cache exporters retain it. Each binary build
 # below uses this directory as the initial contents of its mutable target cache.
-RUN cargo chef cook --profile=$PROFILE --recipe-path /build/recipe.json
+#
+# Cook each binary separately, matching the `cargo build --package` calls below.
+# Cooking them together would unify dependency features across all binaries, so
+# the separate builds would have to rebuild many dependencies.
+RUN for package in docs_rs_web docs_rs_builder docs_rs_watcher docs_rs_admin; do \
+        cargo chef cook --profile=$PROFILE --package "$package" --recipe-path /build/recipe.json || exit 1; \
+    done
 
 ##########################
 #  Application binaries  #
