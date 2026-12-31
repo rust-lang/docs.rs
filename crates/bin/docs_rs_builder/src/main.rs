@@ -43,7 +43,8 @@ enum CommandLine {
 impl CommandLine {
     fn handle_args(self, runtime: &runtime::Runtime) -> Result<()> {
         let config = Arc::new(Config::from_environment()?);
-        docs_rs_rustwide::logging::init(config.log_build_logs);
+        let log_build_logs = matches!(self, Self::Build { .. }) || config.log_build_logs;
+        docs_rs_rustwide::logging::init(log_build_logs);
 
         let ctx = runtime.block_on(async {
             Context::builder()
