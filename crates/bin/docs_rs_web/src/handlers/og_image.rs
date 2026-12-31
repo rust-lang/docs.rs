@@ -128,10 +128,8 @@ fn authors_from_owners<'a>(
         .filter(|owner| matches!(owner.kind, OwnerKind::User))
         .map(|owner| {
             // The avatar can be an empty string.
-            let avatar_is_valid = Url::parse(&owner.avatar)
-                .ok()
-                .filter(|url| url.scheme() == "https")
-                .is_some();
+            let avatar_is_valid =
+                Url::parse(&owner.avatar).is_ok_and(|url| url.scheme() == "https");
 
             OgImageAuthorData::new(
                 &owner.login,
@@ -177,13 +175,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn image_for_crate(with_docs: bool) -> Result<()> {
         let env = TestEnvironment::new().await?;
-        env.fake_release()
-            .await
-            .name(FOO)
-            .version(V1)
-            .create()
-            .await?;
-        let mut release = env.fake_release().await.name(FOO).version(V2);
+        let mut release = env.fake_release().await.name(FOO).version(V1);
         if !with_docs {
             release = release.build_result_failed();
         }

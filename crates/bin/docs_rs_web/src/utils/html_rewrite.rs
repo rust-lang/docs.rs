@@ -318,12 +318,13 @@ where
 mod test {
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
-        async_wrapper, on_apex, on_subdomain, opengraph_tags,
+        async_wrapper, on_apex, on_subdomain,
     };
     use anyhow::Result;
     use crates_io_og_image::{IMAGE_HEIGHT, IMAGE_WIDTH};
     use docs_rs_types::testing::{KRATE, V1};
     use http::HeaderMap;
+    use kuchikiki::traits::TendrilSink as _;
     use std::collections::BTreeMap;
     use test_case::test_case;
 
@@ -414,6 +415,31 @@ mod test {
         });
     }
 
+    /// The decoded OpenGraph and twitter `<meta>` tags, by `property` or `name`.
+    fn opengraph_tags(html: &str) -> BTreeMap<String, String> {
+        let mut tags = BTreeMap::new();
+        for element in kuchikiki::parse_html()
+            .one(html)
+            .select("head > meta[content]")
+            .unwrap()
+        {
+            let attributes = element.attributes.borrow();
+            let Some(name) = attributes
+                .get("property")
+                .or_else(|| attributes.get("name"))
+                .filter(|name| name.starts_with("og:") || name.starts_with("twitter:"))
+            else {
+                continue;
+            };
+            let previous = tags.insert(
+                name.to_owned(),
+                attributes.get("content").unwrap().to_owned(),
+            );
+            assert!(previous.is_none(), "duplicate {name}");
+        }
+        tags
+    }
+
     /// The tags of an item page with this `<head>`.
     async fn tags_for_head(head: &str) -> Result<BTreeMap<String, String>> {
         let env = TestEnvironment::new().await?;
@@ -462,6 +488,11 @@ mod test {
         "title and description"
     )]
     #[test_case("", "krate 1.0.0", None; "empty head")]
+    #[test_case(
+        &format!("<title>{} - Rust</title>", "long".repeat(50_000)),
+        &format!("{} - krate 1.0.0", "long".repeat(50_000)), None;
+        "title in multiple chunks"
+    )]
     #[test_case(
         r#"<title>A "&gt;&lt;script&gt; - Rust</title><meta name="description" content='a "><script>'>"#,
         r#"A "><script> - krate 1.0.0"#, Some(r#"a "><script>"#);

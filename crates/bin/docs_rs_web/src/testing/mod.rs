@@ -15,7 +15,7 @@ use docs_rs_headers::{
 };
 use http::HeaderMap;
 use kuchikiki::traits::TendrilSink as _;
-use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 use tokio::runtime;
 
 pub(crate) fn on_apex(headers: &mut HeaderMap) {
@@ -102,29 +102,4 @@ pub(crate) async fn crate_details_menu(
         .error_for_status()?
         .text()
         .await
-}
-
-/// The decoded OpenGraph and twitter `<meta>` tags, by `property` or `name`.
-pub(crate) fn opengraph_tags(html: &str) -> BTreeMap<String, String> {
-    let mut tags = BTreeMap::new();
-    for element in kuchikiki::parse_html()
-        .one(html)
-        .select("head > meta[content]")
-        .unwrap()
-    {
-        let attributes = element.attributes.borrow();
-        let Some(name) = attributes
-            .get("property")
-            .or_else(|| attributes.get("name"))
-            .filter(|name| name.starts_with("og:") || name.starts_with("twitter:"))
-        else {
-            continue;
-        };
-        let previous = tags.insert(
-            name.to_owned(),
-            attributes.get("content").unwrap().to_owned(),
-        );
-        assert!(previous.is_none(), "duplicate {name}");
-    }
-    tags
 }
