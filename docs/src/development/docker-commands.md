@@ -78,8 +78,8 @@ The CLI image includes `/usr/local/bin/docs_rs_release.sh`. Add commands that
 should run once after each deployment to
 `crates/bin/docs_rs_admin/bin/docs_rs_release.sh`.
 
-The script applies database migrations, then purges the `docs-rs-static` CDN
-key. It skips the purge unless both `DOCSRS_FASTLY_API_TOKEN` and
+The script applies database migrations, then purges the `static` CDN key. It
+skips the purge unless both `DOCSRS_FASTLY_API_TOKEN` and
 `DOCSRS_FASTLY_SERVICE_SID_WEB` are configured. Its `set -euo pipefail` stops
 execution at the first failed command, so a migration failure also skips the
 purge.
