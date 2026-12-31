@@ -1,6 +1,7 @@
-use crate::{Config, metrics::WebMetrics, page::TemplateData};
+use crate::{Config, handlers::statics::static_root_dir, metrics::WebMetrics, page::TemplateData};
 use anyhow::{Result, anyhow};
 use axum::extract::FromRef;
+use crates_io_og_image::{OgImageGenerator, Theme};
 use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_context::Context;
 use docs_rs_database::Pool;
@@ -20,6 +21,7 @@ struct AppStateInner {
     config: Arc<Config>,
     metrics: Arc<WebMetrics>,
     templates: Arc<TemplateData>,
+    og_image_generator: Arc<OgImageGenerator>,
 }
 
 impl AppState {
@@ -31,6 +33,11 @@ impl AppState {
         Self::validate_context(context.as_ref())?;
 
         Ok(Self(Arc::new(AppStateInner {
+            og_image_generator: Arc::new(
+                OgImageGenerator::default()
+                    .with_font_path(static_root_dir()?.join("static/fonts"))
+                    .with_theme(Theme::DocsRs),
+            ),
             metrics: Arc::new(WebMetrics::new(&context.meter_provider)),
             context,
             config,
@@ -73,6 +80,7 @@ from_ref!(Arc<Context>, context);
 from_ref!(Arc<Config>, config);
 from_ref!(Arc<WebMetrics>, metrics);
 from_ref!(Arc<TemplateData>, templates);
+from_ref!(Arc<OgImageGenerator>, og_image_generator);
 
 macro_rules! context_services {
     ($($ty:ty => $method:ident),+ $(,)?) => {

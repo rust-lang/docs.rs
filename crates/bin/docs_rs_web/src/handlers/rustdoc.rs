@@ -396,6 +396,10 @@ pub struct RustdocPage {
 }
 
 impl RustdocPage {
+    pub(crate) fn is_documentation_root(&self) -> bool {
+        self.params.is_documentation_root()
+    }
+
     /// generate an ETag for this rustdoc page, currently based on
     /// * the ETag of the original rustdoc HTML file
     /// * the BUILD_VERSION
@@ -661,14 +665,7 @@ pub(crate) async fn rustdoc_html_server_handler(
                 )?);
             }
 
-            if storage_path
-                == format!(
-                    "{}/index.html",
-                    metadata.target_name.as_deref().expect(
-                        "we check rustdoc_status = true above, and with docs we have target_name"
-                    )
-                )
-            {
+            if params.is_documentation_root() {
                 error!(
                     krate = %params.name(),
                     version = %metadata.version,

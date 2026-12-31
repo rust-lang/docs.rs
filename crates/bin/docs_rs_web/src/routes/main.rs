@@ -5,7 +5,7 @@ use crate::{
     extractors::{Path, RequestedHost},
     handlers::{
         StorageChangeDetection, about, build_details, build_status, builds, crate_details,
-        features, health, releases, rustdoc, sitemap, source,
+        features, health, og_image, releases, rustdoc, sitemap, source,
         statics::{build_static_router, static_root_dir},
         status,
     },
@@ -293,6 +293,10 @@ pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRo
         .route_with_tsr(
             "/-/sitemap/{bucket}/sitemap.xml",
             get_internal(metrics, sitemap::sitemap_handler),
+        )
+        .route(
+            "/-/og-image/{name}",
+            get_internal(metrics, og_image::og_image_handler),
         )
         .route_with_tsr("/-/status/", get_internal(metrics, status::status_handler))
         .route_with_tsr(

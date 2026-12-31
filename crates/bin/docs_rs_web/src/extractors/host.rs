@@ -212,6 +212,22 @@ impl RequestedHost {
     pub fn build_cross_origin_apex_url(&self, path: impl AsRef<str>) -> EscapedURI {
         self.build_cross_origin_url(None, path)
     }
+
+    /// Like `build_cross_origin_apex_url`, but also absolute when there is no apex URL.
+    ///
+    /// For URLs that are fetched by other services, which can't resolve relative ones.
+    pub fn build_public_apex_url(&self, path: impl AsRef<str>) -> EscapedURI {
+        let url = self.build_cross_origin_apex_url(path);
+        if url.authority().is_some() {
+            url
+        } else {
+            // Only needed until `DOCSRS_APEX_URL` is set in production.
+            // Local setups already set it, so they don't end up here.
+            format!("https://docs.rs{url}")
+                .parse()
+                .expect("built from a valid path")
+        }
+    }
 }
 
 /// The crate label in front of `.<apex host>`.
@@ -382,6 +398,22 @@ mod tests {
                 .unwrap()
                 .build_url(target_subdomain, "/"),
             expected
+        );
+    }
+
+    #[test_case(Some("docs.rs"); "apex")]
+    #[test_case(Some("krate.docs.rs"); "subdomain")]
+    #[test_case(None; "without apex url")]
+    fn build_public_apex_url_is_always_absolute(host: Option<&str>) {
+        let host = match host {
+            Some(host) => RequestedHost::test(host.parse().unwrap()),
+            None => {
+                RequestedHost::from_request(&"/".parse().unwrap(), &HeaderMap::new(), None).unwrap()
+            }
+        };
+        assert_eq!(
+            host.build_public_apex_url("/some/path"),
+            "https://docs.rs/some/path"
         );
     }
 

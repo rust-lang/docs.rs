@@ -4,18 +4,19 @@ use crate::{
     metrics::WebMetrics,
     page::{
         TemplateData,
+        opengraph::{OpenGraph, RustdocHead},
         templates::{Body, Head, Vendored},
     },
 };
 use anyhow::{Context as _, anyhow};
-use askama::Template;
+use askama::{Template, filters::Safe};
 use async_stream::stream;
 use axum::body::Bytes;
 use bytes::BytesMut;
 use docs_rs_types::ByteSize;
 use futures_util::{Stream, StreamExt as _};
-use lol_html::{element, errors::RewritingError};
-use std::{cell::RefCell, io, sync::Arc};
+use lol_html::{element, end_tag, errors::RewritingError, text};
+use std::{cell::RefCell, io, rc::Rc, sync::Arc};
 use tokio::task::JoinHandle;
 use tracing::{Span, error, instrument};
 use tracing_futures::Instrument as _;
@@ -23,6 +24,11 @@ use tracing_futures::Instrument as _;
 const CHANNEL_SIZE: usize = 64;
 /// lol_html emits many tiny fragments; coalesce them so we don't send one frame per fragment.
 const OUTPUT_BUFFER_SIZE: usize = 16 * 1024;
+
+/// `lol_html` keeps entities encoded, so only quotes are missing to use the text in attributes.
+fn escape_quotes(html: &str) -> Safe<String> {
+    Safe(html.replace('"', "&quot;"))
+}
 
 #[derive(thiserror::Error, Debug)]
 pub(crate) enum RustdocRewritingError {
@@ -113,14 +119,62 @@ where
                             Ok(())
                         };
 
+                        let rustdoc_head = Rc::new(RefCell::new(RustdocHead::default()));
+
                         let settings = Settings::new()
                             .append_element_content_handler(
                                 // Append `style.css` stylesheet after all head elements.
                                 element!("head", |head: &mut Element| {
                                     head.append(&head_html, ContentType::Html);
-                                    Ok(())
+
+                                    // only at the end of the `<head>` we know its content.
+                                    let rustdoc_head = rustdoc_head.clone();
+                                    let requested_host = requested_host.clone();
+                                    let data = data.clone();
+                                    head.on_end_tag(end_tag!(move |end| {
+                                        let rustdoc_head = rustdoc_head.take();
+                                        // crates can add their own tags with `--html-in-header`.
+                                        if !rustdoc_head.has_opengraph {
+                                            let opengraph = OpenGraph::for_rustdoc_page(
+                                                &requested_host,
+                                                &data.metadata,
+                                                data.is_documentation_root(),
+                                                rustdoc_head,
+                                            );
+                                            end.before(&opengraph.render()?, ContentType::Html);
+                                        }
+                                        Ok(())
+                                    }))
                                 }),
                             )
+                            .append_element_content_handler(text!("head > title", |chunk| {
+                                // `"` is valid in a `<title>`, but would end the `content="…"`
+                                // attribute we put the text into.
+                                rustdoc_head
+                                    .borrow_mut()
+                                    .title
+                                    .get_or_insert_with(|| Safe(String::new()))
+                                    .0
+                                    .push_str(&escape_quotes(chunk.as_str()).0);
+                                Ok(())
+                            }))
+                            .append_element_content_handler(element!(
+                                "head > meta[name='description']",
+                                |meta: &mut Element| {
+                                    // the attribute can be in single quotes, then a `"` in it is
+                                    // valid, but would end our double-quoted `content="…"`.
+                                    rustdoc_head.borrow_mut().description =
+                                        meta.get_attribute("content").as_deref().map(escape_quotes);
+                                    Ok(())
+                                }
+                            ))
+                            .append_element_content_handler(element!(
+                                "head > meta[property^='og:']",
+                                |_: &mut Element| {
+                                    rustdoc_head.borrow_mut().has_opengraph = true;
+                                    Ok(())
+                                }
+                            ))
                             .append_element_content_handler(element!("body", body_handler))
                             .append_element_content_handler(
                                 // Append `vendored.css` before `rustdoc.css`, so that the duplicate copy of
@@ -255,9 +309,15 @@ where
 #[cfg(test)]
 mod test {
     use crate::testing::{
-        AxumResponseTestExt, AxumRouterTestExt, TestEnvironmentExt as _, async_wrapper,
+        AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
+        async_wrapper, on_apex, on_subdomain, opengraph_tags,
     };
-    use docs_rs_types::testing::V1;
+    use anyhow::Result;
+    use crates_io_og_image::{IMAGE_HEIGHT, IMAGE_WIDTH};
+    use docs_rs_types::testing::{KRATE, V1};
+    use http::HeaderMap;
+    use std::collections::BTreeMap;
+    use test_case::test_case;
 
     #[test]
     fn rewriting_only_injects_css_once() {
@@ -344,5 +404,118 @@ mod test {
             assert!(output.trim_end().ends_with("</html>"));
             Ok(())
         });
+    }
+
+    /// The tags of an item page with this `<head>`.
+    async fn tags_for_head(head: &str) -> Result<BTreeMap<String, String>> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V1)
+            .description("crate description")
+            .rustdoc_file_with(
+                "krate/struct.Item.html",
+                format!("<html><head>{head}</head><body></body></html>").as_bytes(),
+            )
+            .create()
+            .await?;
+        let html = env
+            .web_app()
+            .await
+            .assert_success(&format!("/krate/{V1}/krate/struct.Item.html"))
+            .await?
+            .text()
+            .await?;
+
+        assert!(html.contains(head), "we don't change what rustdoc wrote");
+        Ok(opengraph_tags(&html))
+    }
+
+    fn expected_tags(title: &str, description: Option<&str>) -> BTreeMap<String, String> {
+        [
+            ("og:site_name", "docs.rs"),
+            ("og:type", "website"),
+            ("og:title", title),
+            ("og:image", "https://docs.rs/-/og-image/krate"),
+            ("og:image:width", &IMAGE_WIDTH.to_string()),
+            ("og:image:height", &IMAGE_HEIGHT.to_string()),
+            ("twitter:card", "summary_large_image"),
+        ]
+        .into_iter()
+        .chain(description.map(|description| ("og:description", description)))
+        .map(|(name, content)| (name.into(), content.into()))
+        .collect()
+    }
+
+    #[test_case(
+        r#"<meta name="description" content="An item."><title>Item in krate - Rust</title>"#,
+        "Item in krate - krate 1.0.0", Some("An item.");
+        "title and description"
+    )]
+    #[test_case("", "krate 1.0.0", None; "empty head")]
+    #[test_case(
+        r#"<title>A "&gt;&lt;script&gt; - Rust</title><meta name="description" content='a "><script>'>"#,
+        r#"A "><script> - krate 1.0.0"#, Some(r#"a "><script>"#);
+        "quotes and entities"
+    )]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn opengraph_tags_from_rustdoc_head(
+        head: &str,
+        title: &str,
+        description: Option<&str>,
+    ) -> Result<()> {
+        assert_eq!(
+            tags_for_head(head).await?,
+            expected_tags(title, description)
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn opengraph_tags_from_the_crate_win() -> Result<()> {
+        let tags =
+            tags_for_head(r#"<title>Item</title><meta property="og:title" content="custom">"#)
+                .await?;
+        assert_eq!(tags, BTreeMap::from([("og:title".into(), "custom".into())]));
+        Ok(())
+    }
+
+    #[test_case("/krate/1.0.0/krate/", on_apex, "krate 1.0.0"; "default target")]
+    #[test_case("/krate/1.0.0/x86_64-pc-windows-msvc/krate/", on_apex, "krate 1.0.0"; "other target")]
+    #[test_case("/latest/krate/", on_subdomain, "krate"; "crate subdomain")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn opengraph_tags_for_documentation_root(
+        path: &str,
+        host: fn(&mut HeaderMap),
+        title: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V1)
+            .description("crate description")
+            .add_platform("x86_64-pc-windows-msvc")
+            .rustdoc_file_with(
+                "krate/index.html",
+                b"<html><head><title>krate - Rust</title></head><body></body></html>",
+            )
+            .create()
+            .await?;
+
+        let html = env
+            .web_app()
+            .await
+            .get_with_headers(path, host)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert_eq!(
+            opengraph_tags(&html),
+            expected_tags(title, Some("crate description"))
+        );
+        Ok(())
     }
 }

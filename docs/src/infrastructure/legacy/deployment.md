@@ -26,6 +26,15 @@ and pausing builds does not stop registry polling.
 There is also a `revert-docs.rs` script that reverts to the previously tagged
 release. _It doesn't revert database migrations._
 
+## System packages
+
+The web server needs these fonts for Chinese, Japanese and Korean text and emoji
+in the OpenGraph images. Restart the `docs.rs` service after installing them.
+
+```bash
+sudo apt install fonts-noto-cjk fonts-noto-color-emoji
+```
+
 ## Configuration
 
 To update a service's configuration, update the corresponding dotenv file. See

@@ -29,6 +29,8 @@ pub enum SurrogateKey {
     /// For content that is static and should be invalidated every time we deploy a new
     /// version of docs.rs.
     Static,
+    /// On all OpenGraph images, to purge them after changing their design.
+    OgImage,
     /// For content that should be invalidated when anything in the crate changes.
     Crate(KrateName),
 }
@@ -38,6 +40,7 @@ impl Display for SurrogateKey {
         match self {
             Self::All => f.write_str("all"),
             Self::Static => f.write_str("static"),
+            Self::OgImage => f.write_str("og-image"),
             Self::Crate(name) => write!(f, "crate:{name}"),
         }
     }
@@ -50,9 +53,12 @@ impl FromStr for SurrogateKey {
         match s {
             "all" => Ok(Self::All),
             "static" => Ok(Self::Static),
+            "og-image" => Ok(Self::OgImage),
             _ => {
                 let Some(name) = s.strip_prefix("crate:") else {
-                    bail!("unknown surrogate key {s:?}, expected all, static or crate:{{name}}");
+                    bail!(
+                        "unknown surrogate key {s:?}, expected all, static, og-image or crate:{{name}}"
+                    );
                 };
                 Ok(Self::Crate(name.parse()?))
             }
@@ -197,7 +203,6 @@ impl SurrogateKeys {
         Ok(())
     }
 
-    #[cfg(feature = "testing")]
     pub fn try_from_iter<I>(iter: I) -> anyhow::Result<Self>
     where
         I: IntoIterator<Item = SurrogateKey>,
@@ -249,8 +254,10 @@ mod tests {
         let keys = [
             SurrogateKey::All,
             SurrogateKey::Static,
+            SurrogateKey::OgImage,
             krate("all"),
             krate("static"),
+            krate("og-image"),
             krate("crate"),
             krate("crate-all"),
             krate("some-crate"),
@@ -262,7 +269,10 @@ mod tests {
             // no wildcard, so a new variant fails to compile here:
             // add samples for it above, including ones that look like other keys.
             match key {
-                SurrogateKey::All | SurrogateKey::Static | SurrogateKey::Crate(_) => {}
+                SurrogateKey::All
+                | SurrogateKey::Static
+                | SurrogateKey::OgImage
+                | SurrogateKey::Crate(_) => {}
             }
 
             let rendered = key.to_string();
@@ -275,6 +285,7 @@ mod tests {
 
     #[test_case(SurrogateKey::All)]
     #[test_case(SurrogateKey::Static)]
+    #[test_case(SurrogateKey::OgImage)]
     #[test_case(krate("a"); "single character")]
     #[test_case(krate("serde"); "simple")]
     #[test_case(krate("Inflector"); "upper case")]

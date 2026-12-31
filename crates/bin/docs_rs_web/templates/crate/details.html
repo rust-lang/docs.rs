@@ -151,8 +151,8 @@
                         <li class="pure-menu-heading">Owners</li>
                         <li class="pure-menu-item">
                             {%- for owner in owners -%}
-                                <a href="https://crates.io/users/{{ owner.0 }}">
-                                    <img src="{{ owner.1 }}" alt="{{ owner.0 }}" class="owner">
+                                <a href="https://crates.io/users/{{ owner.login }}">
+                                    <img src="{{ owner.avatar }}" alt="{{ owner.login }}" class="owner">
                                 </a>
                             {%- endfor -%}
                         </li>

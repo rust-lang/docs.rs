@@ -25,3 +25,4 @@
 - [Design](design/index.md)
   - [Archive Storage](design/archive-storage-and-indexes.md)
   - [Crate Subdomains](design/crate-subdomains.md)
+  - [OpenGraph](design/opengraph.md)

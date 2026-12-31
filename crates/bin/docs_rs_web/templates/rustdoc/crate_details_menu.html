@@ -105,8 +105,8 @@
 
             {%- for owner in krate.owners -%}
                 <li class="pure-menu-item">
-                    <a href="https://crates.io/{{ owner.2 }}s/{{ owner.0 }}" class="pure-menu-link">
-                        {{ crate::icons::IconUser.render_solid(false, false, "") }} {{ owner.0 }}
+                    <a href="https://crates.io/{{ owner.kind }}s/{{ owner.login }}" class="pure-menu-link">
+                        {{ crate::icons::IconUser.render_solid(false, false, "") }} {{ owner.login }}
                     </a>
                 </li>
             {%- endfor -%}
