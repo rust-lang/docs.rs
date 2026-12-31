@@ -17,7 +17,7 @@ use axum::{
 use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_database::service_config::{Abnormality, Alert};
 use docs_rs_std_replacements::ReplacementDetails;
-use docs_rs_types::KrateName;
+use docs_rs_types::{KrateName, Version};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Template)]
@@ -66,16 +66,28 @@ pub(crate) async fn abnormalities(
 /// currently show in the crate-warnings.
 ///
 /// So we don't have to clone the whole advisory.
-struct UnmaintainedWarning {
+struct AdvisoryWarning {
     id: String,
     title: String,
+}
+
+impl From<&docs_rs_rustsec::Advisory> for AdvisoryWarning {
+    fn from(advisory: &docs_rs_rustsec::Advisory) -> Self {
+        Self {
+            id: advisory.id().to_string(),
+            title: advisory.title().to_string(),
+        }
+    }
 }
 
 #[derive(Template)]
 #[template(path = "header/crate_warnings.html")]
 struct CrateWarnings {
+    name: KrateName,
     replacement: Option<Arc<ReplacementDetails>>,
-    unmaintained: Option<UnmaintainedWarning>,
+    unmaintained: Option<AdvisoryWarning>,
+    unsound: Vec<AdvisoryWarning>,
+    vulnerabilities: Vec<AdvisoryWarning>,
     cache_policy: CachePolicy,
 }
 
@@ -87,7 +99,7 @@ impl_axum_webpage! {
 /// Render crate warnings for insertion into the documentation topbar.
 pub(crate) async fn crate_warnings(
     State(state): State<AppState>,
-    Path(name): Path<KrateName>,
+    Path((name, version)): Path<(KrateName, Version)>,
 ) -> AxumResult<impl IntoResponse> {
     // default cache policy for this endpoint.
     // Should be used:
@@ -95,18 +107,24 @@ pub(crate) async fn crate_warnings(
     // - when we don't have results for that crate, but the database was loaded.
     let mut cache_policy = CachePolicy::LongerInCdnAndBrowser;
 
-    let unmaintained = if let Some(database) = state.rustsec()?.database() {
-        database
-            .find_unmaintained(&name)
-            .map(|advisory| UnmaintainedWarning {
-                id: advisory.id().to_string(),
-                title: advisory.title().to_string(),
-            })
-    } else {
-        // when the database wasn't available, don't cache for long.
-        cache_policy = CachePolicy::ShortInCdnAndBrowser;
-        None
-    };
+    let (unmaintained, unsound, vulnerabilities) =
+        if let Some(database) = state.rustsec()?.database() {
+            (
+                database.find_unmaintained(&name, &version).map(Into::into),
+                database
+                    .find_unsound(&name, &version)
+                    .map(Into::into)
+                    .collect(),
+                database
+                    .find_vulnerabilities(&name, &version)
+                    .map(Into::into)
+                    .collect(),
+            )
+        } else {
+            // when the database wasn't available, don't cache for long.
+            cache_policy = CachePolicy::ShortInCdnAndBrowser;
+            (None, Vec::new(), Vec::new())
+        };
 
     let replacement = if let Some(database) = state.std_replacements()?.database() {
         database.get(&name).cloned()
@@ -117,8 +135,11 @@ pub(crate) async fn crate_warnings(
     };
 
     Ok(CrateWarnings {
+        name,
         replacement,
         unmaintained,
+        unsound,
+        vulnerabilities,
         cache_policy,
     })
 }
@@ -150,15 +171,18 @@ mod tests {
         },
     };
     use anyhow::Result;
+    use axum_extra::headers::{AccessControlAllowOrigin, HeaderMapExt as _, Vary};
     use docs_rs_config::AppConfig as _;
     use docs_rs_database::service_config::{Abnormality, Alert, ConfigName, set_config};
+    use docs_rs_headers::{Origin, X_FORWARDED_HOST};
     use docs_rs_rustsec::{RustsecClient, testing};
     use docs_rs_std_replacements::testing::{StdReplacementMockServer, std_replacement};
     use docs_rs_types::{KrateName, testing::V1};
     use docs_rs_uri::EscapedURI;
-    use http::StatusCode;
+    use http::{StatusCode, header::ORIGIN};
     use kuchikiki::traits::TendrilSink;
     use std::{str::FromStr, sync::Arc};
+    use test_case::test_case;
 
     const OWNED_ALLOC: KrateName = KrateName::from_static("owned-alloc");
 
@@ -188,10 +212,16 @@ mod tests {
         let html = env
             .web_app()
             .await
-            .assert_success("/-/partial/crate-warnings/owned-alloc/")
-            .await?
-            .text()
+            .get_with_headers("/-/partial/crate-warnings/owned-alloc/1.0.0/", |h| {
+                h.typed_insert("https://owned-alloc.docs.rs".parse::<Origin>().unwrap());
+            })
             .await?;
+        assert_eq!(html.status(), StatusCode::OK);
+        assert_eq!(
+            html.headers().typed_get(),
+            AccessControlAllowOrigin::try_from("https://owned-alloc.docs.rs").ok()
+        );
+        let html = html.text().await?;
 
         let page = kuchikiki::parse_html().one(format!("<ul>{html}</ul>"));
         let labels: Vec<_> = page
@@ -213,6 +243,118 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn crate_warnings_unmaintained_depends_on_version() -> Result<()> {
+        let std_server = StdReplacementMockServer::new()
+            .await
+            .mock()
+            .status_code(StatusCode::NOT_FOUND)
+            .start()
+            .await;
+
+        let env = TestEnvironment::builder()
+            .std_replacements_config(std_server.config().build())
+            .rustsec(Arc::new(testing::client([
+                testing::unmaintained_unaffected(&OWNED_ALLOC, ">= 1.0.0"),
+            ])?))
+            .build()
+            .await?;
+
+        let html = env
+            .web_app()
+            .await
+            .assert_success("/-/partial/crate-warnings/owned-alloc/0.1.0/")
+            .await?
+            .text()
+            .await?;
+        assert!(html.contains("Unmaintained"));
+
+        let html = env
+            .web_app()
+            .await
+            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
+            .await?
+            .text()
+            .await?;
+        assert!(!html.contains("Unmaintained"));
+
+        Ok(())
+    }
+
+    async fn crate_warnings_links(
+        advisories: impl IntoIterator<Item = docs_rs_rustsec::Advisory>,
+    ) -> Result<Vec<(String, String)>> {
+        let std_server = StdReplacementMockServer::new()
+            .await
+            .mock()
+            .status_code(StatusCode::NOT_FOUND)
+            .start()
+            .await;
+
+        let env = TestEnvironment::builder()
+            .std_replacements_config(std_server.config().build())
+            .rustsec(Arc::new(testing::client(advisories)?))
+            .build()
+            .await?;
+
+        let html = env
+            .web_app()
+            .await
+            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
+            .await?
+            .text()
+            .await?;
+
+        let page = kuchikiki::parse_html().one(format!("<ul>{html}</ul>"));
+        Ok(page
+            .select("li.crate-warning > a.warn")
+            .unwrap()
+            .map(|link| {
+                (
+                    link.text_contents().trim().to_owned(),
+                    link.attributes.borrow().get("href").unwrap().to_owned(),
+                )
+            })
+            .collect())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crate_warnings_renders_single_advisories_in_order() -> Result<()> {
+        let unmaintained = testing::unmaintained(&OWNED_ALLOC);
+        let unsound = testing::unsound(&OWNED_ALLOC);
+        let vulnerability = testing::vulnerability(&OWNED_ALLOC);
+        let link = |advisory: &docs_rs_rustsec::Advisory| {
+            format!("https://rustsec.org/advisories/{}.html", advisory.id())
+        };
+        let expected = [
+            ("Unmaintained".to_owned(), link(&unmaintained)),
+            ("Unsound".to_owned(), link(&unsound)),
+            ("Security advisory".to_owned(), link(&vulnerability)),
+        ];
+
+        assert_eq!(
+            crate_warnings_links([vulnerability, unsound, unmaintained]).await?,
+            expected
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crate_warnings_renders_multiple_vulnerabilities() -> Result<()> {
+        assert_eq!(
+            crate_warnings_links([
+                testing::vulnerability(&OWNED_ALLOC),
+                testing::vulnerability(&OWNED_ALLOC),
+            ])
+            .await?,
+            [(
+                "2 security advisories".to_owned(),
+                "https://rustsec.org/packages/owned-alloc.html".to_owned()
+            )]
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn crate_warnings_caches_replacement_404() -> Result<()> {
         let std_server = StdReplacementMockServer::new()
             .await
@@ -230,7 +372,7 @@ mod tests {
         let response = env
             .web_app()
             .await
-            .assert_success("/-/partial/crate-warnings/owned-alloc/")
+            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
             .await?;
 
         response.assert_cache_control(CachePolicy::ShortInCdnAndBrowser, env.config());
@@ -263,7 +405,7 @@ mod tests {
         let response = env
             .web_app()
             .await
-            .assert_success("/-/partial/crate-warnings/owned-alloc/")
+            .assert_success("/-/partial/crate-warnings/owned-alloc/1.0.0/")
             .await?;
 
         response.assert_cache_control(CachePolicy::ShortInCdnAndBrowser, env.config());
@@ -280,15 +422,14 @@ mod tests {
     async fn alerts_partial_is_empty_without_alert() -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
-        let html = web
+        let response = web
             .assert_success_cached(
                 "/-/partial/alerts/",
                 CachePolicy::LongerInCdnAndBrowser,
                 env.config(),
             )
-            .await?
-            .text()
             .await?;
+        let html = response.text().await?;
 
         assert!(html.trim().is_empty());
         Ok(())
@@ -374,8 +515,43 @@ mod tests {
             .next()
             .expect("missing abnormality");
 
-        assert_eq!(alert.attributes.borrow().get("href"), Some("/-/status/"));
+        assert_eq!(
+            alert.attributes.borrow().get("href"),
+            Some("https://docs.rs/-/status/")
+        );
         assert!(alert.text_contents().trim().is_empty());
+        Ok(())
+    }
+
+    #[test_case("/-/partial/alerts/", "https://krate.docs.rs", true; "alerts")]
+    #[test_case("/-/partial/abnormalities/", "https://krate.docs.rs", true; "abnormalities")]
+    #[test_case("/-/partial/abnormalities/", "http://krate.docs.rs", false; "other scheme")]
+    #[test_case("/-/partial/abnormalities/", "https://docs.rs", false; "apex is same-origin")]
+    #[test_case("/-/partial/abnormalities/", "https://evil.example", false; "foreign origin")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn partials_allow_only_crate_subdomains(
+        path: &str,
+        origin: &'static str,
+        allowed: bool,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env
+            .web_app()
+            .await
+            .get_with_headers(path, |h| {
+                h.typed_insert(origin.parse::<Origin>().unwrap());
+            })
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().typed_get(),
+            allowed.then(|| AccessControlAllowOrigin::try_from(origin).unwrap())
+        );
+        let vary = response.headers().typed_get::<Vary>().unwrap();
+        assert_eq!(
+            vary.iter_strs().collect::<Vec<_>>(),
+            [ORIGIN.as_str(), X_FORWARDED_HOST.as_str()]
+        );
         Ok(())
     }
 
@@ -391,7 +567,7 @@ mod tests {
 
         for idx in 0..2 {
             let name = KrateName::from_str(&format!("queued-crate-{idx}"))?;
-            queue.add_crate(&name, &V1, 0).await?;
+            queue.add_crate(&name, &V1, 0.into()).await?;
         }
 
         let web = env.web_app().await;
@@ -411,7 +587,10 @@ mod tests {
             .next()
             .expect("missing queue alert");
 
-        assert_eq!(alert.attributes.borrow().get("href"), Some("/-/status/"));
+        assert_eq!(
+            alert.attributes.borrow().get("href"),
+            Some("https://docs.rs/-/status/")
+        );
         assert!(alert.text_contents().trim().is_empty());
         Ok(())
     }

@@ -3,15 +3,16 @@
 //! A transition consumes its in-progress handle and checks the database state.
 
 use crate::releases::update_build_status;
-use anyhow::{Result, anyhow};
-use chrono::{DateTime, Utc};
-use docs_rs_storage::{AsyncStorage, StreamingBlob};
+use anyhow::{Context as _, Result, anyhow};
+use docs_rs_storage::{AsyncStorage, Blob};
 use docs_rs_types::{
-    BuildError, BuildId, BuildStatus, ByteSize, Duration, KrateName, ReleaseId, Version,
+    BuildError, BuildId, BuildStatus, ByteSize, Duration, KrateName, NullableTimestamp, ReleaseId,
+    RustcVersion, Version,
 };
-use docs_rs_utils::rustc_version::parse_rustc_date;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
-use tracing::{debug, error};
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx as _;
+use tracing::debug;
 
 #[derive(Debug, Copy, Clone, Default)]
 pub enum BuildLogKind {
@@ -95,8 +96,8 @@ impl BuildLog {
         self.successful
     }
 
-    pub async fn fetch(&self, storage: &AsyncStorage) -> Result<StreamingBlob> {
-        storage.get_stream(&self.storage_path).await
+    pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
+        storage.get(&self.storage_path).await
     }
 }
 
@@ -109,8 +110,8 @@ pub struct Finished {
     pub errors: Option<String>,
     pub error_kind: Option<String>,
     /// Historical builds may lack completion metadata.
-    pub finished_at: Option<DateTime<Utc>>,
-    pub rustc_version: Option<String>,
+    pub finished_at: Option<Timestamp>,
+    pub rustc_version: Option<RustcVersion>,
     pub docsrs_version: Option<String>,
     pub memory_peak: Option<ByteSize>,
     pub documentation_size: Option<ByteSize>,
@@ -119,7 +120,7 @@ pub struct Finished {
 #[derive(Debug)]
 pub struct EarlyFailure {
     /// Historical early failures may lack a completion timestamp.
-    pub finished_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<Timestamp>,
     pub errors: Option<String>,
     pub error_kind: Option<String>,
 }
@@ -150,7 +151,7 @@ impl BuildError for CompletionError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Build<State> {
     id: BuildId,
-    started_at: Option<DateTime<Utc>>,
+    started_at: Option<Timestamp>,
     logs: Vec<(String, bool)>,
     has_legacy_output: bool,
     default_target: Option<String>,
@@ -161,9 +162,11 @@ pub struct Build<State> {
 struct BuildRow {
     id: BuildId,
     build_status: BuildStatus,
-    build_started: Option<DateTime<Utc>>,
-    build_finished: Option<DateTime<Utc>>,
-    rustc_version: Option<String>,
+    #[sqlx(try_from = "NullableTimestamp")]
+    build_started: Option<Timestamp>,
+    #[sqlx(try_from = "NullableTimestamp")]
+    build_finished: Option<Timestamp>,
+    rustc_version: Option<RustcVersion>,
     docsrs_version: Option<String>,
     memory_peak: Option<ByteSize>,
     documentation_size: Option<ByteSize>,
@@ -277,7 +280,7 @@ macro_rules! forward_build_methods {
 impl AnyBuild {
     forward_build_methods! {
         pub fn id(&self) -> BuildId;
-        pub fn started_at(&self) -> Option<DateTime<Utc>>;
+        pub fn started_at(&self) -> Option<Timestamp>;
         pub fn logs(&self) -> &[(String, bool)];
         pub fn has_legacy_output(&self) -> bool;
         pub fn default_target(&self) -> Option<&str>;
@@ -296,9 +299,13 @@ impl AnyBuild {
     }
 
     /// Start a new attempt, marking any previous in-progress attempts aborted.
+    ///
+    /// `build_server` is the name of the build server running the build,
+    /// the machine's hostname when unset.
     pub async fn start(
         conn: &mut sqlx::PgConnection,
         release_id: ReleaseId,
+        build_server: Option<&str>,
     ) -> Result<Build<InProgress>> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
         let conn = &mut *transaction;
@@ -325,7 +332,7 @@ impl AnyBuild {
                RETURNING id as "id: BuildId" "#,
             release_id.0,
             BuildStatus::InProgress as BuildStatus,
-            hostname.to_str().unwrap_or(""),
+            build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
         )
         .fetch_one(&mut *conn)
         .await?;
@@ -345,7 +352,7 @@ impl AnyBuild {
     /// match AnyBuild::open(conn, build_id).await? {
     ///     AnyBuild::InProgress(build) => {
     ///         let finished = build.finish()
-    ///             .rustc_version("rustc 1.84.0-nightly (000000000 2024-10-01)")
+    ///             .rustc_version(&"rustc 1.84.0-nightly (000000000 2024-10-01)".parse()?)
     ///             .docsrs_version("docs.rs 1.0.0")
     ///             .successful(false)
     ///             .error(&error)
@@ -446,7 +453,7 @@ impl AnyBuild {
         }
     }
 
-    pub fn build_time(&self) -> Option<DateTime<Utc>> {
+    pub fn build_time(&self) -> Option<Timestamp> {
         match self {
             Self::Finished(build) => build.build_time(),
             Self::EarlyFailure(build) => build.state.finished_at.or(build.started_at),
@@ -455,17 +462,17 @@ impl AnyBuild {
     }
 
     pub fn duration(&self) -> Option<Duration> {
-        self.duration_at(Utc::now())
+        self.duration_at(Timestamp::now())
     }
 
     /// Compute elapsed time at a supplied instant for in-progress builds.
-    pub fn duration_at(&self, now: DateTime<Utc>) -> Option<Duration> {
+    pub fn duration_at(&self, now: Timestamp) -> Option<Duration> {
         let end = match self {
             Self::InProgress(_) => now,
             Self::Finished(build) => build.state.finished_at?,
             Self::EarlyFailure(build) => build.state.finished_at?,
         };
-        (end - self.started_at()?).to_std().ok().map(Into::into)
+        end.duration_since(self.started_at()?).try_into().ok()
     }
 }
 
@@ -539,7 +546,7 @@ impl<State> Build<State> {
         }
     }
 
-    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+    pub fn started_at(&self) -> Option<Timestamp> {
         self.started_at
     }
 
@@ -564,7 +571,7 @@ impl<State> Build<State> {
 }
 
 impl Build<Finished> {
-    pub fn build_time(&self) -> Option<DateTime<Utc>> {
+    pub fn build_time(&self) -> Option<Timestamp> {
         self.state.finished_at.or(self.started_at)
     }
 }
@@ -670,10 +677,11 @@ impl Build<InProgress> {
     pub async fn finish(
         self,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
-        rustc_version: &str,
+        rustc_version: &RustcVersion,
         docsrs_version: &str,
         successful: bool,
         documentation_size: Option<ByteSize>,
+        documentation_file_count: Option<u64>,
         memory_peak: Option<ByteSize>,
         #[builder(with = |error: &impl BuildError| CompletionError {
             message: error.to_string(),
@@ -690,21 +698,10 @@ impl Build<InProgress> {
         };
         let conn = &mut *transaction;
         debug!("updating build after finishing");
-        let hostname = hostname::get()?;
-
-        let rustc_date = match parse_rustc_date(rustc_version) {
-            Ok(date) => Some(date),
-            Err(err) => {
-                // in the database we see cases where the rustc version is missing
-                // in the builds-table. In this case & if we can't parse the version
-                // we just want to log an error, but still finish the build.
-                error!(
-                    "Failed to parse date from rustc version \"{}\": {:?}",
-                    rustc_version, err
-                );
-                None
-            }
-        };
+        let documentation_file_count = documentation_file_count
+            .map(i64::try_from)
+            .transpose()
+            .context("documentation file count exceeds PostgreSQL BIGINT range")?;
 
         let release_id = sqlx::query_scalar!(
             r#"UPDATE builds
@@ -712,26 +709,26 @@ impl Build<InProgress> {
              rustc_version = $1,
              docsrs_version = $2,
              build_status = $3,
-             build_server = $4,
-             errors = $5,
-             documentation_size = $6,
-             rustc_nightly_date = $7,
+             errors = $4,
+             documentation_size = $5,
+             documentation_file_count = $10,
+             rustc_nightly_date = $6,
              build_finished = NOW(),
-             error_kind = $8,
-             memory_peak = $9
+             error_kind = $7,
+             memory_peak = $8
          WHERE
-            id = $10
+            id = $9
          RETURNING rid as "rid: ReleaseId" "#,
-            rustc_version,
+            rustc_version as _,
             docsrs_version,
             status as BuildStatus,
-            hostname.to_str().unwrap_or(""),
             error.as_ref().map(|err| err.to_string()),
             documentation_size as _,
-            rustc_date,
+            rustc_version.date().to_sqlx(),
             error.as_ref().map(|err| err.kind()),
             memory_peak as _,
             self.id as _,
+            documentation_file_count,
         )
         .fetch_one(&mut *conn)
         .await?;
@@ -813,19 +810,25 @@ mod tests {
         releases::{initialize_crate, initialize_release},
         testing::TestDatabase,
     };
-    use chrono::NaiveDate;
     use docs_rs_config::AppConfig as _;
     use docs_rs_opentelemetry::testing::TestMetrics;
-    use docs_rs_storage::{StorageKind, testing::TestStorage};
+    use docs_rs_storage::{PathNotFoundError, StorageKind, testing::TestStorage};
     use docs_rs_types::{
         SimpleBuildError,
         testing::{KRATE, V0_1, V1},
     };
+    use jiff::{SignedDuration, civil::date};
+
+    const RUSTC_VERSION: &str = "rustc 1.84.0-nightly (e7c0d2750 2024-10-15)";
+
+    fn seconds(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
 
     fn snapshot<State>(state: State) -> Build<State> {
         Build {
             id: BuildId(1),
-            started_at: DateTime::from_timestamp(1_000, 0),
+            started_at: Some(seconds(1_000)),
             logs: Vec::new(),
             has_legacy_output: false,
             default_target: None,
@@ -880,7 +883,7 @@ mod tests {
             status,
             errors: None,
             error_kind: None,
-            finished_at: DateTime::from_timestamp(1_042, 0),
+            finished_at: Some(seconds(1_042)),
             rustc_version: None,
             docsrs_version: None,
             memory_peak: None,
@@ -891,14 +894,14 @@ mod tests {
     #[test]
     fn finished_duration_uses_completion_not_now() {
         let mut build = snapshot(finished_state(BuildStatus::Success));
-        let now = DateTime::from_timestamp(0, 0).unwrap();
+        let now = seconds(0);
         assert_eq!(
             AnyBuild::Finished(build.clone()).duration_at(now),
             Some(std::time::Duration::from_secs(42).into())
         );
         build.state.finished_at = None;
         assert_eq!(AnyBuild::Finished(build.clone()).duration_at(now), None);
-        build.state.finished_at = DateTime::from_timestamp(999, 0);
+        build.state.finished_at = Some(seconds(999));
         assert_eq!(AnyBuild::Finished(build.clone()).duration_at(now), None);
         build.started_at = None;
         assert_eq!(AnyBuild::Finished(build).duration_at(now), None);
@@ -926,7 +929,7 @@ mod tests {
 
     #[test]
     fn early_failure_duration_uses_completion_time() {
-        let finished_at = DateTime::from_timestamp(1_042, 0);
+        let finished_at = Some(seconds(1_042));
         let build = AnyBuild::EarlyFailure(snapshot(EarlyFailure {
             finished_at,
             errors: None,
@@ -934,7 +937,7 @@ mod tests {
         }));
         assert_eq!(build.build_time(), finished_at);
         assert_eq!(
-            build.duration_at(DateTime::from_timestamp(0, 0).unwrap()),
+            build.duration_at(seconds(0)),
             Some(std::time::Duration::from_secs(42).into())
         );
     }
@@ -1016,7 +1019,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id).await?;
+        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
         build
             .publish_build_log()
             .target("existing")
@@ -1075,7 +1078,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id).await?;
+        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
         assert_eq!(build.default_target(), None);
         build
             .publish_build_log()
@@ -1094,7 +1097,7 @@ mod tests {
         let error = SimpleBuildError("failure".into());
         let finished = build
             .finish()
-            .rustc_version("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docs.rs test")
             .successful(false)
             .memory_peak(ByteSize::mib(12))
@@ -1117,7 +1120,7 @@ mod tests {
         assert!(
             stale
                 .finish()
-                .rustc_version("stale")
+                .rustc_version(&RUSTC_VERSION.parse()?)
                 .docsrs_version("stale")
                 .successful(true)
                 .save(&mut conn)
@@ -1128,7 +1131,7 @@ mod tests {
             panic!("expected finished build")
         };
         assert_eq!(reopened, finished);
-        let early = AnyBuild::start(&mut conn, release_id)
+        let early = AnyBuild::start(&mut conn, release_id, None)
             .await?
             .fail_early()
             .error(&error)
@@ -1148,7 +1151,7 @@ mod tests {
 
     #[test]
     fn in_progress_duration_at() {
-        let started_at = DateTime::from_timestamp(1_000, 0).unwrap();
+        let started_at = seconds(1_000);
         let mut build = AnyBuild::InProgress(Build {
             id: BuildId(1),
             started_at: Some(started_at),
@@ -1158,7 +1161,7 @@ mod tests {
             state: InProgress,
         });
         assert_eq!(
-            build.duration_at(started_at + chrono::Duration::seconds(42)),
+            build.duration_at(started_at + SignedDuration::from_secs(42)),
             Some(std::time::Duration::from_secs(42).into())
         );
         assert_eq!(
@@ -1166,7 +1169,7 @@ mod tests {
             Some(std::time::Duration::ZERO.into())
         );
         assert_eq!(
-            build.duration_at(started_at - chrono::Duration::seconds(1)),
+            build.duration_at(started_at - SignedDuration::from_secs(1)),
             None
         );
         if let AnyBuild::InProgress(build) = &mut build {
@@ -1183,7 +1186,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         for filename in ["b.txt", "a.txt"] {
             storage
                 .store_one(
@@ -1193,15 +1196,7 @@ mod tests {
                 .await?;
         }
         let listed = build.list_build_logs(&storage).await?;
-        assert_eq!(
-            listed[0]
-                .fetch(&storage)
-                .await?
-                .materialize(ByteSize::MAX)
-                .await?
-                .content,
-            b"a.txt"
-        );
+        assert_eq!(listed[0].fetch(&storage).await?.content, &b"a.txt"[..]);
         assert_eq!(
             listed
                 .into_iter()
@@ -1210,14 +1205,8 @@ mod tests {
             vec![("a.txt".into(), None), ("b.txt".into(), None)]
         );
         assert_eq!(
-            build
-                .build_log("a.txt")
-                .fetch(&storage)
-                .await?
-                .materialize(ByteSize::MAX)
-                .await?
-                .content,
-            b"a.txt"
+            build.build_log("a.txt").fetch(&storage).await?.content,
+            &b"a.txt"[..]
         );
         let error = build
             .build_log("missing.txt")
@@ -1261,10 +1250,10 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let finished = AnyBuild::start(&mut conn, release_id)
+        let finished = AnyBuild::start(&mut conn, release_id, None)
             .await?
             .finish()
-            .rustc_version("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docs.rs test")
             .successful(true)
             .memory_peak(ByteSize::mib(12))
@@ -1300,7 +1289,7 @@ mod tests {
                 .is_none()
         );
 
-        let in_progress = AnyBuild::start(&mut conn, release_id).await?;
+        let in_progress = AnyBuild::start(&mut conn, release_id, None).await?;
         let builds = AnyBuild::for_release(&mut conn, &KRATE, &V0_1).await?;
         assert_eq!(
             builds.iter().map(AnyBuild::id).collect::<Vec<_>>(),
@@ -1337,7 +1326,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id).await?;
+        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
 
         // Failed uploads are omitted even when using a single connection.
         let rejected = || {
@@ -1405,14 +1394,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            build
-                .build_log("target.txt")
-                .fetch(&storage)
-                .await?
-                .materialize(ByteSize::MAX)
-                .await?
-                .content,
-            b"html"
+            build.build_log("target.txt").fetch(&storage).await?.content,
+            &b"html"[..]
         );
         for (filename, _) in logs {
             assert!(
@@ -1431,14 +1414,14 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         let id = build.id();
         let AnyBuild::InProgress(stale) = AnyBuild::open(&mut conn, id).await? else {
             panic!("new attempt should be in progress");
         };
         build
             .finish()
-            .rustc_version("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docs.rs test")
             .successful(true)
             .save(&mut conn)
@@ -1458,7 +1441,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let early = AnyBuild::start(&mut conn, release_id)
+        let early = AnyBuild::start(&mut conn, release_id, None)
             .await?
             .fail_early()
             .save(&mut conn)
@@ -1478,10 +1461,10 @@ mod tests {
         let historical = AnyBuild::open(&mut conn, early.id()).await?;
         assert!(matches!(&historical, AnyBuild::EarlyFailure(_)));
         assert!(historical.duration().is_none());
-        let finished = AnyBuild::start(&mut conn, release_id)
+        let finished = AnyBuild::start(&mut conn, release_id, None)
             .await?
             .finish()
-            .rustc_version("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docs.rs test")
             .successful(false)
             .save(&mut conn)
@@ -1504,7 +1487,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id).await?;
+        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
         build
             .publish_build_log()
@@ -1539,7 +1522,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
@@ -1553,6 +1536,7 @@ mod tests {
                 rustc_version,
                 docsrs_version,
                 build_started,
+                build_finished,
                 build_status as "build_status: BuildStatus",
                 errors,
                 error_kind
@@ -1566,9 +1550,18 @@ mod tests {
         assert!(row.rustc_version.is_none());
         assert!(row.docsrs_version.is_none());
         assert!(row.build_started.is_some());
+        assert!(row.build_finished.is_some());
         assert_eq!(row.build_status, BuildStatus::Failure);
         assert_eq!(row.errors, Some("build error: error message".into()));
         assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
+
+        let last_build_time = sqlx::query_scalar!(
+            "SELECT last_build_time FROM release_build_status WHERE rid = $1",
+            release_id.0,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!(last_build_time, row.build_finished);
 
         Ok(())
     }
@@ -1581,12 +1574,12 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
             .finish()
-            .rustc_version("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docsrs_version")
             .successful(true)
             .save(&mut conn)
@@ -1607,16 +1600,10 @@ mod tests {
         .fetch_one(&mut *conn)
         .await?;
 
-        assert_eq!(
-            row.rustc_version,
-            Some("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)".into())
-        );
+        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
         assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
         assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(
-            row.rustc_nightly_date,
-            Some(NaiveDate::from_ymd_opt(2024, 10, 15).unwrap())
-        );
+        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
         assert!(row.errors.is_none());
         assert!(row.error_kind.is_none());
 
@@ -1624,22 +1611,23 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_success_invalid_rustc_date() -> Result<()> {
+    async fn test_finish_build_success_with_statistics() -> Result<()> {
         let test_metrics = TestMetrics::new();
         let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
 
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
             .finish()
-            .rustc_version("rustc_version")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docsrs_version")
             .successful(true)
             .documentation_size(42u64.into())
+            .documentation_file_count(7)
             .memory_peak(23u64.into())
             .save(&mut conn)
             .await?;
@@ -1650,6 +1638,7 @@ mod tests {
                 docsrs_version,
                 build_status as "build_status: BuildStatus",
                 documentation_size,
+                documentation_file_count,
                 memory_peak,
                 errors,
                 error_kind,
@@ -1661,12 +1650,13 @@ mod tests {
         .fetch_one(&mut *conn)
         .await?;
 
-        assert_eq!(row.rustc_version, Some("rustc_version".into()));
+        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
         assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
         assert_eq!(row.build_status, BuildStatus::Success);
         assert_eq!(row.documentation_size, Some(42));
+        assert_eq!(row.documentation_file_count, Some(7));
         assert_eq!(row.memory_peak, Some(23));
-        assert!(row.rustc_nightly_date.is_none());
+        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
         assert!(row.errors.is_none());
         assert!(row.error_kind.is_none());
 
@@ -1681,12 +1671,12 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
             .finish()
-            .rustc_version("rustc_version")
+            .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docsrs_version")
             .successful(BuildStatus::Failure == BuildStatus::Success)
             .maybe_error(Some(&SimpleBuildError("error message".into())))
@@ -1699,6 +1689,7 @@ mod tests {
                 docsrs_version,
                 build_status as "build_status: BuildStatus",
                 documentation_size,
+                documentation_file_count,
                 errors,
                 error_kind
                FROM builds
@@ -1708,12 +1699,13 @@ mod tests {
         .fetch_one(&mut *conn)
         .await?;
 
-        assert_eq!(row.rustc_version, Some("rustc_version".into()));
+        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
         assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
         assert_eq!(row.build_status, BuildStatus::Failure);
         assert_eq!(row.errors, Some("build error: error message".into()));
         assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
         assert!(row.documentation_size.is_none());
+        assert!(row.documentation_file_count.is_none());
 
         Ok(())
     }
@@ -1727,7 +1719,7 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
 
-        let build = AnyBuild::start(&mut conn, release_id).await?;
+        let build = AnyBuild::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         let id = sqlx::query_scalar!(
@@ -1739,8 +1731,25 @@ mod tests {
 
         assert_eq!(build_id, id);
 
-        let another_build_id = AnyBuild::start(&mut conn, release_id).await?.id();
+        let another_build_id = AnyBuild::start(&mut conn, release_id, None).await?.id();
         assert_ne!(build_id, another_build_id);
+
+        // the configured name is kept when the build finishes
+        let named = AnyBuild::start(&mut conn, release_id, Some("builder-1"))
+            .await?
+            .finish()
+            .rustc_version(&RUSTC_VERSION.parse()?)
+            .docsrs_version("docsrs_version")
+            .successful(true)
+            .save(&mut conn)
+            .await?;
+        let build_server = sqlx::query_scalar!(
+            "SELECT build_server FROM builds WHERE id = $1",
+            named.id().0
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!(build_server.as_deref(), Some("builder-1"));
 
         Ok(())
     }
@@ -1754,8 +1763,8 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
 
-        let first_build_id = AnyBuild::start(&mut conn, release_id).await?.id();
-        let second_build_id = AnyBuild::start(&mut conn, release_id).await?.id();
+        let first_build_id = AnyBuild::start(&mut conn, release_id, None).await?.id();
+        let second_build_id = AnyBuild::start(&mut conn, release_id, None).await?.id();
 
         assert_ne!(first_build_id, second_build_id);
 

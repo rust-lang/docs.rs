@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                   c.name as \"name: KrateName\",\n                   r.version as \"version: Version\"\n               FROM release_build_status AS rbs\n               INNER JOIN releases AS r ON r.id = rbs.rid\n               INNER JOIN crates AS c ON c.id = r.crate_id\n               WHERE\n                   r.rustdoc_status = TRUE AND\n                   r.id IS DISTINCT FROM c.latest_version_id\n                   AND NOT EXISTS (\n                       SELECT 1 FROM queue AS q\n                       WHERE q.name = c.name AND q.version = r.version\n                   )\n               ORDER BY rbs.last_build_time ASC\n               LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name: KrateName",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "crates",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version: Version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "releases",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "76860692efef1968feb21a7ec09d5dd98571fd5f85bcd3dede862e344fc9fcd2"
+}

@@ -1,19 +1,22 @@
 mod abnormalities;
+mod statistics;
 
 use anyhow::Result;
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use abnormalities::{Abnormality, Alert};
+pub use statistics::DocumentationStatistics;
 
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum ConfigName {
-    RustcVersion,
     LastSeenIndexReference,
     QueueLocked,
+    BuildsLocked,
     Toolchain,
     Abnormality,
     Alert,
+    DocumentationStatistics,
 }
 
 pub async fn set_config(
@@ -61,14 +64,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, testing::TestDatabase};
-    use docs_rs_config::AppConfig as _;
-    use docs_rs_opentelemetry::testing::TestMetrics;
+    use crate::testing::TestDatabase;
     use serde_json::Value;
     use test_case::test_case;
 
-    #[test_case(ConfigName::RustcVersion, "rustc_version")]
     #[test_case(ConfigName::QueueLocked, "queue_locked")]
+    #[test_case(ConfigName::BuildsLocked, "builds_locked")]
     #[test_case(ConfigName::LastSeenIndexReference, "last_seen_index_reference")]
     #[test_case(ConfigName::Abnormality, "abnormality")]
     fn test_configname_variants(variant: ConfigName, expected: &'static str) {
@@ -78,8 +79,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_get_config_empty() -> anyhow::Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         sqlx::query!("DELETE FROM config")
@@ -87,7 +87,7 @@ mod tests {
             .await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );
@@ -96,8 +96,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_set_and_get_config_() -> anyhow::Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         sqlx::query!("DELETE FROM config")
@@ -105,19 +104,19 @@ mod tests {
             .await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );
 
         set_config(
             &mut conn,
-            ConfigName::RustcVersion,
+            ConfigName::LastSeenIndexReference,
             Value::String("some value".into()),
         )
         .await?;
         assert_eq!(
-            get_config(&mut conn, ConfigName::RustcVersion).await?,
+            get_config(&mut conn, ConfigName::LastSeenIndexReference).await?,
             Some("some value".to_string())
         );
         Ok(())
@@ -125,26 +124,25 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_remove_existing_config() -> anyhow::Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         set_config(
             &mut conn,
-            ConfigName::RustcVersion,
+            ConfigName::LastSeenIndexReference,
             Value::String("some value".into()),
         )
         .await?;
 
         assert_eq!(
-            get_config(&mut conn, ConfigName::RustcVersion).await?,
+            get_config(&mut conn, ConfigName::LastSeenIndexReference).await?,
             Some("some value".to_string())
         );
 
-        remove_config(&mut conn, ConfigName::RustcVersion).await?;
+        remove_config(&mut conn, ConfigName::LastSeenIndexReference).await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );
@@ -153,18 +151,17 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_remove_missing_config_is_noop() -> anyhow::Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         sqlx::query!("DELETE FROM config")
             .execute(&mut *conn)
             .await?;
 
-        remove_config(&mut conn, ConfigName::RustcVersion).await?;
+        remove_config(&mut conn, ConfigName::LastSeenIndexReference).await?;
 
         assert!(
-            get_config::<String>(&mut conn, ConfigName::RustcVersion)
+            get_config::<String>(&mut conn, ConfigName::LastSeenIndexReference)
                 .await?
                 .is_none()
         );

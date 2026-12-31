@@ -1,5 +1,19 @@
+use crate::Origin;
 use headers::{self, Header, HeaderMapExt};
-use http::{HeaderMap, HeaderValue};
+use http::{HeaderMap, HeaderValue, uri::Authority};
+use std::sync::LazyLock;
+
+pub const APEX_HOST: Authority = Authority::from_static("docs.rs");
+
+/// The subdomain of `docs_rs_types::testing::KRATE`.
+pub const SUBDOMAIN_HOST: Authority = Authority::from_static("krate.docs.rs");
+
+/// The origin of pages on `SUBDOMAIN_HOST`.
+pub static SUBDOMAIN_ORIGIN: LazyLock<Origin> =
+    LazyLock::new(|| format!("https://{SUBDOMAIN_HOST}").parse().unwrap());
+
+/// What the CDN sends as `Host` to our servers.
+pub const INTERNAL_HOST: Authority = Authority::from_static("docsrs.infra.rust-lang.org");
 
 /// Decode a `HeaderValue` into a typed header.
 pub fn test_typed_decode<H, V>(value: V) -> Result<Option<H>, headers::Error>

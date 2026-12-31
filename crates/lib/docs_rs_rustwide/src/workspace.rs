@@ -2,15 +2,16 @@ use crate::{
     BuildResult, CpuLimit, DUMMY_CRATE_NAME, DUMMY_CRATE_VERSION, HtmlOutput, ReleaseContext,
     StepResultExt, ToolchainExt as _, toolchain::ManagedToolchain, workspace_lock::WorkspaceLock,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use bon::bon;
 use docs_rs_build_limits::Limits;
-use docs_rs_types::ByteSize;
+use docs_rs_types::{ByteSize, RustcVersion};
 use docs_rs_utils::{APP_USER_AGENT, retry};
 use rustwide::{
     Crate, Toolchain, Workspace, WorkspaceBuilder,
-    cmd::{CommandError, DockerRuntime, SandboxBuilder, SandboxImage},
+    cmd::{Command, CommandError, DockerRuntime, SandboxBuilder, SandboxImage},
 };
+use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -32,6 +33,15 @@ pub enum ImagePullPolicy {
     /// Prefer an existing local image and pull only when it is missing.
     #[default]
     LocalOrRemote,
+}
+
+/// The OCI labels of a sandbox image that tell which commit of which repository built it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SandboxImageLabels {
+    #[serde(rename = "org.opencontainers.image.revision")]
+    pub revision: Option<String>,
+    #[serde(rename = "org.opencontainers.image.source")]
+    pub repository: Option<String>,
 }
 
 /// Describes how the sandbox image should be resolved whenever the workspace is initialized.
@@ -439,6 +449,39 @@ impl BuildEnvironment {
         self.workspace.get()
     }
 
+    /// The sandbox image in use, with its registry digest when it has one.
+    pub fn sandbox_image_name(&self) -> Option<String> {
+        self.workspace().sandbox_image().get_name_with_hash()
+    }
+
+    /// Where the sandbox image in use was built from.
+    ///
+    /// The labels are optional, an image without them (or without a registry digest to look
+    /// up) gives `None` fields. Failing to read or parse them is an error.
+    pub fn sandbox_image_labels(&self) -> Result<SandboxImageLabels> {
+        let Some(image) = self.sandbox_image_name() else {
+            return Ok(SandboxImageLabels::default());
+        };
+        let output = Command::new(self.workspace(), "docker")
+            .args([
+                "image",
+                "inspect",
+                &image,
+                "--format",
+                "{{json .Config.Labels}}",
+            ])
+            .log_output(false)
+            .run_capture()
+            .with_context(|| format!("could not inspect sandbox image {image}"))?;
+        let [labels] = output.stdout_lines() else {
+            bail!("invalid output returned by `docker image inspect`");
+        };
+        // an image without labels prints `null`
+        let labels: Option<SandboxImageLabels> = serde_json::from_str(labels)
+            .with_context(|| format!("unexpected labels of sandbox image {image}"))?;
+        Ok(labels.unwrap_or_default())
+    }
+
     pub(crate) fn configured_toolchain(&self) -> &Toolchain {
         self.toolchain.get()
     }
@@ -465,7 +508,8 @@ impl BuildEnvironment {
         let system = sysinfo::System::new_with_specifics(
             sysinfo::RefreshKind::nothing()
                 .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
-        );
+        )
+        .context("error refreshing system info")?;
         let available = ByteSize::b(system.available_memory());
         if limits.memory() > available {
             bail!(
@@ -494,12 +538,51 @@ impl BuildEnvironment {
     /// CI toolchains use a stable synthetic version because rustup's normal
     /// `+toolchain` invocation cannot address CI artifacts.
     #[instrument(skip_all)]
-    pub fn rustc_version(&self) -> Result<String> {
+    pub fn rustc_version(&self) -> Result<RustcVersion> {
         self.toolchain.rustc_version(self.workspace())
     }
 
     pub(crate) fn ensure_target_installed(&self, target: impl AsRef<str>) -> Result<()> {
         self.toolchain
             .ensure_target_installed(self.workspace(), target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+
+    fn labels(revision: Option<&str>, repository: Option<&str>) -> SandboxImageLabels {
+        SandboxImageLabels {
+            revision: revision.map(Into::into),
+            repository: repository.map(Into::into),
+        }
+    }
+
+    #[test_case(
+        r#"{"org.opencontainers.image.revision":"15458c1","org.opencontainers.image.source":"https://github.com/rust-lang/crates-build-env","org.opencontainers.image.title":"crates-build-env"}"#,
+        labels(Some("15458c1"), Some("https://github.com/rust-lang/crates-build-env"));
+        "revision and source"
+    )]
+    #[test_case(
+        r#"{"org.opencontainers.image.version":"26.04"}"#,
+        labels(None, None);
+        "other labels only"
+    )]
+    #[test_case(r#"{}"#, labels(None, None); "no labels")]
+    #[test_case("null", labels(None, None); "image without labels")]
+    fn parses_image_labels(json: &str, expected: SandboxImageLabels) {
+        assert_eq!(
+            serde_json::from_str::<Option<SandboxImageLabels>>(json)
+                .unwrap()
+                .unwrap_or_default(),
+            expected
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_label_output() {
+        assert!(serde_json::from_str::<Option<SandboxImageLabels>>("not json").is_err());
     }
 }

@@ -1,6 +1,16 @@
 {% extends "base.html" %}
 {%- import "releases/header.html" as release_macros -%}
 
+{%- macro queued_crate_link(krate) -%}
+    {%- if krate.release_id.is_some() -%}
+        {%- set params = RustdocParams::new(krate.name).with_req_version(krate.version) -%}
+        <a href="{{ params.builds_url() }}">{{ krate.name }} {{ krate.version }}</a>
+    {%- else -%}
+        {#- our own pages would be a 404 before the first build -#}
+        <a href="https://crates.io/crates/{{ krate.name }}/{{ krate.version }}">{{ krate.name }} {{ krate.version }}</a>
+    {%- endif -%}
+{%- endmacro queued_crate_link -%}
+
 {%- block title -%}Queue - Docs.rs{%- endblock title -%}
 
 {%- block header -%}
@@ -27,11 +37,9 @@ centered
             </div>
         {%- endif %}
 
-        <div class="{% if !graph_urls.is_empty() %}build-queue-layout{% endif %}">
+        <div{% if !graph_urls.is_empty() +%} class="build-queue-layout"{% endif %}>
             <div class="recent-releases-container">
-                <div class="release">
-                    <strong>Currently being built</strong>
-                </div>
+                <h3>Currently being built</h3>
                 <table class="in-progress-builds">
                     <thead>
                         <tr>
@@ -74,37 +82,38 @@ centered
                     </tbody>
                 </table>
 
-                <div class="release">
-                    <strong>Build Queue</strong>
-                </div>
+                <h3>Build Queue</h3>
 
-                <ol class="queue-list">
-                    {%- if !queue.is_empty() -%}
-                        {% for crate_item in queue -%}
-                            <li>
-                                <a href="https://crates.io/crates/{{ crate_item.name }}/{{ crate_item.version }}">
-                                    {{- crate_item.name }} {{ crate_item.version -}}
-                                </a>
-
-                                {% if crate_item.priority != 0 -%}
-                                    (priority: {{ crate_item.priority }})
-                                {%- endif %}
-                            </li>
-                        {%- endfor %}
-                    {%- else %}
+                {%- if !queue.is_empty() -%}
+                    {% for group in queue -%}
+                        <section class="queue-priority">
+                            <h4>{{ group.priority.title() }}</h4>
+                            {%- if let Some(description) = group.priority.description() %}
+                                <div class="about">
+                                    <p>{{ description }}</p>
+                                </div>
+                            {%- endif %}
+                            <ol class="queue-list" start="{{ group.start }}">
+                                {% for crate_item in group.crates -%}
+                                    <li>
+                                        {% call queued_crate_link(krate=crate_item) %}{% endcall %}
+                                    </li>
+                                {%- endfor %}
+                            </ol>
+                        </section>
+                    {%- endfor %}
+                {%- else %}
+                    <div class="queue-list">
                         <strong>There is nothing in the build queue</strong>
-                    {%- endif %}
-                </ol>
+                    </div>
+                {%- endif %}
 
-                <div class="release">
-                    <strong>Rebuild Queue</strong>
-                </div>
+                <h4>{{ Priority::CONTINUOUS.title() }}</h4>
 
                 <div class="about">
-                    <p>
-                        We continuously rebuild the latest versions for all crates so they can
-                        benefit from new features in rustdoc.
-                    </p>
+                    {%- if let Some(description) = Priority::CONTINUOUS.description() %}
+                        <p>{{ description }}</p>
+                    {%- endif %}
                     {%- if !expand_rebuild_queue -%}
                         {% let rebuild_queue_len = rebuild_queue.len() %}
                         <p>There are currently {{ rebuild_queue_len }} crate{{ rebuild_queue_len|pluralize }} in the rebuild queue.</p>
@@ -113,19 +122,19 @@ centered
                 </div>
 
                 {%- if expand_rebuild_queue -%}
-                    <ol class="rebuild-queue-list">
-                        {%- if !rebuild_queue.is_empty() -%}
+                    {%- if !rebuild_queue.is_empty() -%}
+                        <ol class="rebuild-queue-list" start="{{ rebuild_queue_start }}">
                             {% for crate_item in rebuild_queue -%}
                                 <li>
-                                    <a href="https://crates.io/crates/{{ crate_item.name }}/{{ crate_item.version }}">
-                                        {{- crate_item.name }} {{ crate_item.version -}}
-                                    </a>
+                                    {% call queued_crate_link(krate=crate_item) %}{% endcall %}
                                 </li>
                             {%- endfor %}
-                        {%- else %}
+                        </ol>
+                    {%- else %}
+                        <div class="rebuild-queue-list">
                             <strong>There is nothing in the rebuild queue</strong>
-                        {%- endif %}
-                    </ol>
+                        </div>
+                    {%- endif %}
                 {%- endif -%}
             </div>
             {% if !graph_urls.is_empty() %}

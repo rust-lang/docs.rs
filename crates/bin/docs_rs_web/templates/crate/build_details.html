@@ -22,7 +22,7 @@
         <div class="recent-releases-container">
             <h4>Build #{{ build.id() }}
                 {%- if let Some(build_time) = build.build_time() %}
-                    {{~ build_time.format("%F %T") }}
+                    {{~ build_time.strftime("%F %T") }}
                 {%- endif -%}
             </h4>
 

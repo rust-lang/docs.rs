@@ -7,6 +7,8 @@ use tracing::debug;
 #[derive(Debug, Deserialize)]
 pub(crate) struct RustdocStatus {
     pub(crate) doc_status: bool,
+    /// canonical crate name, the requested name might use different `-`/`_`.
+    pub(crate) name: KrateName,
     pub(crate) version: Version,
 }
 

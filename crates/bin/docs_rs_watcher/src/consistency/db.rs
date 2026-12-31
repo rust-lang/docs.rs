@@ -49,7 +49,7 @@ pub(super) async fn load(conn: &mut sqlx::PgConnection) -> Result<Crates> {
             .map(|row| Release {
                 version: row.version.clone(),
                 yanked: row.yanked,
-                release_time: row.release_time,
+                release_time: row.release_time.map(jiff_sqlx::Timestamp::to_jiff),
             })
             .collect();
 
@@ -100,7 +100,7 @@ pub(super) async fn load_single(
         .map(|row| Release {
             version: row.version,
             yanked: row.yanked,
-            release_time: row.release_time,
+            release_time: row.release_time.map(jiff_sqlx::Timestamp::to_jiff),
         })
         .collect();
     releases.sort_by(|lhs, rhs| lhs.version.cmp(&rhs.version));
@@ -114,9 +114,9 @@ pub(super) async fn load_single(
 #[cfg(test)]
 mod tests {
     use crate::testing::TestEnvironment;
+    use docs_rs_types::timestamp;
 
     use super::*;
-    use chrono::{DateTime, Utc};
     use docs_rs_types::{
         KrateName,
         testing::{KRATE, V1, V2, V3},
@@ -128,9 +128,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_load() -> Result<()> {
         let env = TestEnvironment::new().await?;
-        let release_time = "2024-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+        let release_time = timestamp(2024, 1, 1, 0, 0, 0);
 
-        env.build_queue()?.add_crate(&QUEUED, &V1, 0).await?;
+        env.build_queue()?.add_crate(&QUEUED, &V1, 0.into()).await?;
         env.fake_release()
             .await
             .name("krate")
@@ -225,7 +225,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_load_single() -> Result<()> {
         let env = TestEnvironment::new().await?;
-        let release_time = "2024-01-01T00:00:00Z".parse::<DateTime<Utc>>()?;
+        let release_time = timestamp(2024, 1, 1, 0, 0, 0);
 
         env.fake_release()
             .await
@@ -240,7 +240,7 @@ mod tests {
             .version(V1)
             .create()
             .await?;
-        env.build_queue()?.add_crate(&KRATE, &V2, 0).await?;
+        env.build_queue()?.add_crate(&KRATE, &V2, 0.into()).await?;
 
         let mut conn = env.async_conn().await?;
         assert_eq!(

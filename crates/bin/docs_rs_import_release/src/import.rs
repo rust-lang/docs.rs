@@ -1,13 +1,18 @@
 use crate::{
     common::{DOCS_RS, download, download_to_temp_file},
-    rustdoc::{download_static_files, find_static_paths, find_successful_build_targets},
+    rustdoc::{
+        download_css_assets, download_static_files, find_static_paths,
+        find_successful_build_targets,
+    },
     rustdoc_status::fetch_rustdoc_status,
 };
 use anyhow::{Result, anyhow, bail};
 use docs_rs_cargo_metadata::CargoMetadata;
 use docs_rs_database::{
     build::{AnyBuild, Build, InProgress, NewBuildLog},
-    releases::{finish_release, initialize_crate, initialize_release},
+    releases::{
+        finish_release, initialize_crate, initialize_release, update_crate_data_in_database,
+    },
 };
 use docs_rs_registry_api::RegistryApi;
 use docs_rs_repository_stats::RepositoryStatsUpdater;
@@ -15,11 +20,9 @@ use docs_rs_rustdoc_json::{
     RUSTDOC_JSON_COMPRESSION_ALGORITHMS, RustdocJsonFormatVersion,
     read_format_version_from_rustdoc_json,
 };
-use docs_rs_storage::{AsyncStorage, rustdoc_archive_path, source_archive_path};
+use docs_rs_storage::{ArchiveStatistics, AsyncStorage, rustdoc_archive_path, source_archive_path};
 use docs_rs_storage::{compress, decompress, rustdoc_json_path};
-use docs_rs_types::{
-    ByteSize, CrateId, KrateName, ReleaseId, ReqVersion, SimpleBuildError, Version,
-};
+use docs_rs_types::{CrateId, KrateName, ReleaseId, ReqVersion, SimpleBuildError, Version};
 use docs_rs_utils::{BUILD_VERSION, spawn_blocking};
 use docsrs_metadata::Metadata;
 use std::collections::HashSet;
@@ -53,11 +56,12 @@ pub(crate) async fn import_test_release(
     if !status.doc_status {
         bail!("No rustdoc available for {name} {version}");
     }
+    let name = &status.name;
     let version = status.version;
 
     let crate_id = initialize_crate(&mut *conn, name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let mut build = AnyBuild::start(conn, release_id).await?;
+    let mut build = AnyBuild::start(conn, release_id, None).await?;
 
     let result = import_test_release_inner(
         &mut *conn,
@@ -73,13 +77,14 @@ pub(crate) async fn import_test_release(
     .await;
 
     match result {
-        Ok(documentation_size) => {
+        Ok(doc_stats) => {
             build
                 .finish()
-                .rustc_version("rustc 1.95.0-nightly (873d4682c 2026-01-25)")
+                .rustc_version(&"rustc 1.95.0-nightly (873d4682c 2026-01-25)".parse()?)
                 .docsrs_version(BUILD_VERSION)
                 .successful(true)
-                .documentation_size(documentation_size)
+                .documentation_size(doc_stats.original_size)
+                .documentation_file_count(doc_stats.file_count)
                 .save(conn)
                 .await?;
             Ok(())
@@ -107,7 +112,7 @@ async fn import_test_release_inner(
     crate_id: CrateId,
     release_id: ReleaseId,
     build: &mut Build<InProgress>,
-) -> Result<ByteSize> {
+) -> Result<ArchiveStatistics> {
     info!("download & inspect source from crates.io...");
     let source_dir = registry_api
         .download_and_extract_source(name, version)
@@ -190,7 +195,27 @@ async fn import_test_release_inner(
     info!("finding used rustdoc static files in HTML...");
     {
         let static_files = find_static_paths(&rustdoc_dir).await?;
-        download_static_files(storage, static_files.iter().map(AsRef::as_ref)).await?;
+        download_static_files(
+            storage,
+            static_files.required.iter().map(AsRef::as_ref),
+            true,
+        )
+        .await?;
+        download_css_assets(
+            storage,
+            static_files
+                .required
+                .iter()
+                .filter(|path| path.ends_with(".css"))
+                .map(AsRef::as_ref),
+        )
+        .await?;
+        download_static_files(
+            storage,
+            static_files.optional.iter().map(AsRef::as_ref),
+            false,
+        )
+        .await?;
     }
 
     info!("writing rustdoc files to storage...");
@@ -208,15 +233,17 @@ async fn import_test_release_inner(
         info!("copying rustdoc json for target {target}...");
 
         let json_compression = RUSTDOC_JSON_COMPRESSION_ALGORITHMS[0];
-        let rustdoc_json = decompress(
-            &*download(format!(
-                "{DOCS_RS}/crate/{name}/{version}/{target}/json.{}",
-                json_compression.file_extension()
-            ))
-            .await?,
-            json_compression,
-            usize::MAX,
-        )?;
+        // old releases have no rustdoc json
+        let Some(compressed) = download(format!(
+            "{DOCS_RS}/crate/{name}/{version}/{target}/json.{}",
+            json_compression.file_extension()
+        ))
+        .await?
+        else {
+            info!("no rustdoc json for target {target}, skipping");
+            continue;
+        };
+        let rustdoc_json = decompress(&*compressed, json_compression, usize::MAX)?;
         if rustdoc_json.is_empty() || rustdoc_json[0] != b'{' {
             bail!("invalid rustdoc json for {name} {version} {target}");
         }
@@ -254,8 +281,13 @@ async fn import_test_release_inner(
         algs,
         repository_id,
         source_stats.original_size,
+        source_stats.file_count,
     )
     .await?;
 
-    Ok(doc_stats.original_size)
+    info!("updating crate owners...");
+    let crate_data = registry_api.get_crate_data(name).await?;
+    update_crate_data_in_database(&mut *conn, name, &crate_data).await?;
+
+    Ok(doc_stats)
 }

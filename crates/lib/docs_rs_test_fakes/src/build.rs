@@ -2,7 +2,8 @@ use crate::errored_build::StoredBuildError;
 use anyhow::{Result, bail};
 use docs_rs_database::build::AnyBuild;
 use docs_rs_storage::AsyncStorage;
-use docs_rs_types::{ByteSize, ReleaseId};
+use docs_rs_types::{ByteSize, ReleaseId, RustcVersion, Version};
+use jiff::civil::{Date, date};
 use std::collections::HashMap;
 
 /// A deferred build fixture, persisted through the typed database API.
@@ -13,6 +14,11 @@ pub struct FakeBuild {
     lifecycle: Lifecycle,
     #[builder(field)]
     other_build_logs: HashMap<String, (String, bool)>,
+    /// `None` simulates a build row without rustc version / nightly date.
+    #[builder(field = Some(fake_rustc_version(date(1970, 1, 1))))]
+    rustc_version: Option<RustcVersion>,
+    #[builder(field = Some(33))]
+    documentation_file_count: Option<u64>,
 
     #[builder(
         required,
@@ -23,9 +29,6 @@ pub struct FakeBuild {
 
     #[builder(into)]
     db_build_log: Option<String>,
-
-    #[builder(into, default = "rustc 2.0.0-nightly (000000000 1970-01-01)")]
-    rustc_version: String,
 
     #[builder(into, default = "docs.rs 1.0.0 (000000000 1970-01-01)")]
     docsrs_version: String,
@@ -102,7 +105,7 @@ impl<S: fake_build_early_error_builder::State> FakeBuildEarlyErrorBuilder<S> {
         S: fake_build_early_error_builder::IsComplete,
     {
         let fixture = self.build();
-        let build = AnyBuild::start(conn, release_id).await?;
+        let build = AnyBuild::start(conn, release_id, None).await?;
         Ok(AnyBuild::EarlyFailure(
             build
                 .fail_early()
@@ -119,6 +122,22 @@ impl<S: State> FakeBuildBuilder<S> {
         S::S3BuildLog: IsUnset,
     {
         self.maybe_s3_build_log(None::<(String, bool)>)
+    }
+
+    pub fn rustc_version_date(mut self, year: i16, month: i8, day: i8) -> Self {
+        self.rustc_version = Some(fake_rustc_version(date(year, month, day)));
+        self
+    }
+
+    /// Store the build without `rustc_version` & `rustc_nightly_date`.
+    pub fn without_rustc_version(mut self) -> Self {
+        self.rustc_version = None;
+        self
+    }
+
+    pub fn documentation_file_count(mut self, documentation_file_count: Option<u64>) -> Self {
+        self.documentation_file_count = documentation_file_count;
+        self
     }
 
     pub fn build_log_for_other_target(
@@ -162,7 +181,7 @@ impl FakeBuild {
         release_id: ReleaseId,
         default_target: &str,
     ) -> Result<AnyBuild> {
-        let mut build = AnyBuild::start(conn, release_id).await?;
+        let mut build = AnyBuild::start(conn, release_id, None).await?;
         match self.lifecycle {
             Lifecycle::InProgress => return Ok(AnyBuild::InProgress(build)),
             Lifecycle::EarlyFailure => {
@@ -227,19 +246,43 @@ impl FakeBuild {
             }
         }
 
+        let rustc_version = self
+            .rustc_version
+            .clone()
+            .unwrap_or_else(|| fake_rustc_version(date(1970, 1, 1)));
+
         let build = build
             .finish()
-            .rustc_version(&self.rustc_version)
+            .rustc_version(&rustc_version)
             .docsrs_version(&self.docsrs_version)
             .successful(self.successful)
             .maybe_documentation_size(self.documentation_size)
+            .maybe_documentation_file_count(self.documentation_file_count)
             .maybe_memory_peak(self.memory_peak)
             .maybe_error(self.error.as_ref())
             .save(conn)
             .await?;
 
+        if self.rustc_version.is_none() {
+            sqlx::query!(
+                "UPDATE builds SET rustc_version = NULL, rustc_nightly_date = NULL WHERE id = $1",
+                build_id.0
+            )
+            .execute(&mut *conn)
+            .await?;
+            return AnyBuild::open(conn, build_id).await;
+        }
+
         Ok(AnyBuild::Finished(build))
     }
+}
+
+fn fake_rustc_version(date: Date) -> RustcVersion {
+    RustcVersion::new(
+        Version::parse("2.0.0-nightly").expect("valid semver"),
+        "000000000",
+        date,
+    )
 }
 
 #[cfg(test)]

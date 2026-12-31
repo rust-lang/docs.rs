@@ -16,17 +16,16 @@ pub(crate) static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("can't create request client & connection pool")
 });
 
-pub(crate) async fn download(url: impl reqwest::IntoUrl + fmt::Debug) -> Result<Vec<u8>> {
+/// download a URL, returns `None` on 404.
+pub(crate) async fn download(url: impl reqwest::IntoUrl + fmt::Debug) -> Result<Option<Vec<u8>>> {
     debug!("downloading...");
 
-    Ok(CLIENT
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?
-        .to_vec())
+    let response = CLIENT.get(url).send().await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+
+    Ok(Some(response.error_for_status()?.bytes().await?.to_vec()))
 }
 
 pub(crate) async fn download_to_temp_file(url: impl reqwest::IntoUrl) -> Result<fs::File> {

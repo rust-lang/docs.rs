@@ -10,7 +10,9 @@ use docs_rs_types::{KrateName, ReqVersion};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _guard = docs_rs_logging::init_from_environment().context("error initializing logging")?;
+    let _guard = docs_rs_logging::init_from_environment()
+        .await
+        .context("error initializing logging")?;
 
     if let Err(err) = CommandLine::parse().handle_args().await {
         eprintln!("error importing release: {err:?}");
@@ -40,7 +42,8 @@ impl CommandLine {
         let ctx = Context::builder()
             .with_runtime()
             .await?
-            .with_meter_provider()?
+            .with_meter_provider()
+            .await?
             .with_pool()
             .await?
             .with_storage()

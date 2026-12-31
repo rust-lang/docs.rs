@@ -1,5 +1,5 @@
-use chrono::{DateTime, TimeZone as _, Utc};
 use http::{HeaderMap, HeaderName};
+use jiff::Timestamp;
 
 // https://www.fastly.com/documentation/reference/api/#rate-limiting
 pub(crate) const FASTLY_RATELIMIT_REMAINING: HeaderName =
@@ -7,7 +7,7 @@ pub(crate) const FASTLY_RATELIMIT_REMAINING: HeaderName =
 pub(crate) const FASTLY_RATELIMIT_RESET: HeaderName =
     HeaderName::from_static("fastly-ratelimit-reset");
 
-pub(crate) fn fetch_rate_limit_state(headers: &HeaderMap) -> (Option<u64>, Option<DateTime<Utc>>) {
+pub(crate) fn fetch_rate_limit_state(headers: &HeaderMap) -> (Option<u64>, Option<Timestamp>) {
     // https://www.fastly.com/documentation/reference/api/#rate-limiting
     (
         headers
@@ -18,14 +18,13 @@ pub(crate) fn fetch_rate_limit_state(headers: &HeaderMap) -> (Option<u64>, Optio
             .get(FASTLY_RATELIMIT_RESET)
             .and_then(|hv| hv.to_str().ok())
             .and_then(|s| s.parse::<i64>().ok())
-            .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
+            .and_then(|ts| Timestamp::from_second(ts).ok()),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use http::HeaderValue;
 
     #[test]
@@ -40,9 +39,6 @@ mod tests {
 
         let (remaining, reset) = fetch_rate_limit_state(&hm);
         assert_eq!(remaining, Some(999));
-        assert_eq!(
-            reset,
-            Some(Utc.timestamp_opt(1452032384, 0).single().unwrap())
-        );
+        assert_eq!(reset, Some(Timestamp::from_second(1452032384).unwrap()));
     }
 }

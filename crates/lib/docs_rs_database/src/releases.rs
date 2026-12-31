@@ -5,9 +5,7 @@ use docs_rs_registry_api::{CrateData, CrateOwner, ReleaseData};
 use docs_rs_types::{
     ByteSize, CompressionAlgorithm, CrateId, DocCoverage, Feature, KrateName, ReleaseId, Version,
 };
-use docs_rs_utils::rustc_version::parse_rustc_date;
-use futures_util::stream::TryStreamExt;
-use slug::slugify;
+use jiff_sqlx::ToSqlx as _;
 use std::{
     fmt, fs,
     io::{BufRead, BufReader},
@@ -34,6 +32,7 @@ pub async fn finish_release(
     compression_algorithms: impl IntoIterator<Item = CompressionAlgorithm>,
     repository_id: Option<i32>,
     source_size: ByteSize,
+    source_file_count: u64,
 ) -> Result<()> {
     let source_dir = source_dir.as_ref();
     debug!("updating release data");
@@ -50,6 +49,8 @@ pub async fn finish_release(
     // NOTE: we're still inserting dummy data in case of empty release-data fields
     // or missing release data.
     let registry_data = registry_data.clone().for_database();
+    let source_file_count = i64::try_from(source_file_count)
+        .context("source file count exceeds PostgreSQL BIGINT range")?;
 
     let result = sqlx::query!(
         r#"UPDATE releases
@@ -71,10 +72,11 @@ pub async fn finish_release(
                default_target = $17,
                features = $18,
                repository_id = $19,
-               source_size = $20
+               source_size = $20,
+               source_file_count = $21
            WHERE id = $1"#,
         release_id.0,
-        registry_data.release_time,
+        registry_data.release_time.map(|time| time.to_sqlx()),
         serde_json::to_value(&dependencies)?,
         metadata_pkg.package_name(),
         registry_data.yanked,
@@ -93,6 +95,7 @@ pub async fn finish_release(
         features as Vec<Feature>,
         repository_id,
         source_size as _,
+        source_file_count,
     )
     .execute(&mut *conn)
     .await?;
@@ -404,10 +407,8 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::{Config, testing::TestDatabase};
+    use crate::testing::TestDatabase;
     use docs_rs_cargo_metadata::CargoMetadata;
-    use docs_rs_config::AppConfig as _;
-    use docs_rs_opentelemetry::testing::TestMetrics;
     use docs_rs_registry_api::OwnerKind;
     use docs_rs_types::{
         KrateName,
@@ -455,6 +456,7 @@ mod test {
             iter::empty(),
             None,
             24u64.into(),
+            7,
         )
         .await?;
 
@@ -463,8 +465,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_finish_release_uses_dummy_release_time() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
         let mut conn = db.async_conn().await?;
 
         let release_id = fake_release(&mut conn, &KRATE, &V0_1, &ReleaseData::dummy()).await?;
@@ -481,8 +482,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_finish_release_uses_dummy_release_time_when_missing() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
         let mut conn = db.async_conn().await?;
 
         let release_id = fake_release(
@@ -507,202 +507,8 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_set_build_to_error() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id).await?;
-
-        update_build_with_error(
-            &mut conn,
-            build_id,
-            Some(&SimpleBuildError("error message".into())),
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_started,
-                build_status as "build_status: BuildStatus",
-                errors,
-                error_kind
-               FROM builds
-               WHERE id = $1"#,
-            build_id as _
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert!(row.rustc_version.is_none());
-        assert!(row.docsrs_version.is_none());
-        assert!(row.build_started.is_some());
-        assert_eq!(row.build_status, BuildStatus::Failure);
-        assert_eq!(row.errors, Some("build error: error message".into()));
-        assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_success_valid_rustc_date() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id).await?;
-
-        finish_build(
-            &mut conn,
-            build_id,
-            "rustc 1.84.0-nightly (e7c0d2750 2024-10-15)",
-            "docsrs_version",
-            BuildStatus::Success,
-            None,
-            None,
-            None::<&SimpleBuildError>,
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                errors,
-                error_kind,
-                rustc_nightly_date
-                FROM builds
-                WHERE id = $1"#,
-            build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(
-            row.rustc_version,
-            Some("rustc 1.84.0-nightly (e7c0d2750 2024-10-15)".into())
-        );
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(
-            row.rustc_nightly_date,
-            Some(NaiveDate::from_ymd_opt(2024, 10, 15).unwrap())
-        );
-        assert!(row.errors.is_none());
-        assert!(row.error_kind.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_success_invalid_rustc_date() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id).await?;
-
-        finish_build(
-            &mut conn,
-            build_id,
-            "rustc_version",
-            "docsrs_version",
-            BuildStatus::Success,
-            Some(42u64.into()),
-            Some(23u64.into()),
-            None::<&SimpleBuildError>,
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                documentation_size,
-                memory_peak,
-                errors,
-                error_kind,
-                rustc_nightly_date
-                FROM builds
-                WHERE id = $1"#,
-            build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some("rustc_version".into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(row.documentation_size, Some(42));
-        assert_eq!(row.memory_peak, Some(23));
-        assert!(row.rustc_nightly_date.is_none());
-        assert!(row.errors.is_none());
-        assert!(row.error_kind.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_error() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id).await?;
-
-        finish_build(
-            &mut conn,
-            build_id,
-            "rustc_version",
-            "docsrs_version",
-            BuildStatus::Failure,
-            None,
-            None,
-            Some(&SimpleBuildError("error message".into())),
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                documentation_size,
-                errors,
-                error_kind
-               FROM builds
-               WHERE id = $1"#,
-            build_id as _
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some("rustc_version".into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Failure);
-        assert_eq!(row.errors, Some("build error: error message".into()));
-        assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
-        assert!(row.documentation_size.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn new_owner_long_avatar() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
@@ -742,8 +548,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn new_owners() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
@@ -783,8 +588,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn update_owner_details() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
@@ -833,8 +637,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn add_new_owners_and_delete_old() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
@@ -951,8 +754,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_initialize_crate() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
 
@@ -975,8 +777,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_initialize_release() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
@@ -1001,8 +802,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_long_crate_name() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
 
@@ -1020,8 +820,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_long_release_version() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
 
@@ -1051,8 +850,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_long_license() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
+        let db = TestDatabase::with_test_config().await?;
 
         let mut conn = db.async_conn().await?;
 
@@ -1095,6 +893,7 @@ mod test {
             iter::empty(),
             None,
             24u64.into(),
+            7,
         )
         .await?;
 

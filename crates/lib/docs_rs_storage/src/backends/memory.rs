@@ -6,15 +6,20 @@ use crate::{
     metrics::StorageMetrics,
     types::FileRange,
 };
-use anyhow::{Result, anyhow, bail};
-use chrono::Utc;
+use anyhow::{Result, bail};
 use dashmap::DashMap;
 use docs_rs_headers::compute_etag;
-use futures_util::stream::{self, BoxStream};
+use futures_util::stream::{self, BoxStream, StreamExt as _};
 use itertools::Itertools as _;
+use jiff::Timestamp;
 use tokio::fs;
 
 pub(crate) type UploadRejectionPredicate = fn(&str) -> bool;
+
+/// We stream stored objects in pieces of this size, like S3, where bodies arrive in pieces
+/// (TLS records are at most 16 KiB) and not as one big chunk.
+/// This way benchmarks and tests that stream from storage behave more like production.
+const STREAM_CHUNK_SIZE: usize = 16 * 1024;
 
 pub(crate) struct MemoryBackend {
     otel_metrics: StorageMetrics,
@@ -42,14 +47,21 @@ impl StorageBackendMethods for MemoryBackend {
         debug_assert!(blob.etag.is_some());
 
         if let Some(r) = range {
-            blob.content = blob
-                .content
-                .get(*r.start() as usize..=*r.end() as usize)
-                .ok_or_else(|| anyhow!("invalid range"))?
-                .to_vec();
+            let (start, end) = (*r.start() as usize, *r.end() as usize);
+            if start > end || end >= blob.content.len() {
+                bail!("invalid range");
+            }
+            blob.content = blob.content.slice(start..=end);
             blob.etag = Some(compute_etag(&blob.content));
         }
-        Ok(blob.into())
+
+        let content = blob.content.clone();
+        let mut stream: StreamingBlob = blob.into();
+        stream.content = stream::iter((0..content.len()).step_by(STREAM_CHUNK_SIZE).map(
+            move |start| Ok(content.slice(start..(start + STREAM_CHUNK_SIZE).min(content.len()))),
+        ))
+        .boxed();
+        Ok(stream)
     }
 
     async fn upload_stream(&self, upload: StreamUpload) -> Result<()> {
@@ -70,14 +82,14 @@ impl StorageBackendMethods for MemoryBackend {
         }
 
         let content = match source {
-            StreamUploadSource::Bytes(content) => content.to_vec(),
-            StreamUploadSource::File(path) => fs::read(&path).await?,
+            StreamUploadSource::Bytes(content) => content,
+            StreamUploadSource::File(path) => fs::read(&path).await?.into(),
         };
 
         let blob = Blob {
             path,
             mime,
-            date_updated: Utc::now(),
+            date_updated: Timestamp::now(),
             etag: Some(compute_etag(&content)),
             content,
             compression,

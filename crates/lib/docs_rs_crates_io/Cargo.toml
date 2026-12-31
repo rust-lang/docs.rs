@@ -9,7 +9,7 @@ repository.workspace = true
 edition.workspace = true
 
 [dependencies]
-chrono = { workspace = true }
+jiff = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

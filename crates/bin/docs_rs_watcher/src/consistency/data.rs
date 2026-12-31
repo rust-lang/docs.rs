@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use docs_rs_types::{KrateName, Version};
+use jiff::Timestamp;
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct Crate {
@@ -15,5 +15,5 @@ pub(super) type Releases = Vec<Release>;
 pub(super) struct Release {
     pub(super) version: Version,
     pub(super) yanked: Option<bool>,
-    pub(super) release_time: Option<DateTime<Utc>>,
+    pub(super) release_time: Option<Timestamp>,
 }

@@ -4,7 +4,8 @@ use docs_rs_env_vars::{env, maybe_env, require_env};
 use docs_rs_types::{ByteSize, Duration};
 use std::{
     io,
-    path::{self, Path, PathBuf},
+    num::NonZeroUsize,
+    path::{self, PathBuf},
     sync::Arc,
 };
 use strum::EnumString;
@@ -43,6 +44,9 @@ pub struct ArchiveIndexCacheConfig {
 
     // maximum disk space for the local archive index cache.
     pub max_size: ByteSize,
+
+    /// Number of dedicated Rayon workers for opening and reading cached indexes.
+    pub sqlite_threads: NonZeroUsize,
 
     // TTL for the local index cache
     pub ttl: Duration,
@@ -83,6 +87,10 @@ impl AppConfig for ArchiveIndexCacheConfig {
                 prefix.join("archive_cache"),
             )?)?,
             max_size: env("DOCSRS_ARCHIVE_INDEX_CACHE_MAX_SIZE", ByteSize::gib(50))?,
+            sqlite_threads: env(
+                "DOCSRS_ARCHIVE_INDEX_THREADS",
+                NonZeroUsize::new(32).unwrap(),
+            )?,
             ttl: env("DOCSRS_ARCHIVE_INDEX_CACHE_TTL", Duration::from_days(1))?,
             eviction_policy: maybe_env("DOCSRS_ARCHIVE_INDEX_CACHE_EVICTION_POLICY")?
                 .unwrap_or_default(),
@@ -121,7 +129,6 @@ pub struct Config {
 
     // Max size of the files served by the docs.rs frontend
     pub max_file_size: ByteSize,
-    pub max_file_size_html: ByteSize,
 
     // config for the local archive index cache
     pub archive_index_cache: Arc<ArchiveIndexCacheConfig>,
@@ -142,7 +149,6 @@ impl AppConfig for Config {
             s3_endpoint: maybe_env("S3_ENDPOINT")?,
             archive_index_cache: Arc::new(ArchiveIndexCacheConfig::from_environment()?),
             max_file_size: env("DOCSRS_MAX_FILE_SIZE", ByteSize::mib(50))?,
-            max_file_size_html: env("DOCSRS_MAX_FILE_SIZE_HTML", ByteSize::mib(50))?,
             #[cfg(any(test, feature = "testing"))]
             s3_bucket_is_temporary: false,
             network_parallelism: env("DOCSRS_NETWORK_PARALLELISM", 8usize.min(cores))?.max(1),
@@ -164,22 +170,12 @@ impl Config {
         f(self)
     }
 
-    pub fn max_file_size_for(&self, path: impl AsRef<Path>) -> ByteSize {
-        static HTML: &str = "html";
-
-        if let Some(ext) = path.as_ref().extension()
-            && ext == HTML
-        {
-            self.max_file_size_html
-        } else {
-            self.max_file_size
-        }
-    }
-
     #[cfg(any(feature = "testing", test))]
     pub fn test_config_with_kind(kind: StorageKind) -> anyhow::Result<Self> {
         let mut config = Self::from_environment()?;
         config.storage_backend = kind;
+        // tests opt into a limit when they need one
+        config.max_file_size = ByteSize::MAX;
 
         config.archive_index_cache = Arc::new(ArchiveIndexCacheConfig::test_config()?);
 

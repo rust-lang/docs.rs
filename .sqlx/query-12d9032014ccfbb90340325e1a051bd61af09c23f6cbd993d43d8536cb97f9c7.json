@@ -1,0 +1,93 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                id,\n                name as \"name: KrateName\",\n                version as \"version: Version\",\n                priority as \"priority: Priority\",\n                attempt,\n                enqueued_at as \"enqueued_at!: NullableTimestamp\",\n                (\n                    SELECT releases.id\n                    FROM releases\n                    INNER JOIN crates ON crates.id = releases.crate_id\n                    WHERE crates.name = queue.name AND releases.version = queue.version\n                ) AS \"release_id?: ReleaseId\"\n             FROM queue\n             ORDER BY priority ASC, attempt ASC, id ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name: KrateName",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version: Version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "priority: Priority",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "attempt",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue",
+            "name": "attempt"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "enqueued_at!: NullableTimestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue",
+            "name": "enqueued_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "release_id?: ReleaseId",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "12d9032014ccfbb90340325e1a051bd61af09c23f6cbd993d43d8536cb97f9c7"
+}

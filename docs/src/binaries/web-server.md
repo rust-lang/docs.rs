@@ -13,6 +13,16 @@ the stored rustdoc HTML files, rewriting them on the fly to match our UI.
 Because we recompress and rewrite HTML for many requests, we're more CPU-bound
 than a typical web server.
 
+## Keeping search engines out
+
+Set `DOCSRS_DISALLOW_SEARCH_ENGINES=true` in environments such as staging. The
+setting defaults to `false`. When enabled, `/robots.txt` disallows all crawling,
+and every response has an `X-Robots-Tag: noindex` header. After changing it,
+purge the CDN, which caches both.
+
+Crawlers that obey `robots.txt` won't see the header, so pages that are already
+indexed may need to be removed through the search engine's own tools.
+
 ## Health check
 
 `GET /-/health` (or `HEAD /-/health`) returns `200 OK` with

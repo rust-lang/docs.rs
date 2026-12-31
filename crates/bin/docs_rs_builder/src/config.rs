@@ -8,6 +8,8 @@ use std::{path::PathBuf, sync::Arc};
 
 #[derive(Debug)]
 pub struct Config {
+    /// Name this build server is listed under. Without it, nothing is registered or updated.
+    pub name: Option<String>,
     pub prefix: PathBuf,
     pub temp_dir: PathBuf,
 
@@ -17,6 +19,10 @@ pub struct Config {
 
     pub build_workspace_reinitialization_interval: Duration,
     pub build_toolchain_update_interval: Duration,
+
+    /// Only start another build when this many eligible jobs are queued.
+    /// When unset, skip the queue length check.
+    pub min_queue_length: Option<usize>,
 
     // Build params
     pub rustwide_workspace: PathBuf,
@@ -29,6 +35,10 @@ pub struct Config {
     pub disable_memory_limit: bool,
     /// Docker runtime the builder should use.
     pub docker_runtime: DockerRuntime,
+
+    /// Whether to output the build logs to stdout too,
+    /// or just store them on S3.
+    pub log_build_logs: bool,
 
     // other module configs
     pub build_limits: Arc<docs_rs_build_limits::Config>,
@@ -50,6 +60,8 @@ impl AppConfig for Config {
             .or(build_cpu_limit.map(CpuLimit::Quota));
 
         Ok(Self {
+            name: maybe_env("DOCSRS_BUILD_SERVER_NAME")?,
+            min_queue_length: maybe_env("DOCSRS_BUILD_MIN_QUEUE_LENGTH")?,
             temp_dir: prefix.join("tmp"),
             prefix,
             rustwide_workspace: env("DOCSRS_RUSTWIDE_WORKSPACE", PathBuf::from(".workspace"))?,
@@ -70,6 +82,7 @@ impl AppConfig for Config {
             )?,
             compiler_metrics_collection_path: maybe_env("DOCSRS_COMPILER_METRICS_PATH")?,
             docker_runtime: maybe_env("DOCSRS_DOCKER_RUNTIME")?.unwrap_or_default(),
+            log_build_logs: env("DOCSRS_LOG_BUILD_LOGS", true)?,
             build_limits: Arc::new(docs_rs_build_limits::Config::from_environment()?),
         })
     }
@@ -88,6 +101,7 @@ impl AppConfig for Config {
         config.include_default_targets = true;
         config.rustwide_workspace = docs_rs_rustwide::testing::test_workspace_path();
         config.docker_image = Some(docs_rs_rustwide::testing::test_sandbox_image());
+        config.log_build_logs = true;
 
         Ok(config)
     }

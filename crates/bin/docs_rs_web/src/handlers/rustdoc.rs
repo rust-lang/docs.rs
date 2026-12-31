@@ -5,20 +5,23 @@ use crate::{
     cache::{CachePolicy, STATIC_ASSET_CACHE_POLICY},
     error::{AxumNope, AxumResult},
     extractors::{
-        DbConnection, Path, WantedCompression,
+        DbConnection, Path, RequestedHost, WantedCompression,
         rustdoc::{PageKind, RustdocParams, UrlParams},
+        rustdoc_redirector::RustdocRedirectorParams,
     },
     file::StreamingFile,
-    handlers::{axum_cached_redirect, crate_details::CrateDetails},
+    handlers::axum_cached_redirect,
     match_release::match_version,
     metadata::MetaData,
     metrics::WebMetrics,
     middleware::csp::Csp,
     page::{
         TemplateData,
-        templates::{RenderBrands, RenderRegular, RenderSolid, filters},
+        templates::{RenderBrands, RenderSolid, filters},
     },
-    utils::{self, licenses},
+    routes::cached_static_redirect,
+    search_indexing::SearchIndexing,
+    utils,
 };
 use anyhow::{Context as _, anyhow};
 use askama::Template;
@@ -32,18 +35,15 @@ use axum_extra::{
     headers::{ContentType, ETag, Header as _, HeaderMapExt as _},
     typed_header::TypedHeader,
 };
-use chrono::{DateTime, Utc};
-use docs_rs_cargo_metadata::Dependency;
 use docs_rs_database::Pool;
-use docs_rs_headers::{ETagComputer, IfNoneMatch, X_ROBOTS_TAG};
-use docs_rs_registry_api::OwnerKind;
+use docs_rs_headers::{ETagComputer, IfNoneMatch};
 use docs_rs_rustdoc_json::RustdocJsonFormatVersion;
 use docs_rs_storage::{
     AsyncStorage, PathNotFoundError, StreamingBlob, rustdoc_archive_path, rustdoc_json_path,
 };
 use docs_rs_types::{ByteSize, CompressionAlgorithm, KrateName, ReqVersion};
 use docs_rs_uri::EscapedURI;
-use http::{HeaderMap, HeaderValue, Uri, header::CONTENT_DISPOSITION, uri::Authority};
+use http::{HeaderMap, HeaderValue, Uri, header::CONTENT_DISPOSITION};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -171,17 +171,33 @@ async fn try_serve_legacy_toolchain_asset(
         .into_response(if_none_match, STATIC_ASSET_CACHE_POLICY))
 }
 
-/// Intermediate struct to accept more variants than
-/// `RustdocParams` would accept.
+/// Redirects to `url`, optionally with a search for `path_in_crate`.
 ///
-/// After we handled the edge cases we convert this struct
-/// into `RustdocParams`.
-#[derive(Debug, Deserialize)]
-pub(crate) struct RustdocRedirectorParams {
-    name: String,
-    #[serde(default)]
-    version: ReqVersion,
-    target: Option<String>,
+/// Fails when the redirect would lead to the requested URL again.
+fn redirect_to_doc(
+    original_uri: &Uri,
+    url: EscapedURI,
+    cache_policy: CachePolicy,
+    path_in_crate: Option<&str>,
+) -> AxumResult<AxumResponse> {
+    let url = if let Some(path) = path_in_crate {
+        url.append_query_pair("search", path)
+    } else {
+        url
+    };
+
+    // links to the current origin are always relative, absolute ones go to another host.
+    if original_uri.path() == url.path() && url.authority().is_none() && url.fragment().is_none() {
+        return Err(anyhow!(
+            "infinite redirect detected, \noriginal_uri = {}, redirect_url = {}",
+            original_uri,
+            url
+        )
+        .into());
+    }
+
+    trace!(%url, ?cache_policy, path_in_crate, "redirect to doc");
+    Ok(axum_cached_redirect(url, cache_policy)?)
 }
 
 /// Handler called for `/:crate` and `/:crate/:version` URLs. Automatically redirects to the docs
@@ -189,7 +205,7 @@ pub(crate) struct RustdocRedirectorParams {
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip(storage, pool))]
 pub(crate) async fn rustdoc_redirector_handler(
-    Path(params): Path<RustdocRedirectorParams>,
+    params: RustdocRedirectorParams,
     original_uri: Uri,
     matched_path: MatchedPath,
     State(storage): State<Arc<AsyncStorage>>,
@@ -197,46 +213,22 @@ pub(crate) async fn rustdoc_redirector_handler(
     if_none_match: Option<TypedHeader<IfNoneMatch>>,
     RawQuery(original_query): RawQuery,
 ) -> AxumResult<impl IntoResponse> {
-    fn redirect_to_doc(
-        original_uri: &Uri,
-        url: EscapedURI,
-        cache_policy: CachePolicy,
-        path_in_crate: Option<&str>,
-    ) -> AxumResult<AxumResponse> {
-        let url = if let Some(path) = path_in_crate {
-            url.append_query_pair("search", path)
-        } else {
-            url
-        };
-
-        if original_uri.path() == url.path()
-            && (url.authority().is_none()
-                || url.authority() == Some(&Authority::from_static("docs.rs")))
-            && url.fragment().is_none()
-        {
-            return Err(anyhow!(
-                "infinite redirect detected, \noriginal_uri = {}, redirect_url = {}",
-                original_uri,
-                url
-            )
-            .into());
-        }
-
-        trace!(%url, ?cache_policy, path_in_crate, "redirect to doc");
-        Ok(axum_cached_redirect(url, cache_policy)?)
-    }
-
     // edge case 1:
     // global static assets for older builds are served from the root, which ends up
-    // in this handler as `params.name`.
-    if let Some((_, extension)) = params.name.rsplit_once('.')
+    // in this handler as the first path element.
+    if let Some(first_path_element) = params.first_path_element()
+        && let Some((_, extension)) = first_path_element.rsplit_once('.')
         && ["css", "js", "png", "svg", "woff", "woff2"]
             .binary_search(&extension)
             .is_ok()
     {
-        return try_serve_legacy_toolchain_asset(storage, &params.name, if_none_match.as_deref())
-            .instrument(info_span!("serve static asset"))
-            .await;
+        return try_serve_legacy_toolchain_asset(
+            storage,
+            first_path_element,
+            if_none_match.as_deref(),
+        )
+        .instrument(info_span!("serve static asset"))
+        .await;
     }
 
     // edge case 2:
@@ -245,10 +237,7 @@ pub(crate) async fn rustdoc_redirector_handler(
         // redirect all ico requests
         // originally from:
         // https://github.com/rust-lang/docs.rs/commit/f3848a34c391841a2516a9e6ad1f80f6f490c6d0
-        return Ok(axum_cached_redirect(
-            "/-/static/favicon.ico",
-            CachePolicy::ForeverInCdnAndBrowser,
-        )?);
+        return Ok(cached_static_redirect(&params.requested_host, "favicon.ico").into_response());
     }
 
     // edge case 3:
@@ -277,17 +266,20 @@ pub(crate) async fn rustdoc_redirector_handler(
         );
     }
 
+    let version = params.req_version()?;
+
     // after we handled the edge cases above we can generate our "normal"
     // `RustdocParam`.
     let params = RustdocParams::from_parts(
         UrlParams {
             name: crate_name.clone(),
-            version: params.version,
+            version,
             target: params.target,
             path: None,
         },
         original_uri.clone(),
         matched_path,
+        params.requested_host,
     )
     .map_err(AxumNope::BadRequest)?
     .with_page_kind(PageKind::Rustdoc);
@@ -318,7 +310,7 @@ pub(crate) async fn rustdoc_redirector_handler(
         let inner_path = params.inner_path();
         // this URL is actually from a crate-internal path, serve it there instead
         return async {
-            let krate = CrateDetails::from_matched_release(&mut conn, matched_release).await?;
+            let metadata = MetaData::from_matched_release(&mut conn, &matched_release).await?;
 
             // NOTE: we want to give back the db connection to the pool
             // before we do the long S3 requests.
@@ -327,8 +319,8 @@ pub(crate) async fn rustdoc_redirector_handler(
             match storage
                 .stream_rustdoc_file(
                     params.name(),
-                    &krate.version,
-                    krate.latest_build_id,
+                    &metadata.version,
+                    metadata.latest_build_id,
                     inner_path,
                 )
                 .await
@@ -384,71 +376,20 @@ pub(crate) async fn rustdoc_redirector_handler(
     }
 }
 
-/// small wrapper around CrateDetails to limit serialized fields we hand
-/// to the template.
-/// Mostly to know what we have to serialize into the etag.
-#[derive(Serialize)]
-pub struct LimitedCrateDetails {
-    parsed_license: Option<Vec<licenses::LicenseSegment>>,
-    homepage_url: Option<String>,
-    documentation_url: Option<String>,
-    repository_url: Option<String>,
-    owners: Vec<(String, String, OwnerKind)>,
-    dependencies: Vec<Dependency>,
-    total_items: Option<i32>,
-    documented_items: Option<i32>,
-    latest_build_time: Option<DateTime<Utc>>,
-    latest_build_rustc_version: Option<String>,
-}
-
-impl From<CrateDetails> for LimitedCrateDetails {
-    fn from(value: CrateDetails) -> Self {
-        let CrateDetails {
-            parsed_license,
-            homepage_url,
-            documentation_url,
-            repository_url,
-            owners,
-            dependencies,
-            total_items,
-            documented_items,
-            latest_build,
-            ..
-        } = value;
-
-        let (latest_build_time, latest_build_rustc_version) = if let Some(b) = latest_build {
-            (b.build_time(), b.state().rustc_version.clone())
-        } else {
-            (None, None)
-        };
-
-        Self {
-            total_items,
-            documented_items,
-            parsed_license,
-            homepage_url,
-            documentation_url,
-            repository_url,
-            owners,
-            dependencies,
-            latest_build_time,
-            latest_build_rustc_version,
-        }
-    }
-}
-
 #[derive(Template, Serialize)]
 #[template(path = "rustdoc/topbar.html")]
 pub struct RustdocPage {
     pub latest_path: EscapedURI,
     pub permalink_path: EscapedURI,
+    /// The lazy-loaded crate dropdown, with the page's query for its permalink & version links.
+    /// Other crate pages set `None` and get a plain link in the topbar.
+    crate_details_menu_url: EscapedURI,
     // true if we are displaying the latest version of the crate, regardless
     // of whether the URL specifies a version number or the string "latest."
     pub is_latest_version: bool,
     // true if the URL specifies a version using the string "latest."
     pub is_latest_url: bool,
     pub is_prerelease: bool,
-    pub krate: LimitedCrateDetails,
     pub metadata: MetaData,
     pub current_target: String,
     params: RustdocParams,
@@ -497,6 +438,7 @@ impl RustdocPage {
     #[instrument(skip_all)]
     async fn into_response(
         self: &Arc<Self>,
+        requested_host: RequestedHost,
         template_data: Arc<TemplateData>,
         otel_metrics: Arc<WebMetrics>,
         rustdoc_html: StreamingBlob,
@@ -510,7 +452,7 @@ impl RustdocPage {
         } else {
             CachePolicy::ForeverInCdnAndStaleInBrowser(crate_name.into())
         };
-        let robots_tag = (!self.is_latest_url).then_some([(&X_ROBOTS_TAG, "noindex")]);
+        let search_indexing = SearchIndexing::latest_only(self.is_latest_url);
 
         let etag = rustdoc_html
             .etag
@@ -523,7 +465,7 @@ impl RustdocPage {
         {
             (
                 StatusCode::NOT_MODIFIED,
-                robots_tag,
+                search_indexing,
                 TypedHeader(etag.clone()),
                 Extension(cache_policy),
             )
@@ -531,11 +473,12 @@ impl RustdocPage {
         } else {
             (
                 StatusCode::OK,
-                robots_tag,
+                search_indexing,
                 etag.map(TypedHeader),
                 Extension(cache_policy),
                 TypedHeader(ContentType::from(mime::TEXT_HTML_UTF_8)),
                 Body::from_stream(utils::html_rewrite::rewrite_rustdoc_html_stream(
+                    requested_host,
                     template_data,
                     rustdoc_html.content,
                     max_parse_memory,
@@ -560,6 +503,7 @@ impl RustdocPage {
 #[instrument(skip_all)]
 pub(crate) async fn rustdoc_html_server_handler(
     params: RustdocParams,
+    requested_host: RequestedHost,
     State(otel_metrics): State<Arc<WebMetrics>>,
     State(templates): State<Arc<TemplateData>>,
     State(storage): State<Arc<AsyncStorage>>,
@@ -583,9 +527,15 @@ pub(crate) async fn rustdoc_html_server_handler(
     // * If both the name and the version are an exact match, return the version of the crate.
     // * If there is an exact match, but the requested crate name was corrected (dashes vs. underscores), redirect to the corrected name.
     // * If there is a semver (but not exact) match, redirect to the exact version.
-    let matched_release = match_version(&mut conn, params.name(), params.req_version())
-        .await?
-        .into_exactly_named_or_else(|corrected_name, req_version| {
+    let matched_release = match_version(&mut conn, params.name(), params.req_version()).await?;
+    let matched_release = if params.is_on_subdomain() {
+        // the subdomain is always the dashed, lowercase name (`foo-bar.docs.rs` for `foo_bar`),
+        // `match_version` finds the crate regardless of `-` vs `_`. A redirect to the
+        // corrected name would lead to the same subdomain again, so we just continue with
+        // the real name.
+        matched_release.into_exactly_named()
+    } else {
+        matched_release.into_exactly_named_or_else(|corrected_name, req_version| {
             AxumNope::Redirect(
                 params
                     .clone()
@@ -596,7 +546,9 @@ pub(crate) async fn rustdoc_html_server_handler(
                 CachePolicy::NoCaching,
             )
         })?
-        .into_canonical_req_version_or_else(|confirmed_name, version| {
+    };
+    let matched_release =
+        matched_release.into_canonical_req_version_or_else(|confirmed_name, version| {
             let params = params.clone().with_req_version(version);
             AxumNope::Redirect(
                 params.rustdoc_url(),
@@ -613,7 +565,7 @@ pub(crate) async fn rustdoc_html_server_handler(
         .into_response());
     }
 
-    let krate = CrateDetails::from_matched_release(&mut conn, matched_release).await?;
+    let metadata = MetaData::from_matched_release(&mut conn, &matched_release).await?;
 
     // NOTE: we want to give back the db connection to the pool
     // before we do the long S3 requests.
@@ -621,8 +573,8 @@ pub(crate) async fn rustdoc_html_server_handler(
 
     trace!(
         ?params,
-        doc_targets=?krate.metadata.doc_targets,
-        default_target=?krate.metadata.default_target,
+        doc_targets=?metadata.doc_targets,
+        default_target=?metadata.default_target,
 
         "parsed params"
     );
@@ -634,7 +586,7 @@ pub(crate) async fn rustdoc_html_server_handler(
             params
                 .rustdoc_url()
                 .append_raw_query(original_query.as_deref()),
-            CachePolicy::ForeverInCdn(krate.name.into()),
+            CachePolicy::ForeverInCdn(metadata.name.clone().into()),
         )?);
     }
 
@@ -650,8 +602,8 @@ pub(crate) async fn rustdoc_html_server_handler(
     let blob = match storage
         .stream_rustdoc_file(
             params.name(),
-            &krate.version,
-            krate.latest_build_id,
+            &metadata.version,
+            metadata.latest_build_id,
             &storage_path,
         )
         .await
@@ -661,7 +613,12 @@ pub(crate) async fn rustdoc_html_server_handler(
             if !matches!(err.downcast_ref(), Some(AxumNope::ResourceNotFound))
                 && !matches!(err.downcast_ref(), Some(PathNotFoundError))
             {
-                error!("got error serving {}: {}", storage_path, err);
+                // a storage error is no 404, so skip the fallbacks below,
+                // they cache their redirects forever.
+                // Logged once when the `InternalError` response is rendered.
+                return Err(err
+                    .context(format!("got error serving {storage_path}"))
+                    .into());
             }
 
             if !params.path_is_folder() && params.file_extension().is_none() {
@@ -677,8 +634,8 @@ pub(crate) async fn rustdoc_html_server_handler(
                 if storage
                     .rustdoc_file_exists(
                         params.name(),
-                        &krate.version,
-                        krate.latest_build_id,
+                        &metadata.version,
+                        metadata.latest_build_id,
                         &params.storage_path(),
                     )
                     .await?
@@ -687,7 +644,7 @@ pub(crate) async fn rustdoc_html_server_handler(
                         params
                             .rustdoc_url()
                             .append_raw_query(original_query.as_deref()),
-                        CachePolicy::ForeverInCdn(krate.name.into()),
+                        CachePolicy::ForeverInCdn(metadata.name.clone().into()),
                     )?);
                 }
             }
@@ -700,21 +657,21 @@ pub(crate) async fn rustdoc_html_server_handler(
                 // but only if the first element after the version is a target?
                 return Ok(axum_cached_redirect(
                     params.target_redirect_url(),
-                    CachePolicy::ForeverInCdn(krate.name.into()),
+                    CachePolicy::ForeverInCdn(metadata.name.clone().into()),
                 )?);
             }
 
             if storage_path
                 == format!(
                     "{}/index.html",
-                    krate.target_name.expect(
+                    metadata.target_name.as_deref().expect(
                         "we check rustdoc_status = true above, and with docs we have target_name"
                     )
                 )
             {
                 error!(
                     krate = %params.name(),
-                    version = %krate.version,
+                    version = %metadata.version,
                     original_path = params.original_path(),
                     storage_path,
                     "Couldn't find crate documentation root on storage.
@@ -729,7 +686,7 @@ pub(crate) async fn rustdoc_html_server_handler(
             // bare "resource not found" (issue #2568).
             return Err(AxumNope::ResourceNotFoundInVersion {
                 name: params.name().clone(),
-                version: krate.version,
+                version: metadata.version,
                 is_latest_url: params.req_version().is_latest(),
                 version_root_url: params.clone().with_inner_path("").rustdoc_url(),
                 crate_details_url: params.crate_details_url(),
@@ -749,21 +706,14 @@ pub(crate) async fn rustdoc_html_server_handler(
         );
     }
 
-    let latest_release = krate.latest_release();
+    let latest_release = matched_release.latest_release.as_ref();
 
     // Get the latest version of the crate
     let latest_version = latest_release
         .map(|release| release.version.clone())
-        .unwrap_or_else(|| krate.version.clone());
-    let is_latest_version = latest_version == krate.version;
-    let is_prerelease = !(krate.version.pre.is_empty());
-
-    // Find the path of the latest version for the `Go to latest` and `Permalink` links
-    let permalink_path = params
-        .clone()
-        .with_req_version(&latest_version)
-        .rustdoc_url()
-        .append_raw_query(original_query.as_deref());
+        .unwrap_or_else(|| metadata.version.clone());
+    let is_latest_version = latest_version == metadata.version;
+    let is_prerelease = !(metadata.version.pre.is_empty());
 
     let latest_path = if latest_release.is_some_and(|release| release.build_status.is_success()) {
         params
@@ -778,22 +728,32 @@ pub(crate) async fn rustdoc_html_server_handler(
     }
     .append_raw_query(original_query.as_deref());
 
+    let permalink_path = params
+        .clone()
+        .with_req_version(&metadata.version)
+        .rustdoc_url()
+        .append_raw_query(original_query.as_deref());
+    let crate_details_menu_url = params
+        .crate_details_partial_url()
+        .append_raw_query(original_query.as_deref());
+
     let current_target = params.doc_target_or_default().unwrap_or_default();
 
     // Build the page of documentation,
     let page = Arc::new(RustdocPage {
         latest_path,
         permalink_path,
+        crate_details_menu_url,
         is_latest_version,
         is_latest_url: params.req_version().is_latest(),
         is_prerelease,
-        metadata: krate.metadata.clone(),
+        metadata,
         current_target: current_target.to_owned(),
-        krate: krate.into(),
         params,
     });
     Ok(page
         .into_response(
+            requested_host,
             templates,
             otel_metrics,
             blob,
@@ -813,13 +773,30 @@ pub(crate) async fn target_redirect_handler(
 
     trace!(params=?params, "target redirect endpoint with params");
 
-    let matched_release = match_version(&mut conn, params.name(), params.req_version())
-        .await?
-        .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
+    let matched_release = match_version(&mut conn, params.name(), params.req_version()).await?;
+    let matched_release = if params.is_on_subdomain() {
+        // the host label is always dashed & lowercase, so we need the crate's real name to find
+        // its files. On the apex, the page we redirect to corrects the name.
+        matched_release.into_exactly_named()
+    } else {
+        matched_release
+    }
+    .into_canonical_req_version_or_else(|_, _| AxumNope::VersionNotFound)?;
     let params = params.apply_matched_release(&matched_release);
     trace!(?params, "parsed params");
 
-    let crate_details = CrateDetails::from_matched_release(&mut conn, matched_release).await?;
+    if !matched_release.rustdoc_status() {
+        return Ok(axum_cached_redirect(
+            params.crate_details_url(),
+            if matched_release.is_latest_url() {
+                CachePolicy::ForeverInCdn(matched_release.name.into())
+            } else {
+                CachePolicy::ForeverInCdnAndStaleInBrowser(matched_release.name.into())
+            },
+        )?);
+    }
+
+    let metadata = MetaData::from_matched_release(&mut conn, &matched_release).await?;
 
     // NOTE: we want to give back the db connection to the pool
     // before we do the long S3 requests.
@@ -830,8 +807,8 @@ pub(crate) async fn target_redirect_handler(
     let redirect_uri = if storage
         .rustdoc_file_exists(
             params.name(),
-            &crate_details.version,
-            crate_details.latest_build_id,
+            &metadata.version,
+            metadata.latest_build_id,
             &storage_path,
         )
         .await?
@@ -851,9 +828,9 @@ pub(crate) async fn target_redirect_handler(
     Ok(axum_cached_redirect(
         redirect_uri,
         if params.req_version().is_latest() {
-            CachePolicy::ForeverInCdn(crate_details.name.into())
+            CachePolicy::ForeverInCdn(metadata.name.into())
         } else {
-            CachePolicy::ForeverInCdnAndStaleInBrowser(crate_details.name.into())
+            CachePolicy::ForeverInCdnAndStaleInBrowser(metadata.name.into())
         },
     )?)
 }
@@ -927,7 +904,8 @@ pub(crate) async fn json_download_handler(
         return Err(AxumNope::ResourceNotFound);
     }
 
-    let krate = CrateDetails::from_matched_release(&mut conn, matched_release).await?;
+    let name = matched_release.name;
+    let version = matched_release.release.version;
 
     // NOTE: we want to give back the db connection to the pool
     // before we do the long S3 requests.
@@ -968,14 +946,14 @@ pub(crate) async fn json_download_handler(
     });
 
     let storage_path = rustdoc_json_path(
-        &krate.name,
-        &krate.version,
+        &name,
+        &version,
         target,
         wanted_format_version,
         Some(wanted_compression),
     );
 
-    let cache_policy = CachePolicy::ForeverInCdn(krate.name.clone().into());
+    let cache_policy = CachePolicy::ForeverInCdn(name.clone().into());
 
     let (mut response, updated_storage_path) = match storage.get_raw_stream(&storage_path).await {
         Ok(file) => (
@@ -987,13 +965,8 @@ pub(crate) async fn json_download_handler(
             // with content-encoding=zstd & just a `.json` file extension.
             // As a fallback, we redirect to that, if zstd was requested (which is also the default).
             if wanted_compression == CompressionAlgorithm::Zstd {
-                let storage_path = rustdoc_json_path(
-                    &krate.name,
-                    &krate.version,
-                    target,
-                    wanted_format_version,
-                    None,
-                );
+                let storage_path =
+                    rustdoc_json_path(&name, &version, target, wanted_format_version, None);
                 // we have an old file with a `.json` extension,
                 // redirect to that as fallback
                 (
@@ -1088,25 +1061,68 @@ mod test {
     use super::*;
     use crate::{Config, cache::CachePolicy, testing::*};
     use anyhow::{Context, Result};
-    use chrono::{NaiveDate, Utc};
     use docs_rs_cargo_metadata::Dependency;
+    use docs_rs_headers::testing::{APEX_HOST, INTERNAL_HOST, SUBDOMAIN_HOST};
+    use docs_rs_headers::{Host, HostExt as _, XForwardedHost};
     use docs_rs_registry_api::{CrateOwner, OwnerKind};
     use docs_rs_rustdoc_json::{
         RUSTDOC_JSON_COMPRESSION_ALGORITHMS, read_format_version_from_rustdoc_json,
     };
     use docs_rs_storage::{decompress, testing::check_archive_consistency};
+    use docs_rs_types::timestamp;
     use docs_rs_types::{
-        ByteSize, Duration, Version,
-        testing::{KRATE, V2},
+        Duration, Version,
+        testing::{DUMMY, KRATE, V0_1, V1, V2},
     };
     use docs_rs_uri::encode_url_path;
-    use http::header::CONTENT_LENGTH;
+    use http::{
+        header::{CONTENT_LENGTH, CONTENT_SECURITY_POLICY},
+        uri::Authority,
+    };
     use kuchikiki::traits::TendrilSink;
     use pretty_assertions::assert_eq;
     use reqwest::StatusCode;
     use std::{collections::BTreeMap, str::FromStr as _};
     use test_case::test_case;
     use tracing::info;
+
+    #[test_case("/krate/0.1.0/krate/", false; "same url")]
+    #[test_case("/krate/latest/krate/", true; "other path")]
+    #[test_case("https://docs.rs/krate/0.1.0/krate/", true; "same path on another host")]
+    fn redirect_to_doc_detects_infinite_redirects(url: &str, ok: bool) {
+        let original_uri = Uri::from_static("/krate/0.1.0/krate/");
+        let url = url.parse().unwrap();
+        assert_eq!(
+            redirect_to_doc(&original_uri, url, CachePolicy::NoCaching, None).is_ok(),
+            ok
+        );
+    }
+
+    // `origin` is the prefix of links to the apex.
+    #[test_case(on_apex, "/rust-logo.ico", "")]
+    #[test_case(on_apex, "/some-crate/1.0.0/favicon.ico", "")]
+    #[test_case(on_subdomain, "/favicon.ico", "https://docs.rs"; "subdomain")]
+    #[test_case(on_subdomain, "/rust-logo.ico", "https://docs.rs"; "subdomain, rust logo")]
+    #[test_case(on_subdomain, "/1.0.0/favicon.ico", "https://docs.rs"; "subdomain, with version")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn favicon_redirect(headers: fn(&mut HeaderMap), path: &str, origin: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let web = env.web_app().await;
+        let target = format!("/-/static/v/{}/favicon.ico", crate::STATIC_ASSET_HASH);
+        let response = web
+            .with_headers(headers)
+            .assert_redirect_cached_unchecked(
+                path,
+                &format!("{origin}{target}"),
+                CachePolicy::ForeverInCdn(crate::cache::SURROGATE_KEY_DOCSRS_STATIC.into()),
+                env.config(),
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        // always served by the apex
+        web.assert_success(&target).await?;
+        Ok(())
+    }
 
     fn has_content_len(headers: &HeaderMap) -> bool {
         let content_length: usize = headers
@@ -1123,7 +1139,7 @@ mod test {
     async fn try_latest_version_redirect(
         krate: &str,
         path: &str,
-        web: &axum::Router,
+        web: &impl AxumRouterTestExt,
         config: &Config,
     ) -> Result<Option<String>, anyhow::Error> {
         web.assert_success(path).await?;
@@ -1160,7 +1176,7 @@ mod test {
     async fn latest_version_redirect(
         krate: &str,
         path: &str,
-        web: &axum::Router,
+        web: &impl AxumRouterTestExt,
         config: &Config,
     ) -> Result<String, anyhow::Error> {
         try_latest_version_redirect(krate, path, web, config)
@@ -1384,16 +1400,104 @@ mod test {
                 CachePolicy::ForeverInCdn(KrateName::from_str("dummy").unwrap().into()),
                 env.config(),
             );
-            let body = resp.text().await?;
+            // the dropdown is lazy-loaded
+            let menu = crate_details_menu(&env, "/dummy/latest/dummy/").await?;
             assert!(
-                body.contains("<a href=\"/crate/dummy/latest/source/\""),
+                menu.contains("<a href=\"/crate/dummy/latest/source/\""),
+                "{}",
+                menu
+            );
+            assert!(menu.contains("<a href=\"/crate/dummy/latest\""), "{}", menu);
+            assert!(menu.contains("<a href=\"/dummy/0.1.0/dummy/\""), "{}", menu);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn rustdoc_topbar_without_js() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("dummy")
+                .version("0.1.0")
+                .rustdoc_file("dummy/index.html")
+                .create()
+                .await?;
+
+            let body = env
+                .web_app()
+                .await
+                .get("/dummy/latest/dummy/")
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            // crawlers get the crate page link without loading the dropdown
+            assert!(
+                body.contains(
+                    "<a href=\"/crate/dummy/latest\" class=\"pure-menu-link crate-name\""
+                ),
                 "{}",
                 body
             );
-            assert!(body.contains("<a href=\"/crate/dummy/latest\""), "{}", body);
-            assert!(body.contains("<a href=\"/dummy/0.1.0/dummy/\""), "{}", body);
             Ok(())
         })
+    }
+
+    // for the `y` shortcut
+    #[test_case(on_apex, "/krate/latest/krate/?foo=bar", "/krate/0.1.0/krate/?foo=bar"; "apex")]
+    #[test_case(on_subdomain, "/latest/krate/?foo=bar", "/0.1.0/krate/?foo=bar"; "subdomain")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn metadata_permalink_keeps_query(
+        headers: fn(&mut HeaderMap),
+        path: &str,
+        expected: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .rustdoc_file("krate/index.html")
+            .create()
+            .await?;
+
+        let body = env
+            .web_app()
+            .await
+            .with_headers(headers)
+            .assert_success(path)
+            .await?
+            .text()
+            .await?;
+        let metadata: serde_json::Value = serde_json::from_str(
+            &kuchikiki::parse_html()
+                .one(body)
+                .select_first("#crate-metadata")
+                .expect("missing crate metadata")
+                .text_contents(),
+        )?;
+        assert_eq!(metadata["permalink"], expected);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn menu_permalink_keeps_query() -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .rustdoc_file("krate/index.html")
+            .create()
+            .await?;
+
+        let menu = crate_details_menu(&env, "/krate/latest/krate/?foo=bar").await?;
+        assert!(
+            menu.contains("<a href=\"/krate/0.1.0/krate/?foo=bar\""),
+            "{menu}"
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1636,7 +1740,7 @@ mod test {
     fn no_latest_stable_button_when_latest_stable_is_yanked() {
         async fn has_latest_redirect_button(
             path: &str,
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
         ) -> Result<bool, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
@@ -1675,7 +1779,10 @@ mod test {
 
     #[test]
     fn yanked_release_shows_warning_in_nav() {
-        async fn has_yanked_warning(path: &str, web: &axum::Router) -> Result<bool, anyhow::Error> {
+        async fn has_yanked_warning(
+            path: &str,
+            web: &impl AxumRouterTestExt,
+        ) -> Result<bool, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
             Ok(kuchikiki::parse_html()
@@ -1756,6 +1863,290 @@ mod test {
 
             Ok(())
         });
+    }
+
+    #[test_case("/", "/latest/krate/", true)]
+    #[test_case("/latest", "/latest/krate/", true)]
+    #[test_case("/0.1.0/", "/0.1.0/krate/", false)]
+    #[test_case("/latest/krate", "/latest/krate/", true)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_base_redirect(path: &str, expected: &str, latest: bool) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .create()
+            .await?;
+
+        env.web_app()
+            .await
+            .with_headers(on_subdomain)
+            .assert_redirect_cached(
+                path,
+                expected,
+                if latest {
+                    CachePolicy::ForeverInCdn(KRATE.into())
+                } else {
+                    CachePolicy::ForeverInCdnAndStaleInBrowser(KRATE.into())
+                },
+                env.config(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[test_case("/0.1/krate/", "/0.1.0/krate/"; "semver range")]
+    #[test_case("/0.1.0/x86_64-unknown-linux-gnu/krate/", "/0.1.0/krate/"; "default target")]
+    #[test_case(
+        "/0.1.0/x86_64-pc-windows-msvc/krate/struct.Missing.html",
+        "/crate/0.1.0/target-redirect/x86_64-pc-windows-msvc/krate/struct.Missing.html";
+        "missing page in other target"
+    )]
+    #[test_case("/1.0.0/krate/", "https://docs.rs/crate/krate/1.0.0"; "no docs")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_rustdoc_redirects(path: &str, expected: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .add_platform("x86_64-pc-windows-msvc")
+            .create()
+            .await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V1)
+            .binary(true)
+            .create()
+            .await?;
+
+        env.web_app()
+            .await
+            .with_headers(on_subdomain)
+            .assert_redirect_cached_unchecked(
+                path,
+                expected,
+                CachePolicy::ForeverInCdn(KRATE.into()),
+                env.config(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[test_case("/-/storage-change-detection.html")]
+    #[test_case("/0.1.0/settings.html")]
+    #[test_case("/0.1.0/help.html")]
+    #[test_case("/0.1.0/all.html")]
+    #[test_case("/0.1.0/scrape-examples-help.html")]
+    #[test_case("/0.1.0/x86_64-pc-windows-msvc/krate/"; "other target")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_serves(path: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .add_platform("x86_64-pc-windows-msvc")
+            .rustdoc_file("settings.html")
+            .rustdoc_file("help.html")
+            .rustdoc_file("all.html")
+            .rustdoc_file("scrape-examples-help.html")
+            .create()
+            .await?;
+        env.web_app()
+            .await
+            .with_headers(on_subdomain)
+            .assert_success(path)
+            .await?;
+        Ok(())
+    }
+
+    #[test_case("upper-case.docs.rs", Some("Upper_Case"), "/", "/latest/Upper_Case/"; "upper case")]
+    #[test_case(
+        "dummy-underscore.docs.rs", Some("dummy_underscore"), "/", "/latest/dummy_underscore/";
+        "underscore"
+    )]
+    #[test_case(
+        "dummy-underscore.docs.rs", Some("dummy_underscore"),
+        "/crate/0.1.0/target-redirect/dummy_underscore/", "/0.1.0/dummy_underscore/";
+        "underscore, target redirect"
+    )]
+    #[test_case("std.docs.rs", None, "/", "https://doc.rust-lang.org/stable/std/"; "official crate")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_redirects_by_crate_name(
+        host: &'static str,
+        release: Option<&'static str>,
+        path: &str,
+        expected: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        if let Some(name) = release {
+            let index = format!("{name}/index.html");
+            env.fake_release()
+                .await
+                .name(name)
+                .version(V0_1)
+                .rustdoc_file(&index)
+                .create()
+                .await?;
+        }
+
+        let app = env.web_app().await;
+        let web = app.with_headers(move |h| h.typed_insert(Host::from_static(host)));
+        if expected.starts_with('/') {
+            // a wrong name on the subdomain would redirect in a loop.
+            web.assert_redirect(path, expected).await?;
+        } else {
+            web.assert_redirect_unchecked(path, expected).await?;
+        }
+        Ok(())
+    }
+
+    // on the apex, search engines may index `latest` pages.
+    #[test_case("/latest/krate/", StatusCode::OK; "latest page")]
+    #[test_case("/9.9.9/krate/", StatusCode::NOT_FOUND; "not found")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_is_never_indexed(path: &str, expected: StatusCode) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .rustdoc_file("krate/index.html")
+            .create()
+            .await?;
+
+        let response = env
+            .web_app()
+            .await
+            .get_with_headers(path, on_subdomain)
+            .await?;
+        assert_eq!(response.status(), expected);
+        assert_eq!(
+            response.headers()[&docs_rs_headers::X_ROBOTS_TAG],
+            "noindex, nofollow, noarchive"
+        );
+        Ok(())
+    }
+
+    // errors from the rustdoc handler itself have no CSP, like its pages.
+    #[test_case("/9.9.9/krate/", StatusCode::NOT_FOUND, false; "from the rustdoc handler")]
+    #[test_case("/does/not/exist", StatusCode::BAD_REQUEST, true; "from the extractor")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subdomain_error_pages_use_apex_styles(
+        path: &str,
+        expected: StatusCode,
+        has_csp: bool,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        let response = env
+            .web_app()
+            .await
+            .get_with_headers(path, on_subdomain)
+            .await?;
+        assert_eq!(response.status(), expected);
+
+        let csp = response.headers().get(CONTENT_SECURITY_POLICY);
+        assert_eq!(csp.is_some(), has_csp);
+        if let Some(csp) = csp {
+            let csp = csp.to_str()?;
+            for directive in ["style-src", "font-src", "connect-src"] {
+                assert!(
+                    csp.contains(&format!("{directive} 'self' https://docs.rs;")),
+                    "{csp}"
+                );
+            }
+        }
+
+        assert!(response.text().await?.contains(&format!(
+            "https://docs.rs/-/static/v/{}/style.css",
+            crate::STATIC_ASSET_HASH
+        )));
+        Ok(())
+    }
+
+    // `apex` is the prefix of links to pages that only exist on the apex.
+    #[test_case(APEX_HOST, "/krate/0.1.0/krate/", ""; "apex")]
+    #[test_case(SUBDOMAIN_HOST, "/0.1.0/krate/", "https://docs.rs"; "subdomain")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn topbar_links(host: Authority, path: &str, apex: &str) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .rustdoc_file("krate/index.html")
+            .create()
+            .await?;
+
+        let response = env
+            .web_app()
+            .await
+            .get_with_headers(path, |h| {
+                // like production: the CDN talks plain http to the origin.
+                h.typed_insert(Host::from(INTERNAL_HOST));
+                h.typed_insert(XForwardedHost::from(host));
+                h.insert("x-forwarded-proto", "http".parse().unwrap());
+            })
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = kuchikiki::parse_html().one(response.text().await?);
+        let attr = |selector: &str, name: &str| {
+            page.select_first(selector)
+                .unwrap_or_else(|_| panic!("missing {selector}"))
+                .attributes
+                .borrow()
+                .get(name)
+                .unwrap()
+                .to_owned()
+        };
+
+        // apex pages
+        assert_eq!(
+            attr("#nav-search-form", "action"),
+            format!("{apex}/releases/search")
+        );
+        assert_eq!(
+            attr(r#"a[href$="/about"]"#, "href"),
+            format!("{apex}/about")
+        );
+        // site-wide partials are fetched from the apex
+        assert_eq!(
+            attr("#alerts", "data-url"),
+            format!("{apex}/-/partial/alerts/")
+        );
+        assert_eq!(
+            attr("#abnormalities", "data-url"),
+            format!("{apex}/-/partial/abnormalities/")
+        );
+        assert_eq!(
+            attr("#crate-warnings", "data-url"),
+            format!("{apex}/-/partial/crate-warnings/krate/0.1.0/")
+        );
+        // the logo stays on the current origin
+        assert_eq!(attr(".docsrs-logo", "href"), "/");
+        // our own static assets are shared by all crates
+        let static_url = format!("{apex}/-/static/v/{}", crate::STATIC_ASSET_HASH);
+        assert_eq!(
+            attr(r#"script[src$="/menu.js"]"#, "src"),
+            format!("{static_url}/menu.js")
+        );
+        assert_eq!(
+            attr(r#"link[href$="/font-awesome.css"]"#, "href"),
+            format!("{static_url}/font-awesome.css")
+        );
+        // crate menus are fetched from the apex, rendered for the requesting origin
+        assert!(
+            attr("#platforms", "data-url")
+                .starts_with(&format!("{apex}/crate/krate/0.1.0/menus/platforms/"))
+        );
+        assert!(
+            attr("#crate-details-menu", "data-url")
+                .starts_with(&format!("{apex}/crate/krate/0.1.0/menus/details/"))
+        );
+        Ok(())
     }
 
     #[test]
@@ -1910,7 +2301,7 @@ mod test {
     fn platform_links_go_to_current_path() {
         async fn get_platform_links(
             path: &str,
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
         ) -> Result<Vec<(String, String, String)>, anyhow::Error> {
             web.assert_success(path).await?;
             let data = web.get(path).await?.text().await?;
@@ -1928,7 +2319,7 @@ mod test {
                 .collect())
         }
         async fn assert_platform_links(
-            web: &axum::Router,
+            web: &impl AxumRouterTestExt,
             path: &str,
             links: &[(&str, &str)],
         ) -> Result<(), anyhow::Error> {
@@ -2302,6 +2693,41 @@ mod test {
         })
     }
 
+    #[test_case(false, "0.1.0"; "failed build")]
+    #[test_case(true, "0.1.0"; "binary crate")]
+    #[test_case(false, "latest"; "latest failed build")]
+    #[test_case(true, "latest"; "latest binary crate")]
+    fn target_redirect_without_docs_skips_archive_lookup(binary: bool, version: &str) {
+        async_wrapper(|env| async move {
+            let release = env.fake_release().await.name(KRATE).version(V0_1);
+            if binary {
+                release.binary(true).create().await?;
+            } else {
+                release.build_result_failed().create().await?;
+            }
+            let web = env.web_app().await;
+            web.assert_redirect_cached_unchecked(
+                &format!("/crate/{KRATE}/{version}/target-redirect/fake/struct.Missing.html"),
+                &format!("/crate/{KRATE}/{version}"),
+                if version == "latest" {
+                    CachePolicy::ForeverInCdn(KRATE.into())
+                } else {
+                    CachePolicy::ForeverInCdnAndStaleInBrowser(KRATE.into())
+                },
+                env.config(),
+            )
+            .await?;
+
+            assert!(
+                env.collected_metrics()
+                    .get_metric("storage", "docsrs.storage.archive_index_cache.find_total",)
+                    .is_err(),
+                "releases without docs must not look up an archive index"
+            );
+            Ok(())
+        })
+    }
+
     #[test]
     fn test_target_redirect_not_found() {
         async_wrapper(|env| async move {
@@ -2547,28 +2973,14 @@ mod test {
                 .await
                 .name("hexponent")
                 .version("0.3.0")
-                .release_time(
-                    NaiveDate::from_ymd_opt(2021, 1, 12)
-                        .unwrap()
-                        .and_hms_milli_opt(0, 0, 0, 0)
-                        .unwrap()
-                        .and_local_timezone(Utc)
-                        .unwrap(),
-                )
+                .release_time(timestamp(2021, 1, 12, 0, 0, 0))
                 .create()
                 .await?;
             env.fake_release()
                 .await
                 .name("hexponent")
                 .version("0.2.0")
-                .release_time(
-                    NaiveDate::from_ymd_opt(2020, 12, 1)
-                        .unwrap()
-                        .and_hms_milli_opt(0, 0, 0, 0)
-                        .unwrap()
-                        .and_local_timezone(Utc)
-                        .unwrap(),
-                )
+                .release_time(timestamp(2020, 12, 1, 0, 0, 0))
                 .create()
                 .await?;
             let web = env.web_app().await;
@@ -2702,7 +3114,7 @@ mod test {
     fn parse_release_links_from_menu(body: &str) -> Vec<String> {
         kuchikiki::parse_html()
             .one(body)
-            .select(r#"ul > li > a"#)
+            .select(r#"#releases-list li > a"#)
             .expect("invalid selector")
             .map(|elem| elem.attributes.borrow().get("href").unwrap().to_string())
             .collect()
@@ -2732,18 +3144,18 @@ mod test {
                 .await?;
 
             // test rustdoc pages stay on the documentation
-            let releases_response = env
+            let menu_response = env
                 .web_app()
                 .await
-                .get("/crate/hexponent/0.3.1/menus/releases/x86_64-unknown-linux-gnu/hexponent/index.html")
+                .get("/crate/hexponent/0.3.1/menus/details/x86_64-unknown-linux-gnu/hexponent/index.html")
                 .await?;
-            assert!(releases_response.status().is_success());
-            releases_response.assert_cache_control(
+            assert!(menu_response.status().is_success());
+            menu_response.assert_cache_control(
                 CachePolicy::ForeverInCdn(KrateName::from_str("hexponent").unwrap().into()),
                 env.config(),
             );
             assert_eq!(
-                parse_release_links_from_menu(&releases_response.text().await?),
+                parse_release_links_from_menu(&menu_response.text().await?),
                 vec![
                     "/crate/hexponent/0.3.1/target-redirect/x86_64-unknown-linux-gnu/hexponent/"
                         .to_owned(),
@@ -2753,18 +3165,18 @@ mod test {
             );
 
             // test if target-redirect includes path
-            let releases_response = env
+            let menu_response = env
                 .web_app()
                 .await
-                .get("/crate/hexponent/0.3.1/menus/releases/hexponent/something.html")
+                .get("/crate/hexponent/0.3.1/menus/details/hexponent/something.html")
                 .await?;
-            assert!(releases_response.status().is_success());
-            releases_response.assert_cache_control(
+            assert!(menu_response.status().is_success());
+            menu_response.assert_cache_control(
                 CachePolicy::ForeverInCdn(KrateName::from_str("hexponent").unwrap().into()),
                 env.config(),
             );
             assert_eq!(
-                parse_release_links_from_menu(&releases_response.text().await?),
+                parse_release_links_from_menu(&menu_response.text().await?),
                 vec![
                     "/crate/hexponent/0.3.1/target-redirect/hexponent/something.html".to_owned(),
                     "/crate/hexponent/0.3.0/target-redirect/hexponent/something.html".to_owned(),
@@ -2803,14 +3215,8 @@ mod test {
                 .create()
                 .await?;
 
-            let dom = kuchikiki::parse_html().one(
-                env.web_app()
-                    .await
-                    .get("/testing/0.1.0/testing/")
-                    .await?
-                    .text()
-                    .await?,
-            );
+            let dom = kuchikiki::parse_html()
+                .one(crate_details_menu(&env, "/testing/0.1.0/testing/").await?);
 
             assert_eq!(
                 dom.select(r#"ul > li a[href="https://git.example.com"]"#)
@@ -2835,14 +3241,8 @@ mod test {
                 .create()
                 .await?;
 
-            let dom = kuchikiki::parse_html().one(
-                env.web_app()
-                    .await
-                    .get("/testing/0.1.0/testing/")
-                    .await?
-                    .text()
-                    .await?,
-            );
+            let dom = kuchikiki::parse_html()
+                .one(crate_details_menu(&env, "/testing/0.1.0/testing/").await?);
 
             assert_eq!(
                 dom.select(r#"ul > li a[href="https://git.example.com"]"#)
@@ -2875,14 +3275,8 @@ mod test {
                 .create()
                 .await?;
 
-            let dom = kuchikiki::parse_html().one(
-                env.web_app()
-                    .await
-                    .get("/testing/0.1.0/testing/")
-                    .await?
-                    .text()
-                    .await?,
-            );
+            let dom = kuchikiki::parse_html()
+                .one(crate_details_menu(&env, "/testing/0.1.0/testing/").await?);
 
             let owner_links: Vec<_> = dom
                 .select(r#"#topbar-owners > li > a"#)
@@ -2928,15 +3322,8 @@ mod test {
                 .create()
                 .await?;
 
-            let dom = kuchikiki::parse_html().one(
-                env.web_app()
-                    .await
-                    .get("/testing/0.1.0/testing/")
-                    .await?
-                    .error_for_status()?
-                    .text()
-                    .await?,
-            );
+            let dom = kuchikiki::parse_html()
+                .one(crate_details_menu(&env, "/testing/0.1.0/testing/").await?);
             assert!(
                 dom.select(
                     r#"a[href="/optional-dep/^1.2.3/"] > i[class="dependencies normal"] + i"#
@@ -2959,6 +3346,44 @@ mod test {
                 .expect("should have optional dependency")
                 .any(|el| { el.text_contents().contains("optional") })
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn storage_error_with_target_is_uncached_500() {
+        const PLATFORM: &str = "x86_64-pc-windows-msvc";
+        const PATH: &str = "dummy/struct.Blah.html";
+
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name(DUMMY)
+                .version(V0_1)
+                .add_platform(PLATFORM)
+                .rustdoc_file(PATH)
+                .create()
+                .await?;
+
+            let url = format!("/{DUMMY}/{V0_1}/{PLATFORM}/{PATH}");
+
+            let web = env.web_app().await;
+            web.assert_success(&url).await?;
+
+            // keep the index, but make the zip content undecodable, like an index
+            // pointing into a zip that was just replaced.
+            // 0xff starts a deflate block with the reserved block type.
+            let storage = env.storage()?;
+            let archive = docs_rs_storage::rustdoc_archive_path(&DUMMY, &V0_1);
+            let zip_len = storage.get(&archive).await?.content.len();
+            storage
+                .store_one_uncompressed(&archive, vec![0xff_u8; zip_len])
+                .await?;
+
+            let response = web.get(&url).await?;
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            response.assert_cache_control(CachePolicy::NoCaching, env.config());
+
             Ok(())
         })
     }
@@ -3165,39 +3590,38 @@ mod test {
         Ok(())
     }
 
-    #[test_case("something.js")]
-    #[test_case("something.css")]
-    fn serve_release_specific_static_assets(name: &str) {
-        async_wrapper(|env| async move {
-            env.fake_release()
-                .await
-                .name("dummy")
-                .version("0.1.0")
-                .rustdoc_file_with(name, b"content")
-                .create()
-                .await?;
+    #[test_case(on_apex, "/krate/0.1.0/something.js"; "apex, js")]
+    #[test_case(on_apex, "/krate/0.1.0/something.css"; "apex, css")]
+    #[test_case(on_subdomain, "/0.1.0/something.js"; "subdomain, js")]
+    #[test_case(on_subdomain, "/0.1.0/something.css"; "subdomain, css")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn serve_release_specific_static_assets(
+        headers: fn(&mut HeaderMap),
+        path: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .rustdoc_file_with("something.js", b"content")
+            .rustdoc_file_with("something.css", b"content")
+            .create()
+            .await?;
 
-            let web = env.web_app().await;
+        let app = env.web_app().await;
+        let web = app.with_headers(headers);
 
-            assert_eq!(
-                web.assert_success(&format!("/dummy/0.1.0/{name}"))
-                    .await?
-                    .text()
-                    .await?,
-                "content"
-            );
-
-            web.assert_success_and_conditional_get(&format!("/dummy/0.1.0/{name}"))
-                .await?;
-
-            Ok(())
-        })
+        assert_eq!(web.assert_success(path).await?.text().await?, "content");
+        web.assert_success_and_conditional_get(path).await?;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[test_case("folder/file.js")]
-    #[test_case("root.css")]
-    async fn test_static_asset_handler(path: &str) -> Result<()> {
+    #[test_case(on_apex, "folder/file.js")]
+    #[test_case(on_apex, "root.css")]
+    #[test_case(on_subdomain, "folder/file.js"; "subdomain")]
+    async fn test_static_asset_handler(headers: fn(&mut HeaderMap), path: &str) -> Result<()> {
         let env = TestEnvironment::new().await?;
 
         let storage = env.storage()?;
@@ -3208,7 +3632,8 @@ mod test {
             )
             .await?;
 
-        let web = env.web_app().await;
+        let app = env.web_app().await;
+        let web = app.with_headers(headers);
 
         assert_eq!(
             web.assert_success(&format!("/-/rustdoc.static/{path}"),)
@@ -3224,9 +3649,17 @@ mod test {
         Ok(())
     }
 
-    #[test_case("search-1234.js")]
-    #[test_case("settings-1234.js")]
-    fn fallback_to_root_storage_for_some_js_assets(path: &str) {
+    // `prefix` is where the crate's docs are served.
+    #[test_case(on_apex, "/krate", "search-1234.js")]
+    #[test_case(on_apex, "/krate", "settings-1234.js")]
+    #[test_case(on_subdomain, "", "search-1234.js"; "subdomain, search")]
+    #[test_case(on_subdomain, "", "settings-1234.js"; "subdomain, settings")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fallback_to_root_storage_for_some_js_assets(
+        headers: fn(&mut HeaderMap),
+        prefix: &str,
+        path: &str,
+    ) -> Result<()> {
         // tests for two separate things needed to serve old rustdoc content
         // 1. `/{crate}/{version}/asset.js`, where we try to find the assets in the rustdoc archive
         // 2. `/asset.js` where we try to find it in RUSTDOC_STATIC_STORAGE_PREFIX
@@ -3236,41 +3669,40 @@ mod test {
         //
         // For 1) I'm actually not sure, new builds don't seem to have these assets.
         // ( the logic is special-cased to `search-` and `settings-` prefixes.)
-        async_wrapper(|env| async move {
-            env.fake_release()
-                .await
-                .name("dummy")
-                .version("0.1.0")
-                .create()
-                .await?;
+        let env = TestEnvironment::new().await?;
+        env.fake_release()
+            .await
+            .name(KRATE)
+            .version(V0_1)
+            .create()
+            .await?;
 
-            const ROOT_ASSET: &str = "normalize-20200403-1.44.0-nightly-74bd074ee.css";
+        const ROOT_ASSET: &str = "normalize-20200403-1.44.0-nightly-74bd074ee.css";
 
-            let storage = env.storage()?;
-            storage.store_one(ROOT_ASSET, "content").await?;
-            storage.store_one(path, "more_content").await?;
+        let storage = env.storage()?;
+        storage.store_one(ROOT_ASSET, "content").await?;
+        storage.store_one(path, "more_content").await?;
 
-            let web = env.web_app().await;
+        let app = env.web_app().await;
+        let web = app.with_headers(headers);
 
-            let response = web.get(&format!("/dummy/0.1.0/{ROOT_ASSET}")).await?;
-            assert_eq!(
-                response.status(),
-                StatusCode::NOT_FOUND,
-                "{:?}",
-                response.headers().get("Location"),
-            );
+        let response = web.get(&format!("{prefix}/0.1.0/{ROOT_ASSET}")).await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{:?}",
+            response.headers().get("Location"),
+        );
 
-            for (path, expected_content) in [
-                (format!("/{ROOT_ASSET}"), "content"),
-                (format!("/dummy/0.1.0/{path}"), "more_content"),
-            ] {
-                let resp = web.assert_success(&path).await?;
-                web.assert_conditional_get(&path, &resp).await?;
-                assert_eq!(resp.text().await?, expected_content);
-            }
-
-            Ok(())
-        })
+        for (path, expected_content) in [
+            (format!("/{ROOT_ASSET}"), "content"),
+            (format!("{prefix}/0.1.0/{path}"), "more_content"),
+        ] {
+            let resp = web.assert_success(&path).await?;
+            web.assert_conditional_get(&path, &resp).await?;
+            assert_eq!(resp.text().await?, expected_content);
+        }
+        Ok(())
     }
 
     #[test]
@@ -3587,16 +4019,13 @@ mod test {
         let storage = env.storage()?;
 
         let zstd_blob = storage
-            .get(
-                &rustdoc_json_path(
-                    NAME,
-                    &VERSION,
-                    TARGET,
-                    FORMAT_VERSION,
-                    Some(CompressionAlgorithm::Zstd),
-                ),
-                ByteSize::MAX,
-            )
+            .get(&rustdoc_json_path(
+                NAME,
+                &VERSION,
+                TARGET,
+                FORMAT_VERSION,
+                Some(CompressionAlgorithm::Zstd),
+            ))
             .await?;
 
         for compression in RUSTDOC_JSON_COMPRESSION_ALGORITHMS {

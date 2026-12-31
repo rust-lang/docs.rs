@@ -19,7 +19,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use docs_rs_mimes::{self as mimes, detect_mime};
 use docs_rs_opentelemetry::AnyMeterProvider;
-use docs_rs_types::{BuildId, ByteSize, CompressionAlgorithm, KrateName, Version};
+use docs_rs_types::{BuildId, CompressionAlgorithm, KrateName, Version};
 use docs_rs_utils::spawn_blocking;
 use futures_util::{TryStreamExt as _, future, stream::BoxStream};
 use std::{
@@ -120,7 +120,7 @@ impl AsyncStorage {
     ) -> Result<Blob> {
         self.stream_source_file(name, version, latest_build_id, path)
             .await?
-            .materialize(self.config.max_file_size_for(path))
+            .materialize(self.config.max_file_size)
             .await
     }
 
@@ -169,8 +169,11 @@ impl AsyncStorage {
 
     /// get, decompress and materialize an object from store
     #[instrument(skip(self))]
-    pub async fn get(&self, path: &str, max_size: ByteSize) -> Result<Blob> {
-        self.get_stream(path).await?.materialize(max_size).await
+    pub async fn get(&self, path: &str) -> Result<Blob> {
+        self.get_stream(path)
+            .await?
+            .materialize(self.config.max_file_size)
+            .await
     }
 
     /// get a raw stream to an object in storage
@@ -204,8 +207,9 @@ impl AsyncStorage {
         Ok(raw_stream.decompress().await?)
     }
 
-    #[cfg(test)]
-    async fn get_from_archive(
+    /// get and materialize a single file from inside an archive
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn get_from_archive(
         &self,
         archive_path: &str,
         latest_build_id: Option<BuildId>,
@@ -213,7 +217,7 @@ impl AsyncStorage {
     ) -> Result<Blob> {
         self.stream_from_archive(archive_path, latest_build_id, path)
             .await?
-            .materialize(self.config.max_file_size_for(path))
+            .materialize(self.config.max_file_size)
             .await
     }
 
@@ -259,9 +263,9 @@ impl AsyncStorage {
                     // We're not checking for the _type_ of error here, which could be improved
                     // in the future, but also doesn't hurt much.
                     //
-                    // NOTE: this only works because when creating the stream in `get_stream`, we're
-                    // already starting to decompress the first couple of bytes by filling
-                    // the BufReader buffer.
+                    // NOTE: this only works because `StreamingBlob::decompress` already
+                    // decompresses the first chunk, so broken data fails here and not later
+                    // while streaming.
                     // The reader of the `StreamingBlob` will still see the full stream.
                     warn!(
                         ?err,
@@ -375,20 +379,25 @@ impl AsyncStorage {
             }
         }
 
-        tokio::try_join!(
-            self.backend.upload_stream(StreamUpload {
+        // Upload the zip before the index: when overwriting an archive, a reader with the
+        // old index and the new zip fails (and purges its cache), while the new index
+        // with the old zip can silently decode garbage.
+        self.backend
+            .upload_stream(StreamUpload {
                 path: archive_path.to_string(),
                 mime: mimes::APPLICATION_ZIP.clone(),
                 source: StreamUploadSource::File(zip_path),
                 compression: None,
-            }),
-            self.backend.upload_stream(StreamUpload {
+            })
+            .await?;
+        self.backend
+            .upload_stream(StreamUpload {
                 path: remote_index_path,
                 mime: mime::APPLICATION_OCTET_STREAM,
                 source: StreamUploadSource::File(compressed_index_path),
                 compression: Some(index_compression_alg),
             })
-        )?;
+            .await?;
 
         Ok(stats)
     }
@@ -561,9 +570,11 @@ impl fmt::Debug for AsyncStorage {
 mod backend_tests {
     use super::*;
     use crate::blob::BlobUpload;
-    use crate::{PathNotFoundError, errors::SizeLimitReached};
+    use crate::testing::TestStorage;
+    use crate::{Config, PathNotFoundError, errors::SizeLimitReached};
     use docs_rs_headers::compute_etag;
     use docs_rs_opentelemetry::testing::TestMetrics;
+    use docs_rs_types::ByteSize;
 
     fn get_file_info(files: &[FileEntry], path: impl AsRef<Path>) -> Option<&FileEntry> {
         let path = path.as_ref();
@@ -595,7 +606,7 @@ mod backend_tests {
 
         storage.store_blobs(vec![blob.clone()]).await?;
 
-        let found = storage.get(path, ByteSize::MAX).await?;
+        let found = storage.get(path).await?;
         assert_eq!(blob.mime, found.mime);
         assert_eq!(blob.content, found.content);
         // while our db backend just does MD5,
@@ -605,7 +616,7 @@ mod backend_tests {
         for path in &["bar.txt", "baz.txt", "foo/baz.txt"] {
             assert!(
                 storage
-                    .get(path, ByteSize::MAX)
+                    .get(path)
                     .await
                     .unwrap_err()
                     .downcast_ref::<PathNotFoundError>()
@@ -708,7 +719,7 @@ mod backend_tests {
 
         assert!(
             storage
-                .get(&long_filename, ByteSize::b(42))
+                .get(&long_filename)
                 .await
                 .unwrap_err()
                 .is::<PathNotFoundError>()
@@ -717,8 +728,17 @@ mod backend_tests {
         Ok(())
     }
 
-    async fn test_get_too_big(storage: &AsyncStorage) -> Result<()> {
+    #[test_case::test_case(StorageKind::Memory)]
+    #[test_case::test_case(StorageKind::S3)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_get_too_big(kind: StorageKind) -> Result<()> {
         const MAX_SIZE: ByteSize = ByteSize::kb(1);
+
+        let mut config = Config::test_config_with_kind(kind)?;
+        config.max_file_size = MAX_SIZE;
+        let metrics = TestMetrics::new();
+        let test_storage = TestStorage::from_config(Arc::new(config), metrics.provider()).await?;
+        let storage = test_storage.storage();
 
         let small_blob = BlobUpload {
             path: "small-blob.bin".into(),
@@ -737,18 +757,15 @@ mod backend_tests {
             .store_blobs(vec![small_blob.clone(), big_blob])
             .await?;
 
-        let blob = storage.get("small-blob.bin", MAX_SIZE).await?;
+        let blob = storage.get("small-blob.bin").await?;
         assert_eq!(blob.content.len(), small_blob.content.len());
 
         assert!(
             storage
-                .get("big-blob.bin", MAX_SIZE)
+                .get("big-blob.bin")
                 .await
                 .unwrap_err()
-                .downcast_ref::<std::io::Error>()
-                .and_then(|io| io.get_ref())
-                .and_then(|err| err.downcast_ref::<SizeLimitReached>())
-                .is_some()
+                .is::<SizeLimitReached>()
         );
 
         Ok(())
@@ -776,7 +793,7 @@ mod backend_tests {
         storage.store_blobs(blobs.clone()).await.unwrap();
 
         for blob in &blobs {
-            let actual = storage.get(&blob.path, ByteSize::MAX).await?;
+            let actual = storage.get(&blob.path).await?;
             assert_eq!(blob.path, actual.path);
             assert_eq!(blob.mime, actual.mime);
         }
@@ -866,14 +883,14 @@ mod backend_tests {
         let file = storage
             .get_from_archive("folder/test.zip", None, "Cargo.toml")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "folder/test.zip/Cargo.toml");
 
         let file = storage
             .get_from_archive("folder/test.zip", None, "src/main.rs")
             .await?;
-        assert_eq!(file.content, b"data");
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "folder/test.zip/src/main.rs");
 
@@ -917,13 +934,13 @@ mod backend_tests {
             "text/rust"
         );
 
-        let file = storage.get("prefix/Cargo.toml", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        let file = storage.get("prefix/Cargo.toml").await?;
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/toml");
         assert_eq!(file.path, "prefix/Cargo.toml");
 
-        let file = storage.get("prefix/src/main.rs", ByteSize::MAX).await?;
-        assert_eq!(file.content, b"data");
+        let file = storage.get("prefix/src/main.rs").await?;
+        assert_eq!(file.content, &b"data"[..]);
         assert_eq!(file.mime, "text/rust");
         assert_eq!(file.path, "prefix/src/main.rs");
 
@@ -954,7 +971,7 @@ mod backend_tests {
         storage.store_blobs(uploads.clone()).await?;
 
         for blob in &uploads {
-            let stored = storage.get(&blob.path, ByteSize::MAX).await?;
+            let stored = storage.get(&blob.path).await?;
             assert_eq!(&stored.content, &blob.content);
         }
 
@@ -989,7 +1006,7 @@ mod backend_tests {
             .await?;
 
         assert!(storage.exists(REMOTE_PATH).await?);
-        let stored = storage.get(REMOTE_PATH, ByteSize::MAX).await?;
+        let stored = storage.get(REMOTE_PATH).await?;
         assert_eq!(stored.content, content);
         storage.delete_prefix(REMOTE_PATH).await?;
 
@@ -1055,16 +1072,58 @@ mod backend_tests {
         storage.delete_prefix(prefix).await?;
 
         for existing in present {
-            assert!(storage.get(existing, ByteSize::MAX).await.is_ok());
+            assert!(storage.get(existing).await.is_ok());
         }
         for missing in missing {
             assert!(
                 storage
-                    .get(missing, ByteSize::MAX)
+                    .get(missing)
                     .await
                     .unwrap_err()
                     .downcast_ref::<PathNotFoundError>()
                     .is_some()
+            );
+        }
+
+        Ok(())
+    }
+
+    async fn test_dot_segments_not_found(storage: &AsyncStorage) -> Result<()> {
+        let path = "rustdoc-static/../../sources/foo/1.0.0.zip";
+
+        assert!(!storage.exists(path).await?);
+        assert!(
+            storage
+                .get(path)
+                .await
+                .unwrap_err()
+                .is::<PathNotFoundError>()
+        );
+
+        Ok(())
+    }
+
+    async fn test_dot_segments_dont_resolve_to_existing_file(storage: &AsyncStorage) -> Result<()> {
+        let path = "sources/foo/1.0.0.zip";
+        storage.store_one(path, "content").await?;
+
+        assert!(storage.exists(path).await?);
+        assert_eq!(storage.get(path).await?.content, &b"content"[..]);
+
+        for relative in [
+            "sources/foo/./1.0.0.zip",
+            "sources/bar/../foo/1.0.0.zip",
+            "rustdoc-static/../sources/foo/1.0.0.zip",
+            "rustdoc-static/../../sources/foo/1.0.0.zip",
+        ] {
+            assert!(!storage.exists(relative).await?, "{relative}");
+            assert!(
+                storage
+                    .get(relative)
+                    .await
+                    .unwrap_err()
+                    .is::<PathNotFoundError>(),
+                "{relative}"
             );
         }
 
@@ -1124,11 +1183,12 @@ mod backend_tests {
         }
 
         tests {
+            test_dot_segments_not_found,
+            test_dot_segments_dont_resolve_to_existing_file,
             test_batched_uploads,
             test_exists,
             test_get_object,
             test_get_range,
-            test_get_too_big,
             test_too_long_filename,
             test_list_prefix,
             test_delete_prefix,

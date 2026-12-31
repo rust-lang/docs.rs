@@ -115,14 +115,8 @@ pub(crate) async fn build_details_handler(
         };
 
         let output = if let Some(ref filename) = current_filename {
-            let blob = build
-                .build_log(filename)
-                .fetch(&storage)
-                .await?
-                .materialize(storage.config().max_file_size_for(filename))
-                .await?;
-
-            String::from_utf8(blob.content).context("non-utf8 build log")?
+            let blob = build.build_log(filename).fetch(&storage).await?;
+            String::from_utf8(blob.content.into()).context("non-utf8 build log")?
         } else {
             "".to_string()
         };

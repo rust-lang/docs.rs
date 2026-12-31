@@ -16,25 +16,34 @@ on:
         type: string
         default: ""
 
+      builder-asg:
+        description: Builder Auto Scaling group; empty to skip builder deployment
+        type: string
+        default: ""
+
+permissions: {}
+
 jobs:
   docker:
     name: Build and test Docker images
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Required by `aws-actions/configure-aws-credentials` to fetch an OIDC token.
     environment: ${{ inputs.environment }}
     concurrency: docker-${{ inputs.environment || github.run_id }}
     env:
       GIT_SHA: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: Configure AWS credentials
         if: inputs.cluster != ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: arn:aws:iam::${{ inputs.aws-iam }}
           aws-region: us-east-1
@@ -42,10 +51,10 @@ jobs:
       - name: Login to Amazon ECR
         if: inputs.cluster != ''
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@v2.2.1
 
       - name: Build, smoke-test, and optionally publish Docker images
-        uses: docker/bake-action@v7
+        uses: docker/bake-action@v7.5.0
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         with:
@@ -66,7 +75,11 @@ jobs:
         run: |
           # The web task definition continues to use the latest image tag.
           aws ecs update-service --service "$SERVICE" --cluster "$CLUSTER" --force-new-deployment
-          aws ecs wait services-stable --services "$SERVICE" --cluster "$CLUSTER"
+
+          # Tasks are replaced one by one, which takes over 20 minutes on production.
+          # Each wait gives up after 10 minutes.
+          wait_stable() { aws ecs wait services-stable --services "$SERVICE" --cluster "$CLUSTER"; }
+          wait_stable || wait_stable || wait_stable
 
       - name: Prepare release task
         if: inputs.cluster != ''
@@ -88,7 +101,7 @@ jobs:
 
       - name: Run release commands
         if: inputs.cluster != ''
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2.6.5
         with:
           task-definition: release-task-definition.json
           cluster: ${{ inputs.cluster }}
@@ -110,3 +123,15 @@ jobs:
           # Release migrations must succeed before the new watcher starts.
           aws ecs update-service --service "$SERVICE" --cluster "$CLUSTER" --force-new-deployment
           aws ecs wait services-stable --services "$SERVICE" --cluster "$CLUSTER"
+
+      - name: Start builder rotation
+        if: inputs.cluster != '' && inputs.builder-asg != ''
+        env:
+          BUILDER_ASG: ${{ inputs.builder-asg }}
+        shell: bash
+        run: |
+          # Terraform owns the launch template, which uses latest in staging.
+          # Replace hosts asynchronously even though the template version has not changed.
+          aws autoscaling start-instance-refresh \
+            --auto-scaling-group-name "$BUILDER_ASG" \
+            --preferences '{"MinHealthyPercentage":0,"MaxHealthyPercentage":100,"InstanceWarmup":120,"SkipMatching":false}'

@@ -23,7 +23,9 @@
                 {# Page title #}
                 <h1 id="crate-title">
                     {{ metadata.name }} {{ metadata.version }}
-                    <span id="clipboard" class="svg-clipboard" title="Copy crate name and version information"></span>
+                    <span id="clipboard" title="Copy crate name and version information">
+                        {{- crate::icons::IconCopy.render_regular(false, false, "") -}}
+                    </span>
                 </h1>
 
                 {# Page description #}

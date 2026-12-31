@@ -1,6 +1,5 @@
 use crate::{FakeBuild, FakeGithubStats};
 use anyhow::{Context as _, Result, bail};
-use chrono::{DateTime, Utc};
 use docs_rs_cargo_metadata::{Dependency, MetadataPackage, Target};
 use docs_rs_database::{
     Pool,
@@ -15,6 +14,7 @@ use docs_rs_storage::{
 use docs_rs_types::{
     BuildError, BuildId, ByteSize, DocCoverage, KrateName, ReleaseId, Version, VersionReq,
 };
+use jiff::Timestamp;
 use std::{collections::BTreeMap, fmt, iter, sync::Arc};
 use tracing::debug;
 
@@ -38,7 +38,7 @@ where
     let version = version.try_into()?;
     let crate_id = initialize_crate(&mut *conn, &name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let build = docs_rs_database::build::AnyBuild::start(&mut *conn, release_id)
+    let build = docs_rs_database::build::AnyBuild::start(&mut *conn, release_id, None)
         .await?
         .fail_early()
         .error(&build_error)
@@ -132,7 +132,7 @@ impl<'a> FakeRelease<'a> {
         self
     }
 
-    pub fn release_time(mut self, new: DateTime<Utc>) -> Self {
+    pub fn release_time(mut self, new: Timestamp) -> Self {
         self.registry_release_data.release_time = Some(new);
         self
     }
@@ -517,6 +517,7 @@ impl<'a> FakeRelease<'a> {
             iter::once(stats.alg),
             repository,
             ByteSize::b(24),
+            23,
         )
         .await?;
         docs_rs_database::releases::update_crate_data_in_database(

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO compression_rels (release, algorithm)\n         VALUES ($1, $2)\n         ON CONFLICT DO NOTHING;",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "221df4c6b788242d9b5e2c4ad81de359a1dcb8fe4606cad49ff019d360b7387d"
+}

@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow, bail};
-use docs_rs_types::KrateName;
+use docs_rs_types::{KrateName, Priority};
 use sqlx::Acquire as _;
 use std::collections::{HashMap, HashSet};
 
@@ -95,12 +95,12 @@ pub async fn get_crate_names_from_big_workspaces(
 /// get all crate names where the build priority is overridden on a workspace level
 pub async fn get_crate_names_for_repository_build_priorities(
     conn: &mut sqlx::PgConnection,
-) -> Result<HashMap<KrateName, i32>> {
+) -> Result<HashMap<KrateName, Priority>> {
     Ok(sqlx::query!(
         r#"
         SELECT
             c.name as "name: KrateName",
-            repo.override_build_priority as "priority!"
+            repo.override_build_priority as "priority!: Priority"
 
         FROM
             crates AS c
@@ -121,9 +121,9 @@ pub async fn get_crate_names_for_repository_build_priorities(
 pub async fn get_repository_build_priority(
     conn: &mut sqlx::PgConnection,
     repository_name: &str,
-) -> Result<Option<i32>> {
+) -> Result<Option<Priority>> {
     sqlx::query_scalar!(
-        "SELECT override_build_priority FROM repositories WHERE name = $1",
+        r#"SELECT override_build_priority as "prio: Priority" FROM repositories WHERE name = $1"#,
         repository_name
     )
     .fetch_optional(&mut *conn)
@@ -133,10 +133,10 @@ pub async fn get_repository_build_priority(
 
 pub async fn list_repository_build_priorities(
     conn: &mut sqlx::PgConnection,
-) -> Result<HashMap<String, i32>> {
+) -> Result<HashMap<String, Priority>> {
     Ok(sqlx::query!(
         r#"
-        SELECT name, override_build_priority as "priority!"
+        SELECT name, override_build_priority as "priority!: Priority"
         FROM repositories
         WHERE override_build_priority IS NOT NULL
         ORDER BY name
@@ -152,12 +152,12 @@ pub async fn list_repository_build_priorities(
 pub async fn set_repository_build_priority(
     conn: &mut sqlx::PgConnection,
     repository_name: &str,
-    priority: i32,
+    priority: Priority,
 ) -> Result<()> {
     let updated = sqlx::query!(
         "UPDATE repositories SET override_build_priority = $2 WHERE name = $1",
         repository_name,
-        priority
+        priority as _
     )
     .execute(&mut *conn)
     .await?
@@ -372,7 +372,7 @@ mod tests {
             .github_stats_id(
                 FakeGithubStats::builder()
                     .repo(REPO)
-                    .override_build_priority(-5)
+                    .override_build_priority(5)
                     .create(&mut conn)
                     .await?,
             )
@@ -388,7 +388,7 @@ mod tests {
 
         assert_eq!(
             get_crate_names_for_repository_build_priorities(&mut conn).await?,
-            HashMap::from_iter([(FOO, -5)])
+            HashMap::from_iter([(FOO, 5.into())])
         );
 
         Ok(())
@@ -406,11 +406,11 @@ mod tests {
 
         assert_eq!(get_repository_build_priority(&mut conn, REPO).await?, None);
 
-        set_repository_build_priority(&mut conn, REPO, -7).await?;
+        set_repository_build_priority(&mut conn, REPO, 7.into()).await?;
 
         assert_eq!(
             get_repository_build_priority(&mut conn, REPO).await?,
-            Some(-7)
+            Some(7.into())
         );
 
         remove_repository_build_priority(&mut conn, REPO).await?;
@@ -438,7 +438,7 @@ mod tests {
         let env = test_env().await?;
         let mut conn = env.db.async_conn().await?;
 
-        let set_err = set_repository_build_priority(&mut conn, "missing/repo", -3)
+        let set_err = set_repository_build_priority(&mut conn, "missing/repo", 3.into())
             .await
             .unwrap_err();
         assert_eq!(set_err.to_string(), "repository 'missing/repo' not found");
@@ -469,7 +469,7 @@ mod tests {
 
         FakeGithubStats::builder()
             .repo(REPO)
-            .override_build_priority(-5)
+            .override_build_priority(5)
             .create(&mut conn)
             .await?;
 
@@ -480,7 +480,7 @@ mod tests {
 
         assert_eq!(
             list_repository_build_priorities(&mut conn).await?,
-            HashMap::from_iter([(REPO.into(), -5)])
+            HashMap::from_iter([(REPO.into(), 5.into())])
         );
 
         Ok(())

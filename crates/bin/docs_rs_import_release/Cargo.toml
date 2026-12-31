@@ -32,5 +32,8 @@ tracing = { workspace = true }
 walkdir = { workspace = true }
 zip = { workspace = true }
 
+[dev-dependencies]
+test-case = { workspace = true }
+
 [lints]
 workspace = true

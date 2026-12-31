@@ -15,10 +15,29 @@
 
             <p>
                 All crates are built in a sandbox using the nightly release of the Rust compiler.
-                {%- if let Some(rustc_version) = rustc_version %}
-                The current version in use is <code>{{ rustc_version }}</code>.
-                {%- endif -%}
             </p>
+
+            {%- if !build_servers.is_empty() %}
+            <table class="pure-table">
+                <thead><tr><th>Build server</th><th>rustc</th><th>Sandbox image</th></tr></thead>
+                <tbody>
+                {%- for server in build_servers %}
+                    <tr>
+                        <td title="Last seen {{ server.last_ping|timeformat }}">{{ server.name }}</td>
+                        <td><code title="{{ server.rustc_version }}">{{ server.rustc_version.release() }} ({{ server.rustc_version.date() }})</code></td>
+                        <td>
+                            {%- if let Some(short) = server.short_sandbox_image() -%}
+                                <code title="{{ server.sandbox_image.as_deref().unwrap_or_default() }}">{{ short }}</code>
+                                {%- if let Some(short) = server.sandbox_image_revision_short() %}
+                                    (<code>{% if let Some(url) = server.sandbox_image_commit_url() %}<a href="{{ url }}">{{ short }}</a>{% else %}{{ short }}{% endif %}</code>)
+                                {%- endif -%}
+                            {%- endif -%}
+                        </td>
+                    </tr>
+                {%- endfor %}
+                </tbody>
+            </table>
+            {%- endif %}
 
             <h3 id="notes-on-docsrs"> <a href="#notes-on-docsrs">Notes on using Docs.rs</a> </h3>
 
@@ -122,7 +141,7 @@ rustc-args = ["--cfg", "my_cfg"]
 
             <p>If your crate fails to build for a reason not listed here, you can rebuild it from <a href="https://crates.io">crates.io</a> website as you can see below:</p>
 
-            <img src="/-/static/trigger-rebuild.png" alt="crates.io dropdown menu showing two items: yank and rebuild docs">
+            <img src="/-/static/v/{{ crate::STATIC_ASSET_HASH }}/trigger-rebuild.png" alt="crates.io dropdown menu showing two items: yank and rebuild docs">
 
             <p>Or you can <a href="{{ docsrs_repo|safe }}/issues">file an issue</a> if you think it's a <b>docs.rs</b> issue.</p>
 

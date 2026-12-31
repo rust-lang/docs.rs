@@ -1,25 +1,25 @@
 use crate::{
     Config,
-    cache::{CachePolicy, STATIC_ASSET_CACHE_POLICY},
+    cache::CachePolicy,
     error::{AxumNope, AxumResult},
     extractors::{
         DbConnection,
         rustdoc::{PageKind, RustdocParams},
     },
-    file::StreamingFile,
     impl_axum_webpage,
     match_release::match_version,
     metadata::MetaData,
     page::templates::{RenderBrands, RenderRegular, RenderSolid, filters},
+    search_indexing::SearchIndexing,
 };
 
 use anyhow::{Context as _, Result};
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use axum_extra::{TypedHeader, headers::HeaderMapExt};
-use docs_rs_headers::{CanonicalUrl, IfNoneMatch};
-use docs_rs_storage::{AsyncStorage, FolderEntry, PathNotFoundError, source_archive_path};
-use docs_rs_types::{BuildId, KrateName, ReqVersion, Version};
+use docs_rs_storage::{
+    AsyncStorage, FolderEntry, PathNotFoundError, SizeLimitReached, source_archive_path,
+};
+use docs_rs_types::{BuildId, KrateName, Version};
 use futures_util::TryStreamExt as _;
 use std::sync::Arc;
 use tracing::instrument;
@@ -61,25 +61,24 @@ struct SourcePage {
     show_parent_link: bool,
     file: Option<FolderEntry>,
     file_content: Option<String>,
-    canonical_url: CanonicalUrl,
-    is_file_too_large: bool,
+    /// why we don't show the content of the requested file
+    notice: Option<&'static str>,
     is_latest_url: bool,
     params: RustdocParams,
 }
 
 impl_axum_webpage! {
     SourcePage,
-    canonical_url = |page| Some(page.canonical_url.clone()),
-    cache_policy = |page| if page.is_latest_url {
-        CachePolicy::ForeverInCdn(
-            page.metadata.name.clone().into()
-        )
-    } else {
-        CachePolicy::ForeverInCdnAndStaleInBrowser(
-            page.metadata.name.clone().into()
-        )
-    },
+    cache_policy = |page| cache_policy(page.is_latest_url, page.metadata.name.clone()),
     cpu_intensive_rendering = true,
+}
+
+fn cache_policy(is_latest_url: bool, name: KrateName) -> CachePolicy {
+    if is_latest_url {
+        CachePolicy::ForeverInCdn(name.into())
+    } else {
+        CachePolicy::ForeverInCdnAndStaleInBrowser(name.into())
+    }
 }
 
 // Used in templates.
@@ -95,7 +94,6 @@ pub(crate) async fn source_browser_handler(
     State(storage): State<Arc<AsyncStorage>>,
     State(config): State<Arc<Config>>,
     mut conn: DbConnection,
-    if_none_match: Option<TypedHeader<IfNoneMatch>>,
 ) -> AxumResult<impl IntoResponse> {
     let params = params.with_page_kind(PageKind::Source);
     let matched_release = match_version(&mut conn, params.name(), params.req_version())
@@ -123,28 +121,6 @@ pub(crate) async fn source_browser_handler(
     let params = params.apply_matched_release(&matched_release);
     let version = &matched_release.release.version;
 
-    let row = sqlx::query!(
-        r#"SELECT
-            (
-                SELECT id
-                FROM builds
-                WHERE
-                    builds.rid = releases.id AND
-                    builds.build_status = 'success'
-                ORDER BY build_finished DESC
-                LIMIT 1
-            ) AS "latest_build_id?: BuildId"
-         FROM releases
-         INNER JOIN crates ON releases.crate_id = crates.id
-         WHERE
-             name = $1 AND
-             version = $2"#,
-        params.name() as _,
-        version as _,
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-
     let inner_path = params.inner_path();
 
     let current_folder = inner_path
@@ -152,15 +128,6 @@ pub(crate) async fn source_browser_handler(
         .map(|last_slash_pos| &inner_path[..last_slash_pos + 1]);
 
     let show_parent_link = current_folder.is_some();
-
-    let file_list = FileList::from_archive_index(
-        &storage,
-        params.name(),
-        version,
-        row.latest_build_id,
-        current_folder,
-    )
-    .await?;
 
     let metadata = MetaData::from_crate(
         &mut conn,
@@ -174,92 +141,71 @@ pub(crate) async fn source_browser_handler(
     // before we do the long S3 requests.
     drop(conn);
 
+    let file_list = FileList::from_archive_index(
+        &storage,
+        params.name(),
+        version,
+        metadata.latest_build_id,
+        current_folder,
+    )
+    .await?;
+
+    let is_latest_url = params.req_version().is_latest();
+    let search_indexing = SearchIndexing::latest_only(is_latest_url);
+
+    let mut notice = None;
+
     // try to get actual file first
     // skip if request is a directory
-    let stream = if !params.path_is_folder() {
+    let blob = if !params.path_is_folder() {
         match storage
-            .stream_source_file(params.name(), version, row.latest_build_id, inner_path)
+            .fetch_source_file(params.name(), version, metadata.latest_build_id, inner_path)
             .await
             .context("error fetching source file")
         {
-            Ok(stream) => Some(stream),
-            Err(err) => match err {
-                err if err.is::<PathNotFoundError>() => None,
-                _ => return Err(err.into()),
-            },
+            Ok(blob) => Some(blob),
+            Err(err) if err.is::<PathNotFoundError>() => None,
+            Err(err) if err.is::<SizeLimitReached>() => {
+                notice = Some("This file is too large to display.");
+                None
+            }
+            Err(err) => return Err(err.into()),
         }
     } else {
         None
     };
 
-    let canonical_url = CanonicalUrl::from_uri(
-        params
-            .clone()
-            .with_req_version(ReqVersion::Latest)
-            .source_url(),
-    );
-
-    let mut is_file_too_large = false;
-
-    let (file, file_content) = if let Some(stream) = stream {
-        let is_text = stream.mime.type_() == mime::TEXT || stream.mime == mime::APPLICATION_JSON;
-        if !is_text {
-            // if the file isn't text, serve it directly to the client
-            let mut response = StreamingFile(stream)
-                .into_response(if_none_match.as_deref(), STATIC_ASSET_CACHE_POLICY);
-            response.headers_mut().typed_insert(canonical_url);
-            response
-                .extensions_mut()
-                .insert(CachePolicy::ForeverInCdnAndStaleInBrowser(
-                    matched_release.name.into(),
-                ));
-            return Ok(response);
+    let mut file = None;
+    let mut file_content = None;
+    if let Some(blob) = blob {
+        if blob.content.is_empty() {
+            notice = Some("This file is empty.");
+        } else if let Ok(content) = String::from_utf8(blob.content.into())
+            // NUL is valid UTF-8, but only shows up in binary files
+            && !content.contains('\0')
+        {
+            let name = blob.path.rsplit('/').next().unwrap_or_default();
+            file = Some(FolderEntry::from_path(name));
+            file_content = Some(content);
         } else {
-            let max_file_size = storage.config().max_file_size_for(&stream.path);
-
-            // otherwise we'll now download the content to render it into our template.
-            match stream.materialize(max_file_size).await {
-                Ok(blob) => {
-                    let path = blob
-                        .path
-                        .rsplit_once('/')
-                        .map(|(_, path)| path)
-                        .unwrap_or(&blob.path);
-                    (
-                        Some(FolderEntry::from_path(path)),
-                        Some(String::from_utf8_lossy(&blob.content).to_string()),
-                    )
-                }
-                Err(err)
-                    // if file is too large, set is_file_too_large to true
-                    if err.downcast_ref::<std::io::Error>().is_some_and(|err| {
-                        err.get_ref()
-                            .map(|err| err.is::<docs_rs_storage::SizeLimitReached>())
-                            .unwrap_or(false)
-                    }) =>
-                {
-                    is_file_too_large = true;
-                    (None, None)
-                }
-                Err(err) => return Err(err.into()),
-            }
+            notice = Some("This file is binary and cannot be displayed.");
         }
-    } else {
-        (None, None)
-    };
-
-    Ok(SourcePage {
-        file_list,
-        metadata,
-        show_parent_link,
-        file,
-        file_content,
-        canonical_url,
-        is_file_too_large,
-        is_latest_url: params.req_version().is_latest(),
-        params,
     }
-    .into_response())
+
+    Ok((
+        search_indexing,
+        SourcePage {
+            file_list,
+            metadata,
+            show_parent_link,
+            file,
+            file_content,
+            notice,
+            is_latest_url,
+            params,
+        },
+    )
+        .into_response())
 }
 
 #[cfg(test)]
@@ -272,12 +218,10 @@ mod tests {
         },
     };
     use anyhow::Result;
-    use axum_extra::headers::{ContentType, ETag, HeaderMapExt as _};
-    use docs_rs_headers::IfNoneMatch;
+    use axum_extra::headers::{ContentType, HeaderMapExt as _};
     use docs_rs_storage::StorageKind;
     use docs_rs_types::{ByteSize, KrateName};
     use kuchikiki::traits::TendrilSink;
-    use mime::APPLICATION_PDF;
     use reqwest::StatusCode;
     use std::str::FromStr as _;
     use test_case::test_case;
@@ -294,7 +238,7 @@ mod tests {
             .collect()
     }
 
-    #[test_case("序.pdf", "%E5%BA%8F.pdf"; "utf8 path")]
+    #[test_case("序.txt", "%E5%BA%8F.txt"; "utf8 path")]
     #[test_case(
         "templates/_base_/src-tauri/capabilities/%(v2)%default.json.lte",
         "templates/_base_/src-tauri/capabilities/%25(v2)%25default.json.lte";
@@ -315,13 +259,6 @@ mod tests {
                 .get(&format!("/crate/fake/0.1.0/source/{encoded_filename}"))
                 .await?;
             assert!(response.status().is_success());
-            let canonical_url = format!(
-                "<https://docs.rs/crate/fake/latest/source/{encoded_filename}>; rel=\"canonical\"",
-            );
-            assert_eq!(
-                response.headers().get("link").unwrap(),
-                canonical_url.as_str(),
-            );
             assert!(response.text().await?.contains("some_random_content"));
             Ok(())
         });
@@ -348,10 +285,6 @@ mod tests {
             .await?;
             let response = web.get("/crate/fake/0.1.0/source/some_filename.rs").await?;
             assert!(response.status().is_success());
-            assert_eq!(
-                response.headers().get("link").unwrap(),
-                "<https://docs.rs/crate/fake/latest/source/some_filename.rs>; rel=\"canonical\""
-            );
             response.assert_cache_control(
                 CachePolicy::ForeverInCdnAndStaleInBrowser(
                     KrateName::from_str("fake").unwrap().into(),
@@ -363,31 +296,24 @@ mod tests {
         });
     }
 
-    #[test]
-    fn fetch_binary() {
-        async_wrapper(|env| async move {
+    #[test_case(b"some_random_content\xff"; "invalid utf8")]
+    #[test_case(b"some_random_content\0"; "nul byte")]
+    fn fetch_binary(content: &'static [u8]) {
+        async_wrapper(move |env| async move {
             env.fake_release()
                 .await
                 .name("fake")
                 .version("0.1.0")
-                .source_file("some_file.pdf", b"some_random_content")
+                .source_file("some_file.pdf", content)
                 .create()
                 .await?;
             let web = env.web_app().await;
 
-            const URL: &str = "/crate/fake/0.1.0/source/some_file.pdf";
-
-            // first request, uncached
-            let response = web.get(URL).await?;
+            let response = web.get("/crate/fake/0.1.0/source/some_file.pdf").await?;
             assert!(response.status().is_success());
-            let headers = response.headers();
             assert_eq!(
-                headers.get("link").unwrap(),
-                "<https://docs.rs/crate/fake/latest/source/some_file.pdf>; rel=\"canonical\""
-            );
-            assert_eq!(
-                headers.typed_get::<ContentType>().unwrap(),
-                APPLICATION_PDF.into(),
+                response.headers().typed_get::<ContentType>().unwrap(),
+                ContentType::from(mime::TEXT_HTML_UTF_8),
             );
             response.assert_cache_control(
                 CachePolicy::ForeverInCdnAndStaleInBrowser(
@@ -396,16 +322,9 @@ mod tests {
                 env.config(),
             );
 
-            let etag: ETag = headers.typed_get().unwrap();
-
-            assert!(response.text().await?.contains("some_random_content"));
-
-            let response = web
-                .get_with_headers(URL, |headers| {
-                    headers.typed_insert(IfNoneMatch::from(etag));
-                })
-                .await?;
-            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            let body = response.text().await?;
+            assert!(body.contains("This file is binary and cannot be displayed."));
+            assert!(!body.contains("some_random_content"));
 
             Ok(())
         });
@@ -709,6 +628,34 @@ mod tests {
         });
     }
 
+    #[test]
+    fn only_latest_is_indexed() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("fake")
+                .version("0.1.0")
+                .source_file("README.md", b"hello")
+                .source_file("some_file.pdf", b"some_random_content")
+                .create()
+                .await?;
+            let web = env.web_app().await;
+
+            for path in ["", "README.md", "some_file.pdf"] {
+                let response = web.get(&format!("/crate/fake/0.1.0/source/{path}")).await?;
+                assert!(response.status().is_success());
+                assert_eq!(response.headers().get("x-robots-tag").unwrap(), "noindex");
+
+                let response = web
+                    .get(&format!("/crate/fake/latest/source/{path}"))
+                    .await?;
+                assert!(response.status().is_success());
+                assert!(response.headers().get("x-robots-tag").is_none());
+            }
+            Ok(())
+        })
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn large_file_test() -> Result<()> {
         let env = TestEnvironment::builder()
@@ -717,7 +664,6 @@ mod tests {
                     |mut cfg| {
                         let size = ByteSize::b(1);
                         cfg.max_file_size = size;
-                        cfg.max_file_size_html = size;
                         cfg
                     },
                 ),
@@ -743,5 +689,29 @@ mod tests {
                 .contains("This file is too large to display")
         );
         Ok(())
+    }
+
+    #[test]
+    fn empty_file_test() {
+        async_wrapper(|env| async move {
+            env.fake_release()
+                .await
+                .name("fake")
+                .version("0.1.0")
+                .source_file("empty.rs", b"")
+                .create()
+                .await?;
+
+            let web = env.web_app().await;
+            let response = web.get("/crate/fake/0.1.0/source/empty.rs").await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.text().await?;
+            assert!(body.contains("This file is empty."));
+            assert!(!body.contains("source.js"));
+
+            let dom = kuchikiki::parse_html().one(body);
+            assert!(dom.select_first("#source-code-container").is_err());
+            Ok(())
+        });
     }
 }

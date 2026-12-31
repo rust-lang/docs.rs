@@ -5,19 +5,15 @@ use crate::{
     metrics::{EventSource, WatcherMetrics},
 };
 use anyhow::{Context as _, Result};
-use chrono::{DateTime, Utc};
 use crates_index_diff::Change;
-use docs_rs_build_queue::PRIORITY_MANUAL_FROM_CRATES_IO;
 use docs_rs_context::Context;
 use docs_rs_crates_io::events::ChangeKind;
-use docs_rs_database::{
-    crate_details::update_latest_version_id,
-    service_config::{ConfigName, get_config, set_config},
-};
+use docs_rs_database::crate_details::update_latest_version_id;
 use docs_rs_fastly::{Cdn, CdnBehaviour as _};
-use docs_rs_types::{CrateId, KrateName, Version};
+use docs_rs_types::{CrateId, Duration, KrateName, Priority, Version};
+use jiff::Timestamp;
 use std::{collections::HashSet, time::Instant};
-use tracing::{debug, error, info, instrument, warn};
+use tracing::{debug, error, info, instrument};
 
 trait ChangeExt {
     fn name(&self) -> &str;
@@ -59,7 +55,7 @@ impl ChangeExt for Change {
 pub(crate) struct CrateVersion {
     pub name: KrateName,
     pub version: Version,
-    pub publish_time: Option<DateTime<Utc>>,
+    pub publish_time: Option<Timestamp>,
     pub yanked: bool,
 }
 
@@ -84,7 +80,7 @@ impl TryFrom<crates_index_diff::CrateVersion> for CrateVersion {
             version: value.version.parse()?,
             publish_time: value
                 .publish_time
-                .and_then(|publish_time| publish_time.parse::<DateTime<Utc>>().ok()),
+                .and_then(|publish_time| publish_time.parse::<Timestamp>().ok()),
             yanked: value.yanked,
         })
     }
@@ -97,29 +93,10 @@ impl From<CrateVersion> for crates_index_diff::CrateVersion {
             name: value.name.to_string().into(),
             version: value.version.to_string().into(),
             yanked: value.yanked,
-            publish_time: value.publish_time.map(|time| time.to_rfc3339().into()),
+            publish_time: value.publish_time.map(|time| time.to_string().into()),
             ..Default::default()
         }
     }
-}
-
-pub async fn last_seen_reference(
-    conn: &mut sqlx::PgConnection,
-) -> Result<Option<crates_index_diff::gix::ObjectId>> {
-    if let Some(value) = get_config::<String>(conn, ConfigName::LastSeenIndexReference).await? {
-        return Ok(Some(crates_index_diff::gix::ObjectId::from_hex(
-            value.as_bytes(),
-        )?));
-    }
-    Ok(None)
-}
-
-pub async fn set_last_seen_reference(
-    conn: &mut sqlx::PgConnection,
-    oid: crates_index_diff::gix::ObjectId,
-) -> Result<()> {
-    set_config(conn, ConfigName::LastSeenIndexReference, oid.to_string()).await?;
-    Ok(())
 }
 
 async fn queue_crate_invalidation(krate: &KrateName, cdn: Option<&Cdn>) {
@@ -135,32 +112,18 @@ async fn queue_crate_invalidation(krate: &KrateName, cdn: Option<&Cdn>) {
 
 /// Updates registry index repository and adds new crates into build queue.
 ///
-/// Returns the number of crates added
+/// Returns the number of crates added and the reference processed. The caller
+/// must save that reference through the index before releasing it.
+///
+/// The caller must keep the index alive until this operation completes.
 pub(crate) async fn get_new_crates(
     context: &Context,
-    index: &Index,
+    index: &mut Index<'_>,
     config: &Config,
     metrics: &WatcherMetrics,
-) -> Result<usize> {
-    let mut conn = context.pool()?.get_async().await?;
-
-    let last_seen_reference = last_seen_reference(&mut conn).await?;
-    let last_seen_reference = if let Some(oid) = last_seen_reference {
-        oid
-    } else {
-        warn!(
-            "no last-seen reference found in our database. We assume a fresh install and
-                     set the latest reference (HEAD) as last. This means we will then start to queue
-                     builds for new releases only from now on, and not for all existing releases."
-        );
-        index.latest_commit_reference().await?
-    };
-
-    index.set_last_seen_reference(last_seen_reference).await?;
-
+) -> Result<(usize, crates_index_diff::gix::ObjectId)> {
     let (changes, new_reference) = index.peek_changes_ordered().await?;
-
-    debug!(last_seen_reference=%last_seen_reference, new_reference=%new_reference, "queueing changes");
+    debug!(%new_reference, "queueing changes");
 
     metrics.record_events_received(EventSource::Git, changes.len());
 
@@ -192,12 +155,7 @@ pub(crate) async fn get_new_crates(
         error!(?err, "error reevaluating queued release priorities");
     }
 
-    // set the reference in the database
-    // so this survives recreating the registry watcher
-    // server.
-    set_last_seen_reference(&mut conn, new_reference).await?;
-
-    Ok(crates_added)
+    Ok((crates_added, new_reference))
 }
 
 async fn process_changes(
@@ -320,12 +278,12 @@ async fn process_version_added(
             )
         })?;
 
-    let enqueued_at = Utc::now();
+    let enqueued_at = Timestamp::now();
 
     if let Some(publish_time) = release.publish_time
-        && let Ok(elapsed) = (enqueued_at - publish_time).to_std()
+        && let Ok(elapsed) = Duration::try_from(enqueued_at.duration_since(publish_time))
     {
-        metrics.record_release_enqueue_latency(elapsed.into());
+        metrics.record_release_enqueue_latency(elapsed);
     }
 
     debug!(
@@ -335,11 +293,7 @@ async fn process_version_added(
     );
     context
         .build_queue()?
-        .deprioritize_other_releases(
-            &release.name,
-            &release.version,
-            PRIORITY_MANUAL_FROM_CRATES_IO,
-        )
+        .deprioritize_other_releases(&release.name, &release.version, Priority::OLDER_RELEASES)
         .await
         .unwrap_or_else(|err| error!(?err, "error deprioritizing older releases"));
 
@@ -462,7 +416,6 @@ pub(crate) async fn set_yanked(
 mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
-    use docs_rs_build_queue::PRIORITY_DEFAULT;
     use docs_rs_types::testing::{KRATE, V1, V2};
     use pretty_assertions::assert_eq;
     use test_case::test_case;
@@ -514,17 +467,17 @@ mod tests {
         already_queued: bool,
     ) -> Result<()> {
         let env = TestEnvironment::new().await?;
-        let publish_time =
-            publish_offset_seconds.map(|offset| Utc::now() + chrono::Duration::seconds(offset));
+        let publish_time = publish_offset_seconds
+            .map(|offset| Timestamp::now() + jiff::SignedDuration::from_secs(offset));
         let index_release = crates_index_diff::CrateVersion {
             name: KRATE.to_string().into(),
             version: V1.to_string().into(),
-            publish_time: publish_time.map(|time| time.to_rfc3339().into()),
+            publish_time: publish_time.map(|time| time.to_string().into()),
             ..Default::default()
         };
         if already_queued {
             env.build_queue()?
-                .add_crate(&KRATE, &V1, PRIORITY_DEFAULT)
+                .add_crate(&KRATE, &V1, Priority::DEFAULT)
                 .await?;
         }
         let metrics = WatcherMetrics::new(env.meter_provider());
@@ -562,7 +515,7 @@ mod tests {
         process_version_added(&env, &krate, &metrics).await?;
         let queue = build_queue.queued_crates().await?;
         assert_eq!(queue.len(), 1);
-        assert_eq!(queue[0].priority, PRIORITY_DEFAULT);
+        assert_eq!(queue[0].priority, Priority::DEFAULT);
 
         let krate = CrateVersion {
             name: "krate".parse()?,
@@ -575,9 +528,9 @@ mod tests {
         assert_eq!(queue.len(), 2);
         // The other queued version should be deprioritized
         assert_eq!(queue[0].version, V2);
-        assert_eq!(queue[0].priority, PRIORITY_DEFAULT);
+        assert_eq!(queue[0].priority, Priority::DEFAULT);
         assert_eq!(queue[1].version, V1);
-        assert_eq!(queue[1].priority, PRIORITY_MANUAL_FROM_CRATES_IO);
+        assert_eq!(queue[1].priority, Priority::OLDER_RELEASES);
 
         Ok(())
     }
@@ -753,44 +706,6 @@ mod tests {
         .await;
 
         assert_eq!(added, 2);
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_last_seen_reference_in_db() -> Result<()> {
-        let env = TestEnvironment::new().await?;
-
-        let mut conn = env.async_conn().await?;
-        let queue = env.build_queue()?;
-        queue.unlock().await?;
-        assert!(!queue.is_locked().await?);
-
-        // initial db ref is empty
-        assert_eq!(last_seen_reference(&mut conn).await?, None);
-        assert!(!queue.is_locked().await?);
-
-        let oid = crates_index_diff::gix::ObjectId::from_hex(
-            b"ffffffffffffffffffffffffffffffffffffffff",
-        )?;
-        set_last_seen_reference(&mut conn, oid).await?;
-
-        assert_eq!(last_seen_reference(&mut conn).await?, Some(oid));
-        assert!(!queue.is_locked().await?);
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_broken_db_reference_breaks() -> Result<()> {
-        let env = TestEnvironment::new().await?;
-
-        let mut conn = env.async_conn().await?;
-        set_config(&mut conn, ConfigName::LastSeenIndexReference, "invalid")
-            .await
-            .unwrap();
-
-        assert!(last_seen_reference(&mut conn).await.is_err());
-
         Ok(())
     }
 }

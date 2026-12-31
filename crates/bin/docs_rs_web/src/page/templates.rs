@@ -13,7 +13,7 @@ pub struct Head<'a> {
 impl<'a> Head<'a> {
     pub fn new(inner: &'a RustdocPage) -> Self {
         Self {
-            rustdoc_css_file: inner.metadata.rustdoc_css_file.as_deref(),
+            rustdoc_css_file: inner.metadata.rustdoc_css_file,
         }
     }
 }
@@ -63,6 +63,7 @@ impl TemplateData {
     /// sync task to finish.
     ///
     /// Use this instead of `spawn_blocking` so we don't block tokio.
+    #[tracing::instrument(skip_all)]
     pub(crate) async fn render_in_threadpool<F, R>(self: &Arc<Self>, render_fn: F) -> Result<R>
     where
         F: FnOnce() -> Result<R> + Send + 'static,
@@ -91,10 +92,23 @@ impl TemplateData {
 pub mod filters {
     use askama::Values;
     use askama::filters::Safe;
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
+    use jiff::fmt::friendly::SpanPrinter;
     use std::borrow::Cow;
     use std::fmt::Display;
     use std::time::Duration;
+
+    /// Format an integer with commas separating groups of three digits.
+    #[askama::filter_fn]
+    pub fn thousands(value: u64, _: &dyn Values) -> askama::Result<String> {
+        let mut number = value.to_string();
+        let mut separator = number.len();
+        while separator > 3 {
+            separator -= 3;
+            number.insert(separator, ',');
+        }
+        Ok(number)
+    }
 
     pub fn escape_html_inner(input: &str) -> askama::Result<impl Display> {
         if !input.chars().any(|c| "&<>\"'/".contains(c)) {
@@ -138,33 +152,18 @@ pub mod filters {
     }
 
     /// Prettily format a timestamp
-    // TODO: This can be replaced by chrono
     #[askama::filter_fn]
-    pub fn timeformat(value: &DateTime<Utc>, _: &dyn Values) -> askama::Result<String> {
+    pub fn timeformat(value: &Timestamp, _: &dyn Values) -> askama::Result<String> {
         Ok(crate::utils::duration_to_str(*value))
     }
 
     #[askama::filter_fn]
     pub fn format_duration(duration: &Duration, _: &dyn Values) -> askama::Result<Safe<String>> {
-        let mut secs = duration.as_secs();
+        let whole_secs = Duration::from_secs(duration.as_secs());
 
-        let hours = secs / 3_600;
-        secs %= 3_600;
-        let minutes = secs / 60;
-        let seconds = secs % 60;
-
-        let mut parts = Vec::new();
-        if hours > 0 {
-            parts.push(format!("{hours}h"));
-        }
-        if minutes > 0 {
-            parts.push(format!("{minutes}m"));
-        }
-        if seconds > 0 || parts.is_empty() {
-            parts.push(format!("{seconds}s"));
-        }
-
-        Ok(Safe(parts.join(" ")))
+        Ok(Safe(
+            SpanPrinter::new().unsigned_duration_to_string(&whole_secs),
+        ))
     }
 
     /// Dedent a string by removing all leading whitespace
@@ -299,6 +298,18 @@ mod tests {
     use super::*;
     use std::{any::Any, collections::HashMap, time::Duration};
     use test_case::test_case;
+
+    #[test_case(0 => "0"; "zero")]
+    #[test_case(999 => "999"; "no separator")]
+    #[test_case(1000 => "1,000"; "thousand")]
+    #[test_case(1_234_567_890 => "1,234,567,890"; "billion")]
+    #[test_case(u64::MAX => "18,446,744,073,709,551,615"; "maximum")]
+    fn test_thousands(value: u64) -> String {
+        let values: HashMap<&str, Box<dyn Any>> = HashMap::new();
+        filters::thousands::default()
+            .execute(value, &values)
+            .unwrap()
+    }
 
     #[test_case(Duration::from_secs(0) => "0s"; "zero")]
     #[test_case(Duration::from_secs(1) => "1s"; "simple")]

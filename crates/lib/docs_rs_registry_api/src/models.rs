@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 use std::{borrow::Cow, fmt, str::FromStr};
@@ -21,7 +21,7 @@ pub struct CrateData {
 #[cfg_attr(test, derive(PartialEq))]
 pub struct ReleaseData {
     /// Time at which the version was published.
-    pub release_time: Option<DateTime<Utc>>,
+    pub release_time: Option<Timestamp>,
     /// Whether the version has been yanked.
     pub yanked: bool,
 }
@@ -35,7 +35,7 @@ pub struct ReleaseData {
 impl ReleaseData {
     pub fn dummy() -> Self {
         ReleaseData {
-            release_time: Some(Utc::now()),
+            release_time: Some(Timestamp::now()),
             yanked: false,
         }
     }

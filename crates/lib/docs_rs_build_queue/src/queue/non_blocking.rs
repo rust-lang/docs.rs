@@ -1,13 +1,11 @@
-use crate::{
-    Config, PRIORITY_MANUAL_FROM_CRATES_IO, QueuedCrate, metrics, priority::PrioritiesCache,
-};
+use crate::{Config, QueuedCrate, metrics, priority::PrioritiesCache};
 use anyhow::{Context as _, Result};
 use docs_rs_database::{
     Pool,
     service_config::{Abnormality, ConfigName, get_config, set_config},
 };
 use docs_rs_opentelemetry::AnyMeterProvider;
-use docs_rs_types::{KrateName, Version};
+use docs_rs_types::{KrateName, NullableTimestamp, Priority, ReleaseId, Version};
 use docs_rs_uri::EscapedURI;
 use futures_util::TryStreamExt as _;
 use std::{collections::HashMap, sync::Arc};
@@ -30,7 +28,7 @@ impl AsyncBuildQueue {
         }
     }
 
-    pub async fn find_priority(&self, name: &KrateName) -> Result<i32> {
+    pub async fn find_priority(&self, name: &KrateName) -> Result<Priority> {
         self.priorities_cache.get(name).await
     }
 
@@ -46,7 +44,7 @@ impl AsyncBuildQueue {
             FROM queue
             WHERE priority = $1
             "#,
-            crate::PRIORITY_DEFAULT,
+            Priority::DEFAULT as _
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -56,7 +54,7 @@ impl AsyncBuildQueue {
 
         for name in names {
             let priority = self.find_priority(&name).await?;
-            if priority != crate::PRIORITY_DEFAULT {
+            if !priority.is_default() {
                 changed_names.push(name.to_string());
                 changed_priorities.push(priority);
             }
@@ -76,8 +74,8 @@ impl AsyncBuildQueue {
                 AND queue.priority = $3
             "#,
             &changed_names,
-            &changed_priorities,
-            crate::PRIORITY_DEFAULT,
+            &changed_priorities as _,
+            Priority::DEFAULT as _,
         )
         .execute(&mut *conn)
         .await?;
@@ -91,7 +89,7 @@ impl AsyncBuildQueue {
         &self,
         name: &KrateName,
         version: &Version,
-        priority: i32,
+        priority: Priority,
     ) -> Result<()> {
         let mut conn = self.db.get_async().await?;
 
@@ -104,7 +102,7 @@ impl AsyncBuildQueue {
                     last_attempt = NULL",
             name as _,
             version as _,
-            priority,
+            priority as _,
         )
         .execute(&mut *conn)
         .await?;
@@ -112,6 +110,24 @@ impl AsyncBuildQueue {
         self.queue_metrics.queued_builds.add(1, &[]);
 
         Ok(())
+    }
+
+    /// Count jobs matching the priority limit whose retry cooldown has elapsed.
+    pub async fn processable_count(&self) -> Result<usize> {
+        let mut conn = self.db.get_async().await?;
+        let eligible = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) as "count!"
+               FROM queue
+               WHERE
+                   (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)
+                   AND priority <= $2
+            "#,
+            self.config.delay_between_build_attempts as _,
+            self.config.max_process_priority.unwrap_or(Priority::MAX) as _,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(usize::try_from(eligible)?)
     }
 
     pub async fn pending_count(&self) -> Result<usize> {
@@ -127,18 +143,18 @@ impl AsyncBuildQueue {
             .pending_count_by_priority()
             .await?
             .iter()
-            .filter(|&(&priority, _)| priority <= 0)
+            .filter(|&(&priority, _)| priority.is_default())
             .map(|(_, count)| count)
             .sum::<usize>())
     }
 
-    pub async fn pending_count_by_priority(&self) -> Result<HashMap<i32, usize>> {
+    pub async fn pending_count_by_priority(&self) -> Result<HashMap<Priority, usize>> {
         let mut conn = self.db.get_async().await?;
 
         Ok(sqlx::query!(
             r#"
             SELECT
-                priority,
+                priority as "priority: Priority",
                 COUNT(*) as "count!"
             FROM queue
             GROUP BY priority"#,
@@ -158,9 +174,15 @@ impl AsyncBuildQueue {
                 id,
                 name as "name: KrateName",
                 version as "version: Version",
-                priority,
+                priority as "priority: Priority",
                 attempt,
-                enqueued_at
+                enqueued_at as "enqueued_at!: NullableTimestamp",
+                (
+                    SELECT releases.id
+                    FROM releases
+                    INNER JOIN crates ON crates.id = releases.crate_id
+                    WHERE crates.name = queue.name AND releases.version = queue.version
+                ) AS "release_id?: ReleaseId"
              FROM queue
              ORDER BY priority ASC, attempt ASC, id ASC"#,
         )
@@ -227,7 +249,7 @@ impl AsyncBuildQueue {
         &self,
         name: &KrateName,
         latest_version: &Version,
-        new_priority: i32,
+        new_priority: Priority,
     ) -> Result<()> {
         let mut conn = self.db.get_async().await?;
         sqlx::query!(
@@ -237,7 +259,7 @@ impl AsyncBuildQueue {
                 name = $2
                 AND version != $3
              ",
-            new_priority,
+            new_priority as _,
             name as _,
             latest_version as _,
         )
@@ -252,7 +274,7 @@ impl AsyncBuildQueue {
         queued_crates: impl Iterator<Item = &'a QueuedCrate>,
     ) -> bool {
         queued_crates
-            .filter(|qc| qc.priority < PRIORITY_MANUAL_FROM_CRATES_IO)
+            .filter(|qc| qc.priority < Priority::MANUAL_FROM_CRATES_IO)
             .count()
             > self.config.length_warning_threshold
     }
@@ -264,7 +286,7 @@ impl AsyncBuildQueue {
             .await
             .context("failed to fetch queue length for alerts")?
             .into_iter()
-            .filter_map(|(prio, amount)| (prio < PRIORITY_MANUAL_FROM_CRATES_IO).then_some(amount))
+            .filter_map(|(prio, amount)| (prio < Priority::MANUAL_FROM_CRATES_IO).then_some(amount))
             .sum::<usize>();
 
         let mut alerts = Vec::with_capacity(1);
@@ -288,7 +310,7 @@ impl AsyncBuildQueue {
 
 /// Locking functions.
 impl AsyncBuildQueue {
-    /// Checks for the lock and returns whether it currently exists.
+    /// Whether registry polling is paused. Missing configuration defaults to unlocked.
     pub async fn is_locked(&self) -> Result<bool> {
         let mut conn = self.db.get_async().await?;
 
@@ -297,16 +319,36 @@ impl AsyncBuildQueue {
             .unwrap_or(false))
     }
 
-    /// lock the queue. Daemon will check this lock and stop operating if it exists.
+    /// Pause registry polling for new crates.
     pub async fn lock(&self) -> Result<()> {
         let mut conn = self.db.get_async().await?;
         set_config(&mut conn, ConfigName::QueueLocked, true).await
     }
 
-    /// unlock the queue.
+    /// Resume registry polling for new crates.
     pub async fn unlock(&self) -> Result<()> {
         let mut conn = self.db.get_async().await?;
         set_config(&mut conn, ConfigName::QueueLocked, false).await
+    }
+
+    /// Whether builders are paused. Missing configuration defaults to unlocked.
+    pub async fn builds_locked(&self) -> Result<bool> {
+        let mut conn = self.db.get_async().await?;
+        Ok(get_config::<bool>(&mut conn, ConfigName::BuildsLocked)
+            .await?
+            .unwrap_or(false))
+    }
+
+    /// Prevent builders from starting new builds. Running builds can finish.
+    pub async fn lock_builds(&self) -> Result<()> {
+        let mut conn = self.db.get_async().await?;
+        set_config(&mut conn, ConfigName::BuildsLocked, true).await
+    }
+
+    /// Allow builders to start new builds.
+    pub async fn unlock_builds(&self) -> Result<()> {
+        let mut conn = self.db.get_async().await?;
+        set_config(&mut conn, ConfigName::BuildsLocked, false).await
     }
 }
 
@@ -327,16 +369,29 @@ mod tests {
     const REPO: &str = "owner1/repo1";
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn queued_crates_reads_null_enqueued_at() -> Result<()> {
+        let env = TestEnv::new().await?;
+        let queue = env.queue();
+        queue.add_crate(&KRATE, &V1, 0.into()).await?;
+        sqlx::query("UPDATE queue SET enqueued_at = NULL")
+            .execute(&mut *env.db.async_conn().await?)
+            .await?;
+
+        assert!(queue.queued_crates().await?[0].enqueued_at.is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn duplicate_enqueue_preserves_timestamp() -> Result<()> {
         let env = TestEnv::new().await?;
         let queue = env.queue();
-        queue.add_crate(&KRATE, &V1, 0).await?;
+        queue.add_crate(&KRATE, &V1, 0.into()).await?;
         let enqueued_at = queue.queued_crates().await?[0].enqueued_at;
         assert!(enqueued_at.is_some());
-        queue.add_crate(&KRATE, &V1, 9).await?;
+        queue.add_crate(&KRATE, &V1, 9.into()).await?;
         let rows = queue.queued_crates().await?;
         assert_eq!(rows[0].enqueued_at, enqueued_at);
-        assert_eq!(rows[0].priority, 9);
+        assert_eq!(rows[0].priority, 9.into());
         Ok(())
     }
 
@@ -345,12 +400,12 @@ mod tests {
         let env = TestEnv::new().await?;
         let queue = env.queue();
 
-        queue.add_crate(&KRATE, &V1, 0).await?;
-        queue.add_crate(&KRATE, &V1, 9).await?;
+        queue.add_crate(&KRATE, &V1, 0.into()).await?;
+        queue.add_crate(&KRATE, &V1, 9.into()).await?;
 
         let queued_crates = queue.queued_crates().await?;
         assert_eq!(queued_crates.len(), 1);
-        assert_eq!(queued_crates[0].priority, 9);
+        assert_eq!(queued_crates[0].priority, 9.into());
 
         Ok(())
     }
@@ -374,7 +429,7 @@ mod tests {
 
         assert_eq!(queue.pending_count().await?, 1);
 
-        queue.add_crate(&FAILED_KRATE, &V1, 9).await?;
+        queue.add_crate(&FAILED_KRATE, &V1, 9.into()).await?;
 
         assert_eq!(queue.pending_count().await?, 1);
 
@@ -418,7 +473,7 @@ mod tests {
         }
 
         for name in [FOO, BAR, BAZ] {
-            queue.add_crate(&name, &V1, crate::PRIORITY_DEFAULT).await?;
+            queue.add_crate(&name, &V1, Priority::DEFAULT).await?;
         }
 
         rewrite_repository_stats(&mut conn).await?;
@@ -433,9 +488,9 @@ mod tests {
                 .map(|queued| (queued.name, queued.priority))
                 .collect::<Vec<_>>(),
             vec![
-                (BAZ, crate::PRIORITY_DEFAULT),
-                (FOO, crate::PRIORITY_DEPRIORITIZED),
-                (BAR, crate::PRIORITY_DEPRIORITIZED),
+                (BAZ, Priority::DEFAULT),
+                (FOO, Priority::DEPRIORITIZED),
+                (BAR, Priority::DEPRIORITIZED),
             ]
         );
 
@@ -456,12 +511,12 @@ mod tests {
             .create()
             .await?;
 
-        queue.add_crate(&FOO, &V1, crate::PRIORITY_DEFAULT).await?;
+        queue.add_crate(&FOO, &V1, Priority::DEFAULT).await?;
         queue
-            .add_crate(&BAR, &V1, crate::PRIORITY_MANUAL_FROM_CRATES_IO)
+            .add_crate(&BAR, &V1, Priority::MANUAL_FROM_CRATES_IO)
             .await?;
 
-        set_repository_build_priority(&mut conn, REPO, -10).await?;
+        set_repository_build_priority(&mut conn, REPO, 10.into()).await?;
         queue.priorities_cache.reload().await?;
         queue.reevaluate_priorities().await?;
 
@@ -472,7 +527,7 @@ mod tests {
                 .into_iter()
                 .map(|queued| (queued.name, queued.priority))
                 .collect::<Vec<_>>(),
-            vec![(FOO, -10), (BAR, crate::PRIORITY_MANUAL_FROM_CRATES_IO),]
+            vec![(BAR, Priority::MANUAL_FROM_CRATES_IO), (FOO, 10.into())]
         );
 
         Ok(())
@@ -483,7 +538,7 @@ mod tests {
         let env = TestEnv::new().await?;
         let queue = env.queue();
 
-        queue.add_crate(&KRATE, &V1, 0).await?;
+        queue.add_crate(&KRATE, &V1, 0.into()).await?;
 
         let mut conn = env.db.async_conn().await?;
         assert!(queue.has_build_queued(&KRATE, &V1).await.unwrap());
@@ -505,8 +560,8 @@ mod tests {
 
         assert_eq!(queue.pending_count().await?, 0);
 
-        queue.add_crate(&KRATE, &V1, 0).await?;
-        queue.add_crate(&KRATE, &V2, 0).await?;
+        queue.add_crate(&KRATE, &V1, 0.into()).await?;
+        queue.add_crate(&KRATE, &V2, 0.into()).await?;
 
         assert_eq!(queue.pending_count().await?, 2);
         queue.remove_version_from_queue(&KRATE, &V1).await?;
@@ -531,8 +586,8 @@ mod tests {
 
         assert_eq!(queue.pending_count().await?, 0);
 
-        queue.add_crate(&KRATE, &V1, 0).await?;
-        queue.add_crate(&KRATE, &V2, 0).await?;
+        queue.add_crate(&KRATE, &V1, 0.into()).await?;
+        queue.add_crate(&KRATE, &V2, 0.into()).await?;
 
         assert_eq!(queue.pending_count().await?, 2);
         queue.remove_crate_from_queue(&KRATE).await?;
@@ -549,12 +604,12 @@ mod tests {
         let env = TestEnv::new().await?;
         let queue = env.queue_with_config(config);
 
-        queue.add_crate(&FOO, &V1, 0).await?;
+        queue.add_crate(&FOO, &V1, 0.into()).await?;
 
         assert!(!queue.build_queue_is_too_long(queue.queued_crates().await?.iter()));
         assert!(queue.gather_alerts().await?.is_empty());
 
-        queue.add_crate(&BAR, &V1, 0).await?;
+        queue.add_crate(&BAR, &V1, 0.into()).await?;
 
         assert!(queue.build_queue_is_too_long(queue.queued_crates().await?.iter()));
         assert_eq!(
@@ -577,7 +632,7 @@ mod tests {
         let queue = env.queue_with_config(config);
 
         queue
-            .add_crate(&FOO, &V1, PRIORITY_MANUAL_FROM_CRATES_IO)
+            .add_crate(&FOO, &V1, Priority::MANUAL_FROM_CRATES_IO)
             .await?;
 
         assert!(!queue.build_queue_is_too_long(queue.queued_crates().await?.iter()));

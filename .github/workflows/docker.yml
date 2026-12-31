@@ -8,6 +8,8 @@ on:
   schedule:
     - cron: "0 0 * * *"
 
+permissions: {}
+
 jobs:
   test_docker_build:
     name: Test Docker images
@@ -18,7 +20,8 @@ jobs:
       github.repository != 'rust-lang/docs.rs'
     permissions:
       contents: read
-    uses: ./.github/workflows/docker-pipeline.yml
+      id-token: write # Technically required by `docker-pipeline.yml` to fetch an OIDC token.
+    uses: $/.github/workflows/docker-pipeline.yml
 
   deploy_staging:
     name: Build docker images & deploy to staging
@@ -29,9 +32,10 @@ jobs:
       github.repository == 'rust-lang/docs.rs'
     permissions:
       contents: read
-      id-token: write
-    uses: ./.github/workflows/docker-pipeline.yml
+      id-token: write # Required by `docker-pipeline.yml` to fetch an OIDC token.
+    uses: $/.github/workflows/docker-pipeline.yml
     with:
       environment: staging
       aws-iam: "519825364412:role/ci--rust-lang--docs.rs--staging"
       cluster: docs-rs-staging
+      builder-asg: docs-rs-builders

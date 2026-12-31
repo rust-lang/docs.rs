@@ -1,12 +1,12 @@
 **/ignored
 /.env
-/.docker.env
 /src/web/badge/Cargo.lock
 target
 *.css
 *.css.map
 !vendor/**/*.css
 !static/ayu-highlight.css
+!crates/bin/docs_rs_import_release/tests/fixtures/*.css
 .sass-cache
 .vagrant
 .rustwide
@@ -17,3 +17,4 @@ archive_cache
 node_modules/
 docs/book/
 docs/src/generated/
+package-lock.json

@@ -1,10 +1,9 @@
-use crate::{PRIORITY_DEFAULT, PRIORITY_DEPRIORITIZED};
 use anyhow::{Context as _, Result};
 use docs_rs_database::Pool;
 use docs_rs_repository_stats::workspaces::{
     get_crate_names_for_repository_build_priorities, get_crate_names_from_big_workspaces,
 };
-use docs_rs_types::{Duration, KrateName};
+use docs_rs_types::{Duration, KrateName, Priority};
 use futures_util::stream::TryStreamExt;
 use regex::Regex;
 use std::{
@@ -29,8 +28,8 @@ struct PrioritiesCacheInner {
     last_reload: Option<Instant>,
     pool: Pool,
     deprioritize_workspace_size: u16,
-    patterns: Vec<(Regex, i32)>,
-    workspace_overrides: HashMap<KrateName, i32>,
+    patterns: Vec<(Regex, Priority)>,
+    workspace_overrides: HashMap<KrateName, Priority>,
     big_workspace_crate_names: HashSet<KrateName>,
 }
 
@@ -70,20 +69,21 @@ impl PrioritiesCacheInner {
         Ok(())
     }
 
-    fn priority_from_pattern(&self, krate: &KrateName) -> Option<i32> {
+    fn priority_from_pattern(&self, krate: &KrateName) -> Option<Priority> {
         self.patterns
             .iter()
-            .find_map(|(regex, prio)| regex.is_match(krate.as_str()).then_some(*prio))
+            .find_map(|(regex, prio)| regex.is_match(krate.as_str()).then_some(prio))
+            .copied()
     }
 
-    fn priority_from_workspace_override(&self, krate: &KrateName) -> Option<i32> {
+    fn priority_from_workspace_override(&self, krate: &KrateName) -> Option<Priority> {
         self.workspace_overrides.get(krate).copied()
     }
 
-    fn priority_from_big_workspaces(&self, krate: &KrateName) -> Option<i32> {
+    fn priority_from_big_workspaces(&self, krate: &KrateName) -> Option<Priority> {
         self.big_workspace_crate_names
             .contains(krate)
-            .then_some(PRIORITY_DEPRIORITIZED)
+            .then_some(Priority::DEPRIORITIZED)
     }
 }
 
@@ -110,7 +110,7 @@ impl PrioritiesCache {
     /// 2. workspace / repo priority overrides
     /// 3. big workspace deprio
     /// 4. default prio
-    pub(crate) async fn get(&self, krate: &KrateName) -> Result<i32> {
+    pub(crate) async fn get(&self, krate: &KrateName) -> Result<Priority> {
         let mut inner = self.inner.lock().await;
 
         if inner
@@ -124,7 +124,7 @@ impl PrioritiesCache {
             .priority_from_pattern(krate)
             .or_else(|| inner.priority_from_workspace_override(krate))
             .or_else(|| inner.priority_from_big_workspaces(krate))
-            .unwrap_or(PRIORITY_DEFAULT))
+            .unwrap_or(Priority::DEFAULT))
     }
 
     /// force a reload of the cached priority data, ignoring the reload frequency.
@@ -169,9 +169,11 @@ fn compile_like_pattern(pattern: &str) -> Result<Regex> {
 }
 
 /// Get the build queue priority for a crate, returns the matching pattern too
-pub async fn list_crate_priorities(conn: &mut sqlx::PgConnection) -> Result<Vec<(String, i32)>> {
+pub async fn list_crate_priorities(
+    conn: &mut sqlx::PgConnection,
+) -> Result<Vec<(String, Priority)>> {
     Ok(
-        sqlx::query!("SELECT pattern, priority FROM crate_priorities")
+        sqlx::query!(r#"SELECT pattern, priority as "priority: Priority" FROM crate_priorities"#)
             .fetch(conn)
             .map_ok(|r| (r.pattern, r.priority))
             .try_collect()
@@ -183,10 +185,10 @@ pub async fn list_crate_priorities(conn: &mut sqlx::PgConnection) -> Result<Vec<
 pub async fn get_crate_pattern_and_priority(
     conn: &mut sqlx::PgConnection,
     name: &KrateName,
-) -> Result<Option<(String, i32)>> {
+) -> Result<Option<(String, Priority)>> {
     // Search the `priority` table for a priority where the crate name matches the stored pattern
     Ok(sqlx::query!(
-        "SELECT pattern, priority FROM crate_priorities WHERE $1 LIKE pattern LIMIT 1",
+        r#"SELECT pattern, priority as "priority: Priority" FROM crate_priorities WHERE $1 LIKE pattern LIMIT 1"#,
         name as _
     )
     .fetch_optional(&mut *conn)
@@ -202,12 +204,12 @@ pub async fn get_crate_pattern_and_priority(
 pub async fn set_crate_priority(
     conn: &mut sqlx::PgConnection,
     pattern: &str,
-    priority: i32,
+    priority: Priority,
 ) -> Result<()> {
     sqlx::query!(
         "INSERT INTO crate_priorities (pattern, priority) VALUES ($1, $2)",
         pattern,
-        priority,
+        priority as _,
     )
     .execute(&mut *conn)
     .await?;
@@ -220,9 +222,9 @@ pub async fn set_crate_priority(
 pub async fn remove_crate_priority(
     conn: &mut sqlx::PgConnection,
     pattern: &str,
-) -> Result<Option<i32>> {
+) -> Result<Option<Priority>> {
     Ok(sqlx::query_scalar!(
-        "DELETE FROM crate_priorities WHERE pattern = $1 RETURNING priority",
+        r#"DELETE FROM crate_priorities WHERE pattern = $1 RETURNING priority as "priority: Priority""#,
         pattern,
     )
     .fetch_optional(&mut *conn)
@@ -238,7 +240,7 @@ mod tests {
     use docs_rs_types::testing::{BAR, BAZ, FOO};
     use test_case::test_case;
 
-    const PRIO: i32 = -100;
+    const PRIO: Priority = Priority::new(100);
     const REPO: &str = "owner1/repo1";
 
     #[test_case("", &[""], &["a"]; "empty pattern")]
@@ -348,7 +350,7 @@ mod tests {
 
         for name in should_not_match {
             let krate: KrateName = name.parse().unwrap();
-            assert_eq!(priorities.get(&krate).await?, PRIORITY_DEFAULT);
+            assert_eq!(priorities.get(&krate).await?, Priority::DEFAULT);
         }
 
         Ok(())
@@ -368,7 +370,7 @@ mod tests {
 
         assert_eq!(remove_crate_priority(&mut conn, pattern).await?, Some(PRIO));
         priorities.reload().await?;
-        assert_eq!(priorities.get(&krate).await?, PRIORITY_DEFAULT);
+        assert_eq!(priorities.get(&krate).await?, Priority::DEFAULT);
 
         Ok(())
     }
@@ -382,7 +384,7 @@ mod tests {
         for name in &["docsrs", "rcc", "lasso", "hexponent", "rust4lyfe"] {
             let krate = KrateName::from_static(name);
 
-            assert_eq!(priorities.get(&krate).await?, PRIORITY_DEFAULT);
+            assert_eq!(priorities.get(&krate).await?, Priority::DEFAULT);
         }
 
         Ok(())
@@ -400,7 +402,7 @@ mod tests {
             .github_stats_id(
                 FakeGithubStats::builder()
                     .repo(REPO)
-                    .override_build_priority(-5)
+                    .override_build_priority(5)
                     .create(&mut conn)
                     .await?,
             )
@@ -408,17 +410,17 @@ mod tests {
             .await?;
 
         assert_eq!(
-            get_crate_names_for_repository_build_priorities(&mut conn,).await?,
-            HashMap::from_iter([(FOO, -5)])
+            get_crate_names_for_repository_build_priorities(&mut conn).await?,
+            HashMap::from_iter([(FOO, 5.into())])
         );
 
         let priorities = PrioritiesCache::new(env.db.pool().clone(), 20);
 
         // repo override is used
-        assert_eq!(priorities.get(&FOO).await?, -5);
+        assert_eq!(priorities.get(&FOO).await?, 5.into());
 
         // no override, default prio
-        assert_eq!(priorities.get(&BAR).await?, PRIORITY_DEFAULT);
+        assert_eq!(priorities.get(&BAR).await?, Priority::DEFAULT);
 
         // set pattern priority, should be used instead of the repo prio
         set_crate_priority(&mut conn, FOO.as_ref(), PRIO).await?;
@@ -466,9 +468,9 @@ mod tests {
         let priorities = PrioritiesCache::new(env.db.pool().clone(), 2);
 
         // workspace size override is used
-        assert_eq!(priorities.get(&FOO).await?, PRIORITY_DEPRIORITIZED);
-        assert_eq!(priorities.get(&BAR).await?, PRIORITY_DEPRIORITIZED);
-        assert_eq!(priorities.get(&BAZ).await?, PRIORITY_DEFAULT);
+        assert_eq!(priorities.get(&FOO).await?, Priority::DEPRIORITIZED);
+        assert_eq!(priorities.get(&BAR).await?, Priority::DEPRIORITIZED);
+        assert_eq!(priorities.get(&BAZ).await?, Priority::DEFAULT);
 
         // set pattern priority, should be used instead of the workspace size prio
         set_crate_priority(&mut conn, FOO.as_ref(), PRIO).await?;

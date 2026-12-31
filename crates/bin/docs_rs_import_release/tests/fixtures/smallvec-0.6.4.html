@@ -1,0 +1,213 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="API documentation for the Rust `smallvec` crate."><meta name="keywords" content="rust, rustlang, rust-lang, smallvec"><title>smallvec - Rust</title><link rel="stylesheet" type="text/css" href="/normalize-20180602-1.28.0-dev-b9bf4f162.css"><link rel="stylesheet" href="/-/static/v/0139449a31a524b9/vendored.css" media="all" /><link rel="stylesheet" type="text/css" href="/rustdoc-20180602-1.28.0-dev-b9bf4f162.css" id="mainThemeStyle"><link rel="stylesheet" type="text/css" href="/dark-20180602-1.28.0-dev-b9bf4f162.css"><link rel="stylesheet" type="text/css" href="/light-20180602-1.28.0-dev-b9bf4f162.css" id="themeStyle"><script src="/storage-20180602-1.28.0-dev-b9bf4f162.js"></script><link rel="stylesheet" href="/-/static/v/0139449a31a524b9/rustdoc.css" media="all" /><link rel="stylesheet" href="/-/static/v/0139449a31a524b9/font-awesome.css" media="all" />
+
+<link rel="search" href="/-/static/v/0139449a31a524b9/opensearch.xml" type="application/opensearchdescription+xml" title="Docs.rs" />
+
+<script type="text/javascript">(function() {
+    function applyTheme(theme) {
+        if (theme) {
+            document.documentElement.dataset.docsRsTheme = theme;
+        }
+    }
+
+    window.addEventListener("storage", ev => {
+        if (ev.key === "rustdoc-theme") {
+            applyTheme(ev.newValue);
+        }
+    });
+
+    // see ./storage-change-detection.html for details
+    window.addEventListener("message", ev => {
+        if (ev.data && ev.data.storage && ev.data.storage.key === "rustdoc-theme") {
+            applyTheme(ev.data.storage.value);
+        }
+    });
+
+    applyTheme(window.localStorage.getItem("rustdoc-theme"));
+})();</script></head><body class="rustdoc-page">
+<div class="nav-container">
+    <div class="container">
+        <div class="pure-menu pure-menu-horizontal" role="navigation" aria-label="Main navigation">
+            <form action="/releases/search"
+                  method="GET"
+                  id="nav-search-form"
+                  class="landing-search-form-nav not-latest yanked">
+
+                
+                <a href="/" class="pure-menu-heading pure-menu-link docsrs-logo" aria-label="Docs.rs">
+                    <span title="Docs.rs"><span class="fa fa-solid fa-cubes " aria-hidden="true"></span></span>
+                    <span class="title">Docs.rs</span>
+                </a><ul class="pure-menu-list shrinkable">
+    <script id="crate-metadata" type="application/json">
+        
+        {
+            "name": "smallvec",
+            "version": "0.6.4",
+            "permalink": "/smallvec/0.6.4/smallvec/"
+        }
+    </script><li class="pure-menu-item pure-menu-has-children crate-dropdown"><a href="/crate/smallvec/0.6.4" class="pure-menu-link crate-name" title="&#39;Small vector&#39; optimization: store up to a small number of items on the stack">
+                <span class="fa fa-solid fa-cube " aria-hidden="true"></span>
+                <span class="title">smallvec-0.6.4</span>
+            </a><div class="pure-menu-children package-details-menu" id="crate-details-menu" data-url="/crate/smallvec/0.6.4/menus/details/smallvec/">
+                <span class="rotate"><span class="fa fa-solid fa-spinner " aria-hidden="true"></span></span>
+            </div>
+        </li>
+        <li class="pure-menu-item">
+            <a href="/crate/smallvec/latest/target-redirect/smallvec/" class="pure-menu-link warn"
+                data-fragment="retain"
+                title="You are seeing a yanked version of the smallvec crate. Click here to go to the latest version.">
+                <span class="fa fa-solid fa-triangle-exclamation " aria-hidden="true"></span>
+                <span class="title">This release has been yanked, go to latest version</span>
+            </a>
+        </li><li class="pure-menu-item pure-menu-has-children">
+                <a href="#" class="pure-menu-link" aria-label="Platform">
+                    <span class="fa fa-solid fa-gears " aria-hidden="true"></span>
+                    <span class="title">Platform</span>
+                </a>
+
+                
+                <ul class="pure-menu-children" id="platforms" data-url="/crate/smallvec/0.6.4/menus/platforms/smallvec/"><li class="pure-menu-item">
+            <a href="/crate/smallvec/0.6.4/target-redirect/i686-apple-darwin/smallvec/" class="pure-menu-link" data-fragment="retain" rel="nofollow">i686-apple-darwin</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/smallvec/0.6.4/target-redirect/i686-pc-windows-msvc/smallvec/" class="pure-menu-link" data-fragment="retain" rel="nofollow">i686-pc-windows-msvc</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/smallvec/0.6.4/target-redirect/i686-unknown-linux-gnu/smallvec/" class="pure-menu-link" data-fragment="retain" rel="nofollow">i686-unknown-linux-gnu</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/smallvec/0.6.4/target-redirect/x86_64-apple-darwin/smallvec/" class="pure-menu-link" data-fragment="retain" rel="nofollow">x86_64-apple-darwin</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/smallvec/0.6.4/target-redirect/x86_64-pc-windows-msvc/smallvec/" class="pure-menu-link" data-fragment="retain" rel="nofollow">x86_64-pc-windows-msvc</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/smallvec/0.6.4/target-redirect/smallvec/" class="pure-menu-link" data-fragment="retain" rel="nofollow">x86_64-unknown-linux-gnu</a>
+        </li></ul>
+            </li><li class="pure-menu-item">
+                <a href="/crate/smallvec/0.6.4/features" title="Browse available feature flags of smallvec-0.6.4" class="pure-menu-link">
+                    <span class="fa fa-solid fa-flag " aria-hidden="true"></span>
+                    <span class="title">Feature flags</span>
+                </a>
+            </li>
+        
+    
+    <li id="crate-warnings" class="pure-menu-item hidden" data-url="/-/partial/crate-warnings/smallvec/0.6.4/"></li>
+</ul><div class="spacer"></div>
+                
+                <div id="abnormalities" class="hidden"></div>
+
+                <ul class="pure-menu-list">
+                    <li class="pure-menu-item pure-menu-has-children">
+                        <a href="#" class="pure-menu-link" aria-label="docs.rs">docs.rs</a>
+                        <ul class="pure-menu-children aligned-icons"><li class="pure-menu-item"><a class="pure-menu-link" href="/about"><span class="fa fa-solid fa-circle-info " aria-hidden="true"></span> About docs.rs</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/badges"><span class="fa fa-brands fa-fonticons " aria-hidden="true"></span> Badges</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/builds"><span class="fa fa-solid fa-gears " aria-hidden="true"></span> Builds</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/metadata"><span class="fa fa-solid fa-table " aria-hidden="true"></span> Metadata</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/redirections"><span class="fa fa-solid fa-road " aria-hidden="true"></span> Shorthand URLs</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/download"><span class="fa fa-solid fa-download " aria-hidden="true"></span> Download</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/rustdoc-json"><span class="fa fa-solid fa-file-code " aria-hidden="true"></span> Rustdoc JSON</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/releases/queue"><span class="fa fa-solid fa-gears " aria-hidden="true"></span> Build queue</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="https://foundation.rust-lang.org/policies/privacy-policy/#docs.rs" target="_blank"><span class="fa fa-solid fa-shield-halved " aria-hidden="true"></span> Privacy policy</a></li>
+                        </ul>
+                    </li>
+                </ul>
+                <ul class="pure-menu-list"><li class="pure-menu-item pure-menu-has-children">
+                        <a href="#" class="pure-menu-link" aria-label="Rust">Rust</a>
+                        <ul class="pure-menu-children">
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://www.rust-lang.org/" target="_blank">Rust website</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/book/" target="_blank">The Book</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/std/" target="_blank">Standard Library API Reference</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/rust-by-example/" target="_blank">Rust by Example</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/cargo/guide/" target="_blank">The Cargo Guide</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/nightly/clippy" target="_blank">Clippy Documentation</a></li>
+                        </ul>
+                    </li>
+                </ul>
+                
+                <div id="search-input-nav">
+                    <label for="nav-search">
+                        <span class="fa fa-solid fa-magnifying-glass " aria-hidden="true"></span>
+                    </label>
+
+                    
+                    
+                    <input id="nav-search" name="query" type="text" aria-label="Find crate by search query" tabindex="-1"
+                        placeholder="Find crate"
+                        >
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+
+<div id="alerts" class="hidden"></div><div class="rustdoc mod container-rustdoc" id="rustdoc_body_wrapper" tabindex="-1"><script async src="/-/static/v/0139449a31a524b9/menu.js"></script>
+
+<iframe src="/-/storage-change-detection.html" width="0" height="0" style="display: none"></iframe><!--[if lte IE 8]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="sidebar-menu">&#9776;</div><p class='location'>Crate smallvec</p><div class="sidebar-elems"><div class="block items"><ul><li><a href="#macros">Macros</a></li><li><a href="#structs">Structs</a></li><li><a href="#traits">Traits</a></li></ul></div><p class='location'></p><script>window.sidebarCurrent = {name: 'smallvec', ty: 'mod', relpath: '../'};</script></div></nav><div class="theme-picker"><button id="theme-picker" aria-label="Pick another theme!"><img src="/brush-20180602-1.28.0-dev-b9bf4f162.svg" width="18" alt="Pick another theme!"></button><div id="theme-choices"></div></div><script src="/theme-20180602-1.28.0-dev-b9bf4f162.js"></script><nav class="sub"><form class="search-form js-only"><div class="search-container"><input class="search-input" name="search" autocomplete="off" placeholder="Click or press ‘S’ to search, ‘?’ for more options…" type="search"><a id="settings-menu" href="../settings.html"><img src="/wheel-20180602-1.28.0-dev-b9bf4f162.svg" width="18" alt="Change settings"></a></div></form></nav><section id="main" class="content"><h1 class='fqn'><span class='in-band'>Crate <a class="mod" href=''>smallvec</a></span><span class='out-of-band'><span id='render-detail'><a id="toggle-all-docs" href="javascript:void(0)" title="collapse all docs">[<span class='inner'>&#x2212;</span>]</a></span><a class='srclink' href='../src/smallvec/lib.rs.html#7-2097' title='goto source code'>[src]</a></span></h1><div class='docblock'><p>Small vectors in various sizes. These store a certain number of elements inline, and fall back
+to the heap for larger allocations.  This can be a useful optimization for improving cache
+locality and reducing allocator traffic for workloads that fit within the inline buffer.</p>
+<h2 id="no_std-support" class="section-header"><a href="#no_std-support">no_std support</a></h2>
+<p>By default, <code>smallvec</code> depends on <code>libstd</code>. However, it can be configured to use the unstable
+<code>liballoc</code> API instead, for use on platforms that have <code>liballoc</code> but not <code>libstd</code>.  This
+configuration is currently unstable and is not guaranteed to work on all versions of Rust.</p>
+<p>To depend on <code>smallvec</code> without <code>libstd</code>, use <code>default-features = false</code> in the <code>smallvec</code>
+section of Cargo.toml to disable its <code>&quot;std&quot;</code> feature.</p>
+<h2 id="union-feature" class="section-header"><a href="#union-feature"><code>union</code> feature</a></h2>
+<p>When the <code>union</code> feature is enabled <code>smallvec</code> will track its state (inline or spilled)
+without the use of an enum tag, reducing the size of the <code>smallvec</code> by one machine word.
+This means that there is potentially no space overhead compared to <code>Vec</code>.
+Note that <code>smallvec</code> can still be larger than <code>Vec</code> if the inline buffer is larger than two
+machine words.</p>
+<p>To use this feature add <code>features = [&quot;union&quot;]</code> in the <code>smallvec</code> section of Cargo.toml.
+Note that this feature requires a nightly compiler (for now).</p>
+</div><h2 id='macros' class='section-header'><a href="#macros">Macros</a></h2>
+<table>
+                       <tr class=' module-item'>
+                           <td><a class="macro" href="macro.smallvec.html"
+                                  title='macro smallvec::smallvec'>smallvec</a></td>
+                           <td class='docblock-short'>
+                                <p>Creates a <a href="../smallvec/struct.SmallVec.html" title="`SmallVec`"><code>SmallVec</code></a> containing the arguments.</p>
+
+                           </td>
+                       </tr></table><h2 id='structs' class='section-header'><a href="#structs">Structs</a></h2>
+<table>
+                       <tr class=' module-item'>
+                           <td><a class="struct" href="struct.Drain.html"
+                                  title='struct smallvec::Drain'>Drain</a></td>
+                           <td class='docblock-short'>
+                                <p>An iterator that removes the items from a <code>SmallVec</code> and yields them by value.</p>
+
+                           </td>
+                       </tr>
+                       <tr class=' module-item'>
+                           <td><a class="struct" href="struct.IntoIter.html"
+                                  title='struct smallvec::IntoIter'>IntoIter</a></td>
+                           <td class='docblock-short'>
+                                <p>An iterator that consumes a <code>SmallVec</code> and yields its items by value.</p>
+
+                           </td>
+                       </tr>
+                       <tr class=' module-item'>
+                           <td><a class="struct" href="struct.SmallVec.html"
+                                  title='struct smallvec::SmallVec'>SmallVec</a></td>
+                           <td class='docblock-short'>
+                                <p>A <code>Vec</code>-like container that can store a small number of elements inline.</p>
+
+                           </td>
+                       </tr></table><h2 id='traits' class='section-header'><a href="#traits">Traits</a></h2>
+<table>
+                       <tr class=' module-item'>
+                           <td><a class="trait" href="trait.Array.html"
+                                  title='trait smallvec::Array'>Array</a></td>
+                           <td class='docblock-short'>
+                                <p>Types that can be used as the backing store for a SmallVec</p>
+
+                           </td>
+                       </tr>
+                       <tr class=' module-item'>
+                           <td><a class="trait" href="trait.ExtendFromSlice.html"
+                                  title='trait smallvec::ExtendFromSlice'>ExtendFromSlice</a></td>
+                           <td class='docblock-short'>
+                                <p>Trait to be implemented by a collection that can be extended from a slice</p>
+
+                           </td>
+                       </tr>
+                       <tr class=' module-item'>
+                           <td><a class="trait" href="trait.VecLike.html"
+                                  title='trait smallvec::VecLike'>VecLike</a></td>
+                           <td class='docblock-short'>
+                               [<div class='stab deprecated'>Deprecated</div>] <p>Common operations implemented by both <code>Vec</code> and <code>SmallVec</code>.</p>
+
+                           </td>
+                       </tr></table></section><section id="search" class="content hidden"></section><section class="footer"></section><aside id="help" class="hidden"><div><h1 class="hidden">Help</h1><div class="shortcuts"><h2>Keyboard Shortcuts</h2><dl><dt><kbd>?</kbd></dt><dd>Show this help dialog</dd><dt><kbd>S</kbd></dt><dd>Focus the search field</dd><dt><kbd>↑</kbd></dt><dd>Move up in search results</dd><dt><kbd>↓</kbd></dt><dd>Move down in search results</dd><dt><kbd>↹</kbd></dt><dd>Switch tab</dd><dt><kbd>&#9166;</kbd></dt><dd>Go to active search result</dd><dt><kbd>+</kbd></dt><dd>Expand all sections</dd><dt><kbd>-</kbd></dt><dd>Collapse all sections</dd></dl></div><div class="infos"><h2>Search Tricks</h2><p>Prefix searches with a type followed by a colon (e.g. <code>fn:</code>) to restrict the search to a given type.</p><p>Accepted types are: <code>fn</code>, <code>mod</code>, <code>struct</code>, <code>enum</code>, <code>trait</code>, <code>type</code>, <code>macro</code>, and <code>const</code>.</p><p>Search functions by type signature (e.g. <code>vec -> usize</code> or <code>* -> vec</code>)</p><p>Search multiple things at once by splitting your query with comma (e.g. <code>str,u8</code> or <code>String,struct:Vec,test</code>)</p></div></div></aside><script>window.rootPath = "../";window.currentCrate = "smallvec";</script><script src="../aliases.js"></script><script src="/main-20180602-1.28.0-dev-b9bf4f162.js"></script><script defer src="../search-index.js"></script></div></body></html>

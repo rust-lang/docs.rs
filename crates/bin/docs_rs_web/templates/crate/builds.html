@@ -5,10 +5,6 @@
     {% call macros::doc_title(name=metadata.name, version=metadata.version) %}{% endcall %}
 {%- endblock title -%}
 
-{%- block meta -%}
-<link rel="canonical" href="{{ canonical_url|safe }}" />
-{%- endblock -%}
-
 {%- block topbar -%}
   {%- include "rustdoc/topbar.html" -%}
 {%- endblock topbar -%}
@@ -47,11 +43,13 @@
                                         <div class="pure-u-1 pure-u-sm-1-24 build">
                                             {{- icon -}}
                                         </div> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-7-24">
+                                        <div class="pure-u-1 pure-u-sm-7-24"
+                                            {%- if let AnyBuild::Finished(finished) = build %}{% if let Some(rustc_version) = finished.state().rustc_version %} title="{{ rustc_version }}"{% endif %}{% endif -%}
+                                        >
                                             {%- match build -%}
                                             {%- when AnyBuild::Finished(finished) -%}
                                             {%- if let Some(rustc_version) = finished.state().rustc_version -%}
-                                                {{ rustc_version }}
+                                                {{ rustc_version.release() }} ({{ rustc_version.date() }})
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}

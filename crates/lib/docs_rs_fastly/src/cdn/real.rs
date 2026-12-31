@@ -1,6 +1,5 @@
 use crate::{CdnMetrics, Config, cdn::CdnBehaviour, rate_limit::fetch_rate_limit_state};
 use anyhow::{Result, bail};
-use chrono::{DateTime, Utc};
 use docs_rs_headers::{SURROGATE_KEY, SurrogateKey, SurrogateKeys};
 use docs_rs_opentelemetry::AnyMeterProvider;
 use docs_rs_utils::APP_USER_AGENT;
@@ -9,6 +8,7 @@ use http::{
     header::{ACCEPT, USER_AGENT},
 };
 use itertools::Itertools as _;
+use jiff::Timestamp;
 use opentelemetry::KeyValue;
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
@@ -69,7 +69,7 @@ impl RealCdn {
     fn record_rate_limit_metrics(
         &self,
         limit_remaining: Option<u64>,
-        limit_reset: Option<DateTime<Utc>>,
+        limit_reset: Option<Timestamp>,
     ) {
         if let Some(limit_remaining) = limit_remaining {
             self.metrics
@@ -78,9 +78,10 @@ impl RealCdn {
         }
 
         if let Some(limit_reset) = limit_reset {
-            self.metrics
-                .time_until_rate_limit_reset
-                .record((limit_reset - Utc::now()).num_seconds() as u64, &[]);
+            self.metrics.time_until_rate_limit_reset.record(
+                limit_reset.duration_since(Timestamp::now()).as_secs() as u64,
+                &[],
+            );
         }
     }
 }
@@ -146,7 +147,7 @@ impl CdnBehaviour for RealCdn {
                         fetch_rate_limit_state(error_response.headers());
                     self.record_rate_limit_metrics(limit_remaining, limit_reset);
 
-                    let limit_reset = limit_reset.map(|dt| dt.to_rfc3339());
+                    let limit_reset = limit_reset.map(|ts| ts.to_string());
 
                     let status = error_response.status();
                     let content = error_response.text().await.unwrap_or_default();

@@ -253,6 +253,32 @@ div.landing {
     input#search {
         margin: 0;
     }
+
+    .documentation-statistics {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        margin-top: 30px;
+        text-align: right;
+
+        .documentation-statistics-label {
+            display: block;
+            font-size: 0.9em;
+            opacity: 0.8;
+        }
+    }
+
+    .documentation-statistics-icon {
+        font-size: 3em;
+        color: var(--color-navbar-standard);
+    }
+
+    .documentation-file-count {
+        display: block;
+        font-size: 2em;
+        line-height: 1.2;
+    }
 }
 
 #search-select-nav {
@@ -312,7 +338,12 @@ html[data-docs-rs-theme="ayu"] {
 }
 
 div.recent-releases-container {
+    > :first-child {
+        margin-top: 0;
+    }
+
     text-align: left;
+    padding: 5px;
     padding-bottom: 50px;
 
     table.in-progress-builds {
@@ -354,6 +385,12 @@ div.recent-releases-container {
         }
     }
     
+    // empty-state messages: match the spacing of the <ol> they stand in for
+    div.queue-list, div.rebuild-queue-list {
+        margin: 1em 0;
+        padding-left: 25px;
+    }
+
     .about p {
         margin-left: 20px;
     }

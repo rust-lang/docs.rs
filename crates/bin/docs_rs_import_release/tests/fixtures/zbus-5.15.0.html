@@ -1,0 +1,232 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="zbus"><title>zbus - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="/-/rustdoc.static/${f}">`).join(""))</script><link rel="stylesheet" href="/-/rustdoc.static/normalize-9960930a.css"><link rel="stylesheet" href="/-/static/v/0139449a31a524b9/vendored.css" media="all" /><link rel="stylesheet" href="/-/rustdoc.static/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../" data-static-root-path="/-/rustdoc.static/" data-current-crate="zbus" data-themes="" data-resource-suffix="-20260425-1.97.0-nightly-9838411cb" data-rustdoc-version="1.97.0-nightly (9838411cb 2026-04-25)" data-channel="nightly" data-search-js="search-b5634cc7.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="/-/rustdoc.static/storage-41dd4d93.js"></script><script defer src="../crates-20260425-1.97.0-nightly-9838411cb.js"></script><script defer src="/-/rustdoc.static/main-aa4d37ac.js"></script><noscript><link rel="stylesheet" href="/-/rustdoc.static/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="/-/rustdoc.static/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="/-/rustdoc.static/favicon-044be391.svg"><link rel="stylesheet" href="/-/static/v/0139449a31a524b9/rustdoc-2025-08-20.css" media="all" /><link rel="stylesheet" href="/-/static/v/0139449a31a524b9/font-awesome.css" media="all" />
+
+<link rel="search" href="/-/static/v/0139449a31a524b9/opensearch.xml" type="application/opensearchdescription+xml" title="Docs.rs" />
+
+<script type="text/javascript">(function() {
+    function applyTheme(theme) {
+        if (theme) {
+            document.documentElement.dataset.docsRsTheme = theme;
+        }
+    }
+
+    window.addEventListener("storage", ev => {
+        if (ev.key === "rustdoc-theme") {
+            applyTheme(ev.newValue);
+        }
+    });
+
+    // see ./storage-change-detection.html for details
+    window.addEventListener("message", ev => {
+        if (ev.data && ev.data.storage && ev.data.storage.key === "rustdoc-theme") {
+            applyTheme(ev.data.storage.value);
+        }
+    });
+
+    applyTheme(window.localStorage.getItem("rustdoc-theme"));
+})();</script></head><body class="rustdoc-page">
+<div class="nav-container">
+    <div class="container">
+        <div class="pure-menu pure-menu-horizontal" role="navigation" aria-label="Main navigation">
+            <form action="/releases/search"
+                  method="GET"
+                  id="nav-search-form"
+                  class="landing-search-form-nav not-latest ">
+
+                
+                <a href="/" class="pure-menu-heading pure-menu-link docsrs-logo" aria-label="Docs.rs">
+                    <span title="Docs.rs"><span class="fa fa-solid fa-cubes " aria-hidden="true"></span></span>
+                    <span class="title">Docs.rs</span>
+                </a><ul class="pure-menu-list shrinkable">
+    <script id="crate-metadata" type="application/json">
+        
+        {
+            "name": "zbus",
+            "version": "5.15.0",
+            "permalink": "/zbus/5.15.0/zbus/"
+        }
+    </script><li class="pure-menu-item pure-menu-has-children crate-dropdown"><a href="/crate/zbus/5.15.0" class="pure-menu-link crate-name" title="API for D-Bus communication">
+                <span class="fa fa-solid fa-cube " aria-hidden="true"></span>
+                <span class="title">zbus-5.15.0</span>
+            </a><div class="pure-menu-children package-details-menu" id="crate-details-menu" data-url="/crate/zbus/5.15.0/menus/details/zbus/">
+                <span class="rotate"><span class="fa fa-solid fa-spinner " aria-hidden="true"></span></span>
+            </div>
+        </li>
+        <li class="pure-menu-item">
+            <a href="/crate/zbus/latest/target-redirect/zbus/" class="pure-menu-link warn"
+                data-fragment="retain"
+                title="You are seeing an outdated version of the zbus crate. Click here to go to the latest version.">
+                <span class="fa fa-solid fa-triangle-exclamation " aria-hidden="true"></span>
+                <span class="title">Go to latest version</span>
+            </a>
+        </li><li class="pure-menu-item pure-menu-has-children">
+                <a href="#" class="pure-menu-link" aria-label="Platform">
+                    <span class="fa fa-solid fa-gears " aria-hidden="true"></span>
+                    <span class="title">Platform</span>
+                </a>
+
+                
+                <ul class="pure-menu-children" id="platforms" data-url="/crate/zbus/5.15.0/menus/platforms/zbus/"><li class="pure-menu-item">
+            <a href="/crate/zbus/5.15.0/target-redirect/aarch64-linux-android/zbus/" class="pure-menu-link" data-fragment="retain" rel="nofollow">aarch64-linux-android</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/zbus/5.15.0/target-redirect/x86_64-apple-darwin/zbus/" class="pure-menu-link" data-fragment="retain" rel="nofollow">x86_64-apple-darwin</a>
+        </li><li class="pure-menu-item">
+            <a href="/crate/zbus/5.15.0/target-redirect/zbus/" class="pure-menu-link" data-fragment="retain" rel="nofollow">x86_64-unknown-linux-gnu</a>
+        </li></ul>
+            </li><li class="pure-menu-item">
+                <a href="/crate/zbus/5.15.0/features" title="Browse available feature flags of zbus-5.15.0" class="pure-menu-link">
+                    <span class="fa fa-solid fa-flag " aria-hidden="true"></span>
+                    <span class="title">Feature flags</span>
+                </a>
+            </li>
+        
+    
+    <li id="crate-warnings" class="pure-menu-item hidden" data-url="/-/partial/crate-warnings/zbus/5.15.0/"></li>
+</ul><div class="spacer"></div>
+                
+                <div id="abnormalities" class="hidden"></div>
+
+                <ul class="pure-menu-list">
+                    <li class="pure-menu-item pure-menu-has-children">
+                        <a href="#" class="pure-menu-link" aria-label="docs.rs">docs.rs</a>
+                        <ul class="pure-menu-children aligned-icons"><li class="pure-menu-item"><a class="pure-menu-link" href="/about"><span class="fa fa-solid fa-circle-info " aria-hidden="true"></span> About docs.rs</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/badges"><span class="fa fa-brands fa-fonticons " aria-hidden="true"></span> Badges</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/builds"><span class="fa fa-solid fa-gears " aria-hidden="true"></span> Builds</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/metadata"><span class="fa fa-solid fa-table " aria-hidden="true"></span> Metadata</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/redirections"><span class="fa fa-solid fa-road " aria-hidden="true"></span> Shorthand URLs</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/download"><span class="fa fa-solid fa-download " aria-hidden="true"></span> Download</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/rustdoc-json"><span class="fa fa-solid fa-file-code " aria-hidden="true"></span> Rustdoc JSON</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/releases/queue"><span class="fa fa-solid fa-gears " aria-hidden="true"></span> Build queue</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="https://foundation.rust-lang.org/policies/privacy-policy/#docs.rs" target="_blank"><span class="fa fa-solid fa-shield-halved " aria-hidden="true"></span> Privacy policy</a></li>
+                        </ul>
+                    </li>
+                </ul>
+                <ul class="pure-menu-list"><li class="pure-menu-item pure-menu-has-children">
+                        <a href="#" class="pure-menu-link" aria-label="Rust">Rust</a>
+                        <ul class="pure-menu-children">
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://www.rust-lang.org/" target="_blank">Rust website</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/book/" target="_blank">The Book</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/std/" target="_blank">Standard Library API Reference</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/rust-by-example/" target="_blank">Rust by Example</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/cargo/guide/" target="_blank">The Cargo Guide</a></li>
+
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/nightly/clippy" target="_blank">Clippy Documentation</a></li>
+                        </ul>
+                    </li>
+                </ul>
+                
+                <div id="search-input-nav">
+                    <label for="nav-search">
+                        <span class="fa fa-solid fa-magnifying-glass " aria-hidden="true"></span>
+                    </label>
+
+                    
+                    
+                    <input id="nav-search" name="query" type="text" aria-label="Find crate by search query" tabindex="-1"
+                        placeholder="Find crate"
+                        >
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+
+<div id="alerts" class="hidden"></div><div class="rustdoc mod crate container-rustdoc" id="rustdoc_body_wrapper" tabindex="-1"><script async src="/-/static/v/0139449a31a524b9/menu.js"></script>
+
+<iframe src="/-/storage-change-detection.html" width="0" height="0" style="display: none"></iframe><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Crate zbus</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><a class="logo-container" href="../zbus/index.html"><img src="https://raw.githubusercontent.com/z-galaxy/zbus/9f7a90d2b594ddc48b7a5f39fda5e00cd56a7dfb/logo.png" alt="logo"></a><h2><a href="../zbus/index.html">zbus</a><span class="version">5.15.0</span></h2></div><div class="sidebar-elems"><ul class="block"><li><a id="all-types" href="all.html">All Items</a></li></ul><section id="rustdoc-toc"><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#zbus" title="zbus">zbus</a><ul><li><a href="#getting-started" title="Getting Started">Getting Started</a></li><li><a href="#example-code" title="Example code">Example code</a></li><li><a href="#blocking-api" title="Blocking API">Blocking API</a></li><li><a href="#compatibility-with-async-runtimes" title="Compatibility with async runtimes">Compatibility with async runtimes</a></li></ul></li></ul><h3><a href="#reexports">Crate Items</a></h3><ul class="block"><li><a href="#reexports" title="Re-exports">Re-exports</a></li><li><a href="#modules" title="Modules">Modules</a></li><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#traits" title="Traits">Traits</a></li><li><a href="#types" title="Type Aliases">Type Aliases</a></li><li><a href="#attributes" title="Attribute Macros">Attribute Macros</a></li><li><a href="#derives" title="Derive Macros">Derive Macros</a></li></ul></section><div id="rustdoc-modnav"></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1>Crate <span>zbus</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../src/zbus/lib.rs.html#1-109">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="zbus"><a class="doc-anchor" href="#zbus">§</a>zbus</h2>
+<p><a href="https://docs.rs/zbus/"><img src="https://docs.rs/zbus/badge.svg" alt="" /></a> <a href="https://crates.io/crates/zbus"><img src="https://img.shields.io/crates/v/zbus" alt="" /></a></p>
+<p>This is the main subcrate of the <a href="https://github.com/z-galaxy/zbus#readme">zbus</a> project, that provides the API to interact with D-Bus. It
+takes care of the establishment of a connection, the creation, sending and receiving of different
+kind of D-Bus messages (method calls, signals etc) for you.</p>
+<p><strong>Status:</strong> Stable.</p>
+<h3 id="getting-started"><a class="doc-anchor" href="#getting-started">§</a>Getting Started</h3>
+<p>The best way to get started with zbus is the <a href="https://z-galaxy.github.io/zbus/">book</a>, where we start
+with basic D-Bus concepts and explain with code samples, how zbus makes D-Bus easy.</p>
+<h3 id="example-code"><a class="doc-anchor" href="#example-code">§</a>Example code</h3>
+<p>We’ll create a simple D-Bus service and client to demonstrate the usage of zbus. Note that these
+examples assume that a D-Bus broker is setup on your machine and you’ve a session bus running
+(<code>DBUS_SESSION_BUS_ADDRESS</code> environment variable must be set). This is guaranteed to be the case on
+a typical Linux desktop session.</p>
+<h4 id="service"><a class="doc-anchor" href="#service">§</a>Service</h4>
+<p>A simple service that politely greets whoever calls its <code>SayHello</code> method:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>std::{error::Error, future::pending};
+<span class="kw">use </span>zbus::{connection, interface};
+
+<span class="kw">struct </span>Greeter {
+    count: u64
+}
+
+<span class="attr">#[interface(name = <span class="string">"org.zbus.MyGreeter1"</span>)]
+</span><span class="kw">impl </span>Greeter {
+    <span class="comment">// Can be `async` as well.
+    </span><span class="kw">fn </span>say_hello(<span class="kw-2">&amp;mut </span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; String {
+        <span class="self">self</span>.count += <span class="number">1</span>;
+        <span class="macro">format!</span>(<span class="string">"Hello {}! I have been called {} times."</span>, name, <span class="self">self</span>.count)
+    }
+}
+
+<span class="comment">// Although we use `tokio` here, you can use any async runtime of choice.
+</span><span class="attr">#[tokio::main]
+</span><span class="kw">async fn </span>main() -&gt; <span class="prelude-ty">Result</span>&lt;(), Box&lt;<span class="kw">dyn </span>Error&gt;&gt; {
+    <span class="kw">let </span>greeter = Greeter { count: <span class="number">0 </span>};
+    <span class="kw">let </span>_conn = connection::Builder::session()<span class="question-mark">?
+        </span>.name(<span class="string">"org.zbus.MyGreeter"</span>)<span class="question-mark">?
+        </span>.serve_at(<span class="string">"/org/zbus/MyGreeter"</span>, greeter)<span class="question-mark">?
+        </span>.build()
+        .<span class="kw">await</span><span class="question-mark">?</span>;
+
+    <span class="comment">// Do other things or go to wait forever
+    </span>pending::&lt;()&gt;().<span class="kw">await</span>;
+
+    <span class="prelude-val">Ok</span>(())
+}</code></pre></div>
+<p>You can use the following command to test it:</p>
+<div class="example-wrap"><pre class="language-bash"><code>$ busctl --user call org.zbus.MyGreeter /org/zbus/MyGreeter org.zbus.MyGreeter1 SayHello s &quot;Maria&quot;
+s &quot;Hello Maria! I have been called 1 times.&quot;</code></pre></div><h4 id="client"><a class="doc-anchor" href="#client">§</a>Client</h4>
+<p>Now let’s write the client-side code for <code>MyGreeter</code> service:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>zbus::{Connection, <span class="prelude-ty">Result</span>, proxy};
+
+<span class="attr">#[proxy(
+    interface = <span class="string">"org.zbus.MyGreeter1"</span>,
+    default_service = <span class="string">"org.zbus.MyGreeter"</span>,
+    default_path = <span class="string">"/org/zbus/MyGreeter"
+</span>)]
+</span><span class="kw">trait </span>MyGreeter {
+    <span class="kw">async fn </span>say_hello(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;String&gt;;
+}
+
+<span class="comment">// Although we use `tokio` here, you can use any async runtime of choice.
+</span><span class="attr">#[tokio::main]
+</span><span class="kw">async fn </span>main() -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+    <span class="kw">let </span>connection = Connection::session().<span class="kw">await</span><span class="question-mark">?</span>;
+
+    <span class="comment">// `proxy` macro creates `MyGreaterProxy` based on `MyGreeter` trait.
+    </span><span class="kw">let </span>proxy = MyGreeterProxy::new(<span class="kw-2">&amp;</span>connection).<span class="kw">await</span><span class="question-mark">?</span>;
+    <span class="kw">let </span>reply = proxy.say_hello(<span class="string">"Maria"</span>).<span class="kw">await</span><span class="question-mark">?</span>;
+    <span class="macro">println!</span>(<span class="string">"{reply}"</span>);
+
+    <span class="prelude-val">Ok</span>(())
+}</code></pre></div><h3 id="blocking-api"><a class="doc-anchor" href="#blocking-api">§</a>Blocking API</h3>
+<p>While zbus is primarily asynchronous (since 2.0), <a href="https://docs.rs/zbus/latest/zbus/blocking/index.html">blocking wrappers</a> are provided for
+convenience. Since zbus 5.0, blocking API can be disabled by disabling the <code>blocking-api</code> cargo
+feature.</p>
+<h3 id="compatibility-with-async-runtimes"><a class="doc-anchor" href="#compatibility-with-async-runtimes">§</a>Compatibility with async runtimes</h3>
+<p>zbus is runtime-agnostic and should work out of the box with different Rust async runtimes. However,
+in order to achieve that, zbus spawns a thread per connection to handle various internal tasks. If
+that is something you would like to avoid, you need to:</p>
+<ul>
+<li>Use <a href="https://docs.rs/zbus/latest/zbus/connection/struct.ConnectionBuilder.html"><code>connection::Builder</code></a> and disable the <code>internal_executor</code> flag.</li>
+<li>Ensure the <a href="https://docs.rs/zbus/latest/zbus/connection/struct.Connection.html#examples-1">internal executor keeps ticking continuously</a>.</li>
+</ul>
+<p>Moreover, by default zbus makes use of <a href="https://crates.io/crates/async-io"><code>async-io</code></a> for all I/O, which also launches its own thread
+to run its own internal executor.</p>
+<h4 id="special-tokio-support"><a class="doc-anchor" href="#special-tokio-support">§</a>Special tokio support</h4>
+<p>Since <a href="https://crates.io/crates/tokio"><code>tokio</code></a> is the most popular async runtime, zbus provides an easy way to enable tight
+integration with it without you having to worry about any of the above: Enabling the <code>tokio</code> feature:</p>
+<div class="example-wrap"><pre class="language-toml"><code># Sample Cargo.toml snippet.
+[dependencies]
+# Also disable the default `async-io` feature to avoid unused dependencies.
+zbus = { version = &quot;5&quot;, default-features = false, features = [&quot;tokio&quot;] }</code></pre></div>
+<p>That’s it! No threads launched behind your back by zbus (directly or indirectly) now and no need to
+tick any executors etc. 😼</p>
+<p><strong>Note</strong>: On Windows, the <code>async-io</code> feature is currently required for UNIX domain socket support,
+see <a href="https://github.com/tokio-rs/tokio/issues/2201">the corresponding tokio issue on GitHub</a>.</p>
+</div></details><h2 id="reexports" class="section-header">Re-exports<a href="#reexports" class="anchor">§</a></h2><dl class="item-table reexports"><dt id="reexport.Address"><code>pub use address::<a class="struct" href="address/struct.Address.html" title="struct zbus::address::Address">Address</a>;</code></dt><dt id="reexport.Message"><code>pub use message::<a class="struct" href="message/struct.Message.html" title="struct zbus::message::Message">Message</a>;</code></dt><dt id="reexport.conn"><code>pub use <a class="mod" href="connection/index.html" title="mod zbus::connection">connection</a> as conn;</code></dt><dt id="reexport.Connection"><code>pub use connection::<a class="struct" href="connection/struct.Connection.html" title="struct zbus::connection::Connection">Connection</a>;</code></dt><dt id="reexport.MatchRule"><code>pub use match_rule::<a class="struct" href="match_rule/struct.MatchRule.html" title="struct zbus::match_rule::MatchRule">MatchRule</a>;</code></dt><dt id="reexport.OwnedMatchRule"><code>pub use match_rule::<a class="struct" href="match_rule/struct.OwnedMatchRule.html" title="struct zbus::match_rule::OwnedMatchRule">OwnedMatchRule</a>;</code></dt><dt id="reexport.Proxy"><code>pub use proxy::<a class="struct" href="proxy/struct.Proxy.html" title="struct zbus::proxy::Proxy">Proxy</a>;</code></dt><dt id="reexport.ObjectServer"><code>pub use object_server::<a class="struct" href="object_server/struct.ObjectServer.html" title="struct zbus::object_server::ObjectServer">ObjectServer</a>;</code></dt><dt id="reexport.names"><code>pub use <a class="mod" href="https://docs.rs/zbus_names/4.3.2/x86_64-unknown-linux-gnu/zbus_names/index.html" title="mod zbus_names">zbus_names</a> as names;</code></dt><dt id="reexport.zvariant"><code>pub use <a class="mod" href="https://docs.rs/zvariant/5.10.1/x86_64-unknown-linux-gnu/zvariant/index.html" title="mod zvariant">zvariant</a>;</code></dt></dl><h2 id="modules" class="section-header">Modules<a href="#modules" class="anchor">§</a></h2><dl class="item-table"><dt><a class="mod" href="address/index.html" title="mod zbus::address">address</a></dt><dd>D-Bus address handling.</dd><dt><a class="mod" href="blocking/index.html" title="mod zbus::blocking">blocking</a></dt><dd>The blocking API.</dd><dt><a class="mod" href="connection/index.html" title="mod zbus::connection">connection</a></dt><dd>Connection API.</dd><dt><a class="mod" href="fdo/index.html" title="mod zbus::fdo">fdo</a></dt><dt><a class="mod" href="match_rule/index.html" title="mod zbus::match_rule">match_<wbr>rule</a></dt><dd>Bus match rule API.</dd><dt><a class="mod" href="message/index.html" title="mod zbus::message">message</a></dt><dd>D-Bus Message.</dd><dt><a class="mod" href="object_server/index.html" title="mod zbus::object_server">object_<wbr>server</a></dt><dd>The object server API.</dd><dt><a class="mod" href="proxy/index.html" title="mod zbus::proxy">proxy</a></dt><dd>The client-side proxy API.</dd></dl><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.Executor.html" title="struct zbus::Executor">Executor</a></dt><dt><a class="struct" href="struct.Guid.html" title="struct zbus::Guid">Guid</a></dt><dd>A D-Bus server GUID.</dd><dt><a class="struct" href="struct.MessageStream.html" title="struct zbus::MessageStream">Message<wbr>Stream</a></dt><dd>A <a href="https://docs.rs/futures-core/0.3.32/x86_64-unknown-linux-gnu/futures_core/stream/trait.Stream.html" title="trait futures_core::stream::Stream"><code>stream::Stream</code></a> implementation that yields <a href="message/struct.Message.html" title="struct zbus::message::Message"><code>Message</code></a> items.</dd><dt><a class="struct" href="struct.OwnedGuid.html" title="struct zbus::OwnedGuid">Owned<wbr>Guid</a></dt><dd>Owned version of <a href="struct.Guid.html" title="struct zbus::Guid"><code>Guid</code></a>.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.AuthMechanism.html" title="enum zbus::AuthMechanism">Auth<wbr>Mechanism</a></dt><dd>Authentication mechanisms</dd><dt><a class="enum" href="enum.Error.html" title="enum zbus::Error">Error</a></dt><dd>The error type for <code>zbus</code>.</dd></dl><h2 id="traits" class="section-header">Traits<a href="#traits" class="anchor">§</a></h2><dl class="item-table"><dt><a class="trait" href="trait.AsyncDrop.html" title="trait zbus::AsyncDrop">Async<wbr>Drop</a></dt><dd>Async equivalent of <a href="https://doc.rust-lang.org/nightly/core/ops/drop/trait.Drop.html" title="trait core::ops::drop::Drop"><code>Drop</code></a>.</dd><dt><a class="trait" href="trait.DBusError.html" title="trait zbus::DBusError">DBus<wbr>Error</a></dt><dd>A trait that needs to be implemented by error types to be returned from D-Bus methods.</dd></dl><h2 id="types" class="section-header">Type Aliases<a href="#types" class="anchor">§</a></h2><dl class="item-table"><dt><a class="type" href="type.Result.html" title="type zbus::Result">Result</a></dt><dd>Alias for a <code>Result</code> with the error type <code>zbus::Error</code>.</dd></dl><h2 id="attributes" class="section-header">Attribute Macros<a href="#attributes" class="anchor">§</a></h2><dl class="item-table"><dt><a class="attr" href="attr.interface.html" title="attr zbus::interface">interface</a></dt><dd>Attribute macro for implementing a D-Bus interface.</dd><dt><a class="attr" href="attr.proxy.html" title="attr zbus::proxy">proxy</a></dt><dd>Attribute macro for defining D-Bus proxies (using <a href="https://docs.rs/zbus/latest/zbus/proxy/struct.Proxy.html"><code>zbus::Proxy</code></a> and
+<a href="https://docs.rs/zbus/latest/zbus/blocking/proxy/struct.Proxy.html"><code>zbus::blocking::Proxy</code></a>).</dd></dl><h2 id="derives" class="section-header">Derive Macros<a href="#derives" class="anchor">§</a></h2><dl class="item-table"><dt><a class="derive" href="derive.DBusError.html" title="derive zbus::DBusError">DBus<wbr>Error</a></dt><dd>Derive macro for implementing <a href="https://docs.rs/zbus/latest/zbus/trait.DBusError.html"><code>zbus::DBusError</code></a> trait.</dd></dl></section></div></main></div></body></html>
