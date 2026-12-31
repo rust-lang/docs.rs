@@ -125,4 +125,6 @@
 </div>
 
 {# The current alert, if there is one#}
-<div id="alerts" class="hidden" data-url="{{ requested_host.build_apex_url("/-/partial/alerts/") }}"></div>
+<div id="alerts" class="hidden" data-url="{{ requested_host.build_apex_url("/-/partial/alerts/") }}"
+    {%- if let Some(domain) = requested_host.cookie_domain() %} data-cookie-domain="{{ domain }}"{% endif -%}
+></div>

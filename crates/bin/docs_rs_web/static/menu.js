@@ -381,15 +381,33 @@
         try {
             const response = await fetch(alerts.dataset.url);
             alerts.innerHTML = await response.text();
+
+            // A cookie, because crate subdomains don't share `localStorage`.
+            // Any crate's docs can change it, so never trust its value.
+            let cookieAttributes = "; Path=/; SameSite=Lax";
+            if (alerts.dataset.cookieDomain) {
+                cookieAttributes += `; Domain=${alerts.dataset.cookieDomain}`;
+            }
+            if (window.location.protocol === "https:") {
+                cookieAttributes += "; Secure";
+            }
+
             const alertCheckbox = document.getElementById("docsrs-alert-input");
             if (alertCheckbox) {
-                const alertId = alertCheckbox.getAttribute("data-id");
-                alertCheckbox.onchange = () => {
-                    // Remember when the user closes this alert.
-                    window.localStorage.setItem("hide-alert-id", alertId);
+                const cookie = `hide-alert-id=${alertCheckbox.getAttribute("data-id")}`;
+                // Remember for 90 days that the user closed this alert.
+                const rememberClosed = () => {
+                    document.cookie = `${cookie}; Max-Age=7776000${cookieAttributes}`;
                 };
+                alertCheckbox.onchange = rememberClosed;
                 // Restore dismissal before showing the loaded alert.
-                alertCheckbox.checked = window.localStorage.getItem("hide-alert-id") === alertId;
+                alertCheckbox.checked = document.cookie.split("; ").includes(cookie);
+                if (alertCheckbox.checked) {
+                    // Renew it: Safari only keeps cookies set by JS for 7 days.
+                    rememberClosed();
+                }
+            } else if (document.cookie.includes("hide-alert-id=")) {
+                document.cookie = `hide-alert-id=; Max-Age=0${cookieAttributes}`;
             }
             alerts.classList.remove("hidden");
         } catch (ex) {

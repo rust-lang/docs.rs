@@ -51,11 +51,11 @@ This holds as long as these rules are followed:
 JavaScript on a crate subdomain can still:
 
 - set cookies for all of `docs.rs` (`Domain=docs.rs`), which are then sent to
-  the apex and to every other crate. Since docs.rs uses no cookies this is
-  harmless today, except for a "cookie bomb": enough large cookies make every
-  request of that user to docs.rs fail until the cookies are deleted. Any cookie
-  we add later (e.g. for a theme setting) can be overwritten by crate code, so
-  its value must be validated.
+  the apex and to every other crate. Since the only cookie docs.rs uses is the
+  ID of the last closed alert, this is harmless today, except for a "cookie
+  bomb": enough large cookies make every request of that user to docs.rs fail
+  until the cookies are deleted. Any cookie we add later (e.g. for a theme
+  setting) can be overwritten by crate code, so its value must be validated.
 - make requests to the apex that count as same-site, so `SameSite` cookies don't
   help. This would matter if docs.rs ever used cookies for logins.
 - share the browser's HTTP cache with the apex and other crates, which allows
@@ -243,10 +243,11 @@ Before rustdoc URLs on the apex can redirect to crate subdomains:
 - Redirect subdomains with `_` to the ones with `-`, instead of rejecting them.
   This might not be possible: for Hex, Fastly rejects hosts with `_` itself
   (421), because they don't match the wildcard certificate.
-- `localStorage` is separate for each subdomain. How do we sync the selected
-  theme, and where do we store which alerts were closed? Today both are lost on
-  every other crate. Cookies for all of `docs.rs` would be shared, but can be
-  overwritten by crate code (see above).
+- `localStorage` is separate for each subdomain. How do we sync the rustdoc
+  settings (e.g. the theme)? Today they are lost on every other crate. Cookies
+  for all of `docs.rs` would be shared, but can be overwritten by crate code
+  (see above). Closed alerts already use such a cookie. Once `docs.rs` is on the
+  Public Suffix List, browsers don't share these cookies anymore.
 - `/-/rustdoc.static/` is the same for all crates, but cached once per subdomain
   in the CDN. The Fastly WASM module could forward these requests to the apex.
 - A nicer URL builder for links in the web server.

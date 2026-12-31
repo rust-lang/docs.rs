@@ -13,7 +13,7 @@ async function main(argv) {
         server = process.env.DOCSRS_WEB_SERVER_URL;
     }
     // crate subdomains are below this host.
-    const apex = new URL(process.env.DOCSRS_APEX_URL ?? "http://localhost:3000");
+    const apex = new URL(process.env.DOCSRS_APEX_URL ?? "http://docs.localhost:3000");
     let nodeModulePath = "./node_modules";
     if (typeof process.env.NODE_MODULE_PATH !== "undefined") {
         nodeModulePath = process.env.NODE_MODULE_PATH;

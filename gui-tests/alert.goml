@@ -1,7 +1,5 @@
 // The alert fixture is configured by `just prepare-gui-tests`.
 go-to: |DOC_PATH|
-set-local-storage: {"hide-alert-id": ""}
-reload:
 
 // Wait for the asynchronously loaded popup to be visible.
 wait-for: "#alerts:not(.hidden) #docsrs-alert"
@@ -11,8 +9,24 @@ assert-text: ("#docsrs-alert em", "maintenance")
 
 click: "#docsrs-alert-hide"
 assert-css: ("#docsrs-alert", {"display": "none"})
-assert-local-storage: {"hide-alert-id": "123"}
 
 reload:
+wait-for: "#alerts:not(.hidden) #docsrs-alert"
+assert-css: ("#docsrs-alert", {"display": "none"})
+
+// On a crate subdomain the alert is still visible: the first part ran on an unrelated host.
+go-to: |APEX_PROTOCOL| + "//sysinfo." + |APEX_HOST| + "/0.23.5/sysinfo/"
+wait-for: "#alerts:not(.hidden) #docsrs-alert"
+assert-css: ("#docsrs-alert", {"display": "flex"})
+
+// Closing it there also hides it on other crate subdomains,
+click: "#docsrs-alert-hide"
+assert-css: ("#docsrs-alert", {"display": "none"})
+go-to: |APEX_PROTOCOL| + "//lazy-static." + |APEX_HOST| + "/1.5.0/lazy_static/"
+wait-for: "#alerts:not(.hidden) #docsrs-alert"
+assert-css: ("#docsrs-alert", {"display": "none"})
+
+// and on the apex.
+go-to: |APEX_URL|
 wait-for: "#alerts:not(.hidden) #docsrs-alert"
 assert-css: ("#docsrs-alert", {"display": "none"})
