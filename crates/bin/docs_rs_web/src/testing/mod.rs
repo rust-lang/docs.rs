@@ -124,7 +124,7 @@ pub(crate) fn opengraph_tags(html: &str) -> BTreeMap<String, String> {
             name.to_owned(),
             attributes.get("content").unwrap().to_owned(),
         );
-        assert_eq!(previous, None, "duplicate {name}");
+        assert!(previous.is_none(), "duplicate {name}");
     }
     tags
 }
