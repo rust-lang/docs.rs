@@ -19,6 +19,9 @@
 
         {%- let csp_nonce = askama::get_value::<String>("csp_nonce").unwrap() -%}
 
+        {%- if let Some(domain) = requested_host.cookie_domain() +%}
+        <script nonce="{{ csp_nonce }}" data-cookie-domain="{{ domain }}" src="{{ requested_host.build_static_url("sync-settings.js") }}"></script>
+        {%- endif +%}
         <script nonce="{{ csp_nonce }}">{%- include "theme.js" -%}</script>
         {%- block css -%}{%- endblock css -%}
 

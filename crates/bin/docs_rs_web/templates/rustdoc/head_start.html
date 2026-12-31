@@ -1,0 +1,4 @@
+{%- let requested_host = askama::get_value::<crate::extractors::RequestedHost>("requested_host").unwrap() -%}
+{%- if let Some(domain) = requested_host.cookie_domain() -%}
+    <script data-cookie-domain="{{ domain }}" src="{{ requested_host.build_static_url("sync-settings.js") }}"></script>
+{%- endif -%}

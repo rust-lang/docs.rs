@@ -13,7 +13,10 @@
 
     // see ./storage-change-detection.html for details
     window.addEventListener("message", ev => {
-        if (ev.data && ev.data.storage && ev.data.storage.key === "rustdoc-theme") {
+        if (
+            ev.origin === window.location.origin &&
+            ev.data?.storage?.key === "rustdoc-theme"
+        ) {
             applyTheme(ev.data.storage.value);
         }
     });
