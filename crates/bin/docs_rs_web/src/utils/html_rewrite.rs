@@ -148,8 +148,12 @@ where
                                 }),
                             )
                             .append_element_content_handler(text!("head > title", |chunk| {
+                                // Extract what rustdoc put into <head><title>.
+                                // The text can arrive in multiple chunks since it's inside
+                                // an element.
                                 // `"` is valid in a `<title>`, but would end the `content="…"`
-                                // attribute we put the text into.
+                                // attribute we put the text into, so we need to
+                                // escape `"`.
                                 rustdoc_head
                                     .borrow_mut()
                                     .title
@@ -161,6 +165,8 @@ where
                             .append_element_content_handler(element!(
                                 "head > meta[name='description']",
                                 |meta: &mut Element| {
+                                    // Extract what rustdoc put into `<meta name="description">`.
+                                    // The text arrives only fully, because it's an attribute.
                                     // the attribute can be in single quotes, then a `"` in it is
                                     // valid, but would end our double-quoted `content="…"`.
                                     rustdoc_head.borrow_mut().description =
@@ -171,6 +177,8 @@ where
                             .append_element_content_handler(element!(
                                 "head > meta[property^='og:']",
                                 |_: &mut Element| {
+                                    // Remember if we had any opengraph attributes in the HTML.
+                                    // If yes, we don't add any.
                                     rustdoc_head.borrow_mut().has_opengraph = true;
                                     Ok(())
                                 }
