@@ -33,7 +33,7 @@ impl BuildQueue {
         self.runtime.block_on(self.inner.unlock())
     }
 
-    /// Count jobs matching the priority limit whose retry cooldown has elapsed.
+    /// Count jobs matching the priority and memory limits whose retry cooldown has elapsed.
     pub fn processable_count(&self) -> Result<usize> {
         self.runtime.block_on(self.inner.processable_count())
     }
@@ -113,11 +113,20 @@ impl BuildQueue {
                  WHERE
                     (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)
                     AND priority <= $2
+                    AND NOT EXISTS (
+                        -- without a limit ($3 is NULL) this never matches
+                        SELECT 1
+                        FROM sandbox_overrides
+                        WHERE
+                            crate_name = queue.name
+                            AND max_memory_bytes > $3
+                    )
                  ORDER BY priority ASC, attempt ASC, id ASC
                  LIMIT 1
                  FOR UPDATE SKIP LOCKED"#,
                 self.inner.config.delay_between_build_attempts as _,
                 max_priority as _,
+                self.inner.config.build_limits.max_build_memory as _,
             )
             .fetch_optional(&mut *transaction),
         )? {
@@ -206,11 +215,66 @@ impl BuildQueue {
 mod tests {
     use super::*;
     use crate::{Config, testing::test_env::BlockingTestEnv};
-    use docs_rs_types::testing::{BAR, BAZ, FOO, KRATE, V1, V2};
+    use docs_rs_build_limits::Overrides;
+    use docs_rs_types::{
+        ByteSize,
+        testing::{BAR, BAZ, FOO, KRATE, V1, V2},
+    };
     use jiff::{SignedDuration, Timestamp};
     use jiff_sqlx::ToSqlx as _;
     use pretty_assertions::assert_eq;
     use std::time::Duration;
+
+    #[test_case::test_case(None, &[FOO, BAR, BAZ, KRATE]; "unrestricted")]
+    #[test_case::test_case(Some(ByteSize::gib(6)), &[BAR, BAZ, KRATE]; "skips bigger override")]
+    fn max_build_memory(limit: Option<ByteSize>, expected: &[KrateName]) -> Result<()> {
+        let env = BlockingTestEnv::new()?;
+        let queue = env.queue_with_config(Config {
+            build_limits: docs_rs_build_limits::Config {
+                max_build_memory: limit,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        for name in [FOO, BAR, BAZ, KRATE] {
+            queue.add_crate(&name, &V1, 0.into())?;
+        }
+        // KRATE has no override at all, BAZ has one without a memory limit.
+        env.block_on_async_with_conn(async |conn| {
+            for (name, memory) in [
+                (FOO, Some(ByteSize::gib(7))),
+                (BAR, Some(ByteSize::gib(6))),
+                (BAZ, None),
+            ] {
+                Overrides::save(
+                    &mut *conn,
+                    &name,
+                    Overrides {
+                        memory,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            }
+            Ok(())
+        })?;
+
+        assert_eq!(queue.processable_count()?, expected.len());
+        let mut built = Vec::new();
+        for _ in 0..4 {
+            queue.process_next_crate(|krate| {
+                built.push(krate.name.clone());
+                Ok(BuildPackageSummary::default())
+            })?;
+        }
+        assert_eq!(built, expected);
+
+        // skipped crates stay queued, without using up attempts
+        let skipped = queue.queued_crates()?;
+        assert_eq!(skipped.len(), 4 - expected.len());
+        assert!(skipped.iter().all(|krate| krate.attempt == 0));
+        Ok(())
+    }
 
     #[test]
     fn processable_count_excludes_deferred_retries() -> Result<()> {

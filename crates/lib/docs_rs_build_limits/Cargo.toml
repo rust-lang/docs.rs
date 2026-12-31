@@ -22,6 +22,7 @@ tracing = { workspace = true }
 docs_rs_database = { path = "../docs_rs_database", features = ["testing"] }
 docs_rs_types = { path = "../docs_rs_types", features = ["testing"] }
 pretty_assertions = { workspace = true }
+test-case = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

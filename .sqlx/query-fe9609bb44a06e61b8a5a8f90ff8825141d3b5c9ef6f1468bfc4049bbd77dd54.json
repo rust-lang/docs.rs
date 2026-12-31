@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) as \"count!\"\n               FROM queue\n               WHERE\n                   (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)\n                   AND priority <= $2\n                   AND NOT EXISTS (\n                       -- without a limit ($3 is NULL) this never matches\n                       SELECT 1\n                       FROM sandbox_overrides\n                       WHERE\n                           crate_name = queue.name\n                           AND max_memory_bytes > $3\n                   )\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Interval",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fe9609bb44a06e61b8a5a8f90ff8825141d3b5c9ef6f1468bfc4049bbd77dd54"
+}

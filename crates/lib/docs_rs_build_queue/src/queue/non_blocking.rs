@@ -112,7 +112,7 @@ impl AsyncBuildQueue {
         Ok(())
     }
 
-    /// Count jobs matching the priority limit whose retry cooldown has elapsed.
+    /// Count jobs matching the priority and memory limits whose retry cooldown has elapsed.
     pub async fn processable_count(&self) -> Result<usize> {
         let mut conn = self.db.get_async().await?;
         let eligible = sqlx::query_scalar!(
@@ -121,9 +121,18 @@ impl AsyncBuildQueue {
                WHERE
                    (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)
                    AND priority <= $2
+                   AND NOT EXISTS (
+                       -- without a limit ($3 is NULL) this never matches
+                       SELECT 1
+                       FROM sandbox_overrides
+                       WHERE
+                           crate_name = queue.name
+                           AND max_memory_bytes > $3
+                   )
             "#,
             self.config.delay_between_build_attempts as _,
             self.config.max_process_priority.unwrap_or(Priority::MAX) as _,
+            self.config.build_limits.max_build_memory as _,
         )
         .fetch_one(&mut *conn)
         .await?;
