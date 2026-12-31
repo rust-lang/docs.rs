@@ -1537,6 +1537,7 @@ dependencies = [
 [[package]]
 name = "crates_io_og_image"
 version = "0.3.1"
+source = "git+https://github.com/syphar/crates_io_og_image?branch=docs-rs-theme#92c254300287edf858addbe52b8f22795536952b"
 dependencies = [
  "reqwest",
  "serde",
