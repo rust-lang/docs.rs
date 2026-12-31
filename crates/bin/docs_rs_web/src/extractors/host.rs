@@ -134,10 +134,10 @@ where
 
 /// URL builders
 impl RequestedHost {
-    /// Builds an absolute link to `path` on the apex or a crate subdomain.
+    /// Builds a link to `path` on the apex or a crate subdomain that works from all origins we serve.
     ///
     /// The single place where cross-origin links are built; `url`, `build_apex_url`,
-    /// `build_absolute_apex_url` and `build_static_url` all end up here.
+    /// `build_cross_origin_apex_url` and `build_static_url` all end up here.
     ///
     /// The path is escaped by `EscapedURI::from_path`, like all our other URLs, and then set
     /// on a copy of the configured apex URL; scheme, host & port never come from the request.
@@ -147,11 +147,11 @@ impl RequestedHost {
     /// - `build_static_url("style.css")` in `base.html`
     ///   → `https://docs.rs/-/static/v/{hash}/style.css`
     /// - `build_apex_url("/about")` in `header/topbar_end.html` → `https://docs.rs/about`
-    /// - `build_absolute_apex_url("/-/status/")` in `header/abnormalities.html`, which is also
+    /// - `build_cross_origin_apex_url("/-/status/")` in `header/abnormalities.html`, which is also
     ///   embedded on the apex → `https://docs.rs/-/status/` everywhere
     /// - `RustdocParams` links for a crate subdomain, e.g. the permalink in the details menu
     ///   rendered on the apex → `https://krate.docs.rs/0.1.0/krate/`
-    fn build_absolute_url(
+    fn build_cross_origin_url(
         &self,
         target_subdomain: Option<&str>,
         path: impl AsRef<str>,
@@ -185,7 +185,7 @@ impl RequestedHost {
         if self.subdomain() == target_subdomain {
             EscapedURI::from_path(path)
         } else {
-            self.build_absolute_url(target_subdomain, path)
+            self.build_cross_origin_url(target_subdomain, path)
         }
     }
 
@@ -205,11 +205,12 @@ impl RequestedHost {
         ))
     }
 
-    /// Builds an absolute link to `path` on the apex, even when we're on the apex already.
+    /// Builds a link to `path` on the apex that works from all origins we serve.
     ///
-    /// For HTML that is embedded into pages on other origins.
-    pub fn build_absolute_apex_url(&self, path: impl AsRef<str>) -> EscapedURI {
-        self.build_absolute_url(None, path)
+    /// For HTML that is embedded into pages on other origins: absolute even on the apex.
+    /// Without an apex URL there's only one origin, so the link is relative.
+    pub fn build_cross_origin_apex_url(&self, path: impl AsRef<str>) -> EscapedURI {
+        self.build_cross_origin_url(None, path)
     }
 }
 
@@ -385,9 +386,9 @@ mod tests {
     }
 
     #[test]
-    fn build_absolute_apex_url() {
+    fn build_cross_origin_apex_url() {
         assert_eq!(
-            RequestedHost::test(APEX_HOST).build_absolute_apex_url("/-/status/"),
+            RequestedHost::test(APEX_HOST).build_cross_origin_apex_url("/-/status/"),
             "https://docs.rs/-/status/"
         );
     }
@@ -418,7 +419,7 @@ mod tests {
         let host = parse_host_with_apex(None, with_host(value)).unwrap();
 
         assert_eq!(host.subdomain(), None);
-        assert_eq!(host.build_absolute_apex_url("/-/status/"), "/-/status/");
+        assert_eq!(host.build_cross_origin_apex_url("/-/status/"), "/-/status/");
         assert!(host.subdomain_from_origin(&SUBDOMAIN_ORIGIN).is_none());
     }
 }
