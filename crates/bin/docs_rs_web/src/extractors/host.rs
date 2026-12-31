@@ -233,7 +233,7 @@ fn subdomain_label<'a>(host: &'a str, apex: &ApexUrl) -> Result<Option<&'a str>>
 }
 
 /// The hostname the client asked for, without port: the apex URL decides scheme & port.
-fn requested_hostname(uri: &Uri, headers: &HeaderMap) -> Result<Option<String>> {
+pub(crate) fn requested_hostname(uri: &Uri, headers: &HeaderMap) -> Result<Option<String>> {
     if let Some(header) = headers
         .typed_try_get::<XForwardedHost>()
         .with_context(|| format!("invalid {X_FORWARDED_HOST} header"))?

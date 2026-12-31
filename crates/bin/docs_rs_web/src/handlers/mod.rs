@@ -15,6 +15,7 @@ pub(crate) mod statics;
 pub(crate) mod status;
 
 use crate::cache::CachePolicy;
+use crate::extractors::requested_hostname;
 use crate::middleware::csp;
 use crate::page::{self, TemplateData};
 use crate::state::AppState;
@@ -106,6 +107,10 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                                 .filter(|value| matches!(*value, "http" | "https"))
                                 .or_else(|| request.uri().scheme_str())
                                 .unwrap_or("http");
+                            // `url.path` alone is ambiguous between the apex and crate subdomains.
+                            let host = requested_hostname(request.uri(), request.headers())
+                                .ok()
+                                .flatten();
                             // Set by our Fastly service, also logged there as `request_id`.
                             let request_id = request
                                 .headers()
@@ -119,6 +124,7 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                                 http.request.method = %request.method(),
                                 http.route = route,
                                 http.response.status_code = tracing::field::Empty,
+                                server.address = host,
                                 url.path = %request.uri().path(),
                                 url.scheme = scheme,
                                 request_id = request_id,
