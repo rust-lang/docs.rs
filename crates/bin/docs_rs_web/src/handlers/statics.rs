@@ -217,7 +217,6 @@ mod tests {
     use super::*;
     use crate::routes::host_dispatch::{HostDispatchService, host_dispatch_for_test};
     use crate::{
-        cache::SURROGATE_KEY_DOCSRS_STATIC,
         handlers::apply_middleware,
         page::TemplateData,
         testing::{
@@ -225,7 +224,7 @@ mod tests {
             async_wrapper,
         },
     };
-    use docs_rs_headers::compute_etag;
+    use docs_rs_headers::{SurrogateKey, compute_etag};
     use http::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG};
     use std::{fs, sync::Arc};
     use test_case::test_case;
@@ -302,7 +301,7 @@ mod tests {
                 let resp = web.get(&path).await?;
                 assert!(resp.status().is_success(), "{path}");
                 let cache_policy = if prefix == "/-/static" {
-                    CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into())
+                    CachePolicy::ForeverInCdn(SurrogateKey::Static.into())
                 } else {
                     CachePolicy::ForeverInCdnAndBrowser
                 };
@@ -351,7 +350,7 @@ mod tests {
             let resp = web.get(path).await?;
             assert!(resp.status().is_success());
             resp.assert_cache_control(
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
                 env.config(),
             );
             assert_eq!(
@@ -427,7 +426,7 @@ mod tests {
 
                         assert!(resp.status().is_success(), "failed to fetch {url:?}");
                         let cache_policy = if prefix == "/-/static" {
-                            CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into())
+                            CachePolicy::ForeverInCdn(SurrogateKey::Static.into())
                         } else {
                             CachePolicy::ForeverInCdnAndBrowser
                         };
@@ -486,7 +485,7 @@ mod tests {
                 build_static_router(
                     root,
                     state.metrics(),
-                    CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                    CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
                 )
                 .with_state(()),
                 state,

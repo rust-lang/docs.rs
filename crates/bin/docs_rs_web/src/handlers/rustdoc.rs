@@ -1114,7 +1114,7 @@ mod test {
             .assert_redirect_cached_unchecked(
                 path,
                 &format!("{origin}{target}"),
-                CachePolicy::ForeverInCdn(crate::cache::SURROGATE_KEY_DOCSRS_STATIC.into()),
+                CachePolicy::ForeverInCdn(docs_rs_headers::SurrogateKey::Static.into()),
                 env.config(),
             )
             .await?;
