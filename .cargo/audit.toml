@@ -17,6 +17,18 @@ ignore = [
     "RUSTSEC-2026-0459", # `libsqlite3-sys` via C SQLite CVE-2026-119375
     # https://rustsec.org/advisories/RUSTSEC-2026-0459
     # needs user-controlled sqlite db to be exposed
+
+    # The following are all dependencies of `typst`, which we use through
+    # `crates_io_og_image` to render the OpenGraph images.
+
+    "RUSTSEC-2026-0194", # quick-xml: quadratic run time for duplicate attribute names
+    "RUSTSEC-2026-0195", # quick-xml: unbounded allocation for namespace declarations
+    # typst only parses citation styles with it, and we don't use citations.
+
+    "RUSTSEC-2024-0436", # paste is unmaintained
+    "RUSTSEC-2024-0449", # unsafe-libyaml is unmaintained
+    "RUSTSEC-2026-0192", # ttf-parser is unmaintained
+    "RUSTSEC-2026-0206", # rustybuzz is unmaintained
 ]
 informational_warnings = ["unmaintained"] # warn for categories of informational advisories
 severity_threshold = "low" # CVSS severity ("none", "low", "medium", "high", "critical")
