@@ -53,6 +53,22 @@ library crates.io uses, and its docs.rs theme.
 `og:image` has to be absolute. Until `DOCSRS_APEX_URL` is set in production, we
 fall back to `https://docs.rs`.
 
+### Render time
+
+Measured on a developer machine with 16 threads, using the benchmark for
+`crates_io_og_image` with the docs.rs theme:
+
+- **Rendering without avatars** takes about 10 ms per image. 16 images at once
+  take about 30 ms.
+- **The first image after a start** takes about 50 ms, since it also loads the
+  fonts.
+- **Avatar downloads** take most of the time: about 40 to 60 ms each, and the
+  library downloads them one after another. In parallel, we estimate 50 to 100
+  ms for all of them together, because only the slowest one counts.
+
+So we expect about 60 to 110 ms for a typical image with parallel downloads. A
+single slow download can still take much longer, we saw one with 400 ms.
+
 ### Fonts
 
 | Font                            | Used for           | Where it comes from |
