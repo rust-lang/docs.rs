@@ -32,8 +32,6 @@ pub struct Finished {
     pub docsrs_version: Option<String>,
     pub memory_peak: Option<ByteSize>,
     pub documentation_size: Option<ByteSize>,
-    /// Old builds stored their output in the database, see [`Build::fetch_legacy_output`].
-    pub has_legacy_output: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +79,7 @@ pub struct Build<State = BuildState> {
     status: BuildStatus,
     started_at: Option<Timestamp>,
     logs: Vec<BuildLog>,
+    has_legacy_output: bool,
     state: State,
 }
 
@@ -132,9 +131,7 @@ impl BuildRow {
     fn into_build(self) -> Result<Build> {
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
-        let early_failure = self.rustc_version.is_none()
-            && self.docsrs_version.is_none()
-            && !self.has_legacy_output;
+        let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
         let state = match (self.build_status, early_failure) {
             (BuildStatus::InProgress, _) if self.build_finished.is_none() => BuildState::InProgress,
             (BuildStatus::Failure, true) => BuildState::EarlyFailure(EarlyFailure {
@@ -150,7 +147,6 @@ impl BuildRow {
                 docsrs_version: self.docsrs_version,
                 memory_peak: self.memory_peak,
                 documentation_size: self.documentation_size,
-                has_legacy_output: self.has_legacy_output,
             }),
             _ => {
                 return Err(anyhow!(
@@ -164,6 +160,7 @@ impl BuildRow {
             status: self.build_status,
             started_at: self.build_started,
             logs: logs_from_rows(self.logs),
+            has_legacy_output: self.has_legacy_output,
             state,
         })
     }
@@ -234,6 +231,7 @@ impl Build {
             status: self.status,
             started_at: self.started_at,
             logs: self.logs,
+            has_legacy_output: self.has_legacy_output,
             state: InProgress,
         })
     }
@@ -269,10 +267,6 @@ impl Build {
             BuildState::Finished(state) => state.rustc_version.as_ref(),
             BuildState::InProgress | BuildState::EarlyFailure(_) => None,
         }
-    }
-
-    pub fn has_legacy_output(&self) -> bool {
-        matches!(&self.state, BuildState::Finished(state) if state.has_legacy_output)
     }
 
     fn finished_at(&self) -> Option<Timestamp> {
@@ -317,6 +311,11 @@ impl<State> Build<State> {
     /// Empty for older builds, whose logs can only be found via [`Self::stored_logs`].
     pub fn logs(&self) -> &[BuildLog] {
         &self.logs
+    }
+
+    /// Old builds stored their output in the database, see [`Self::fetch_legacy_output`].
+    pub fn has_legacy_output(&self) -> bool {
+        self.has_legacy_output
     }
 
     pub fn state(&self) -> &State {
@@ -408,6 +407,7 @@ impl Build<InProgress> {
             status: BuildStatus::InProgress,
             started_at: row.build_started.map(|ts| ts.to_jiff()),
             logs: Vec::new(),
+            has_legacy_output: false,
             state: InProgress,
         })
     }
@@ -510,8 +510,7 @@ impl Build<InProgress> {
             id = $9
          RETURNING
             rid as "rid: ReleaseId",
-            build_finished,
-            output IS NOT NULL as "has_legacy_output!" "#,
+            build_finished"#,
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
@@ -534,6 +533,7 @@ impl Build<InProgress> {
             status,
             started_at: self.started_at,
             logs: self.logs,
+            has_legacy_output: self.has_legacy_output,
             state: Finished {
                 errors: error.as_ref().map(|err| err.to_string()),
                 error_kind: error.as_ref().map(|err| err.kind().to_owned()),
@@ -542,7 +542,6 @@ impl Build<InProgress> {
                 docsrs_version: Some(docsrs_version.to_owned()),
                 memory_peak,
                 documentation_size,
-                has_legacy_output: row.has_legacy_output,
             },
         })
     }
@@ -587,6 +586,7 @@ impl Build<InProgress> {
             status: BuildStatus::Failure,
             started_at: self.started_at,
             logs: self.logs,
+            has_legacy_output: self.has_legacy_output,
             state: EarlyFailure {
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
                 errors: error.as_ref().map(|err| err.to_string()),
@@ -643,6 +643,7 @@ mod tests {
             status,
             started_at: Some(seconds(1_000)),
             logs: Vec::new(),
+            has_legacy_output: false,
             state,
         }
     }
@@ -656,7 +657,6 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
-            has_legacy_output: false,
         }
     }
 
@@ -947,7 +947,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn failure_with_legacy_output_is_not_early() -> Result<()> {
+    async fn early_failure_can_have_legacy_output() -> Result<()> {
         let metrics = TestMetrics::new();
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
@@ -963,7 +963,7 @@ mod tests {
             .execute(&mut *conn)
             .await?;
         let build = Build::open(&mut conn, build.id()).await?;
-        assert!(matches!(build.state(), BuildState::Finished(_)));
+        assert!(matches!(build.state(), BuildState::EarlyFailure(_)));
         assert!(build.has_legacy_output());
         assert_eq!(build.status(), BuildStatus::Failure);
         Ok(())

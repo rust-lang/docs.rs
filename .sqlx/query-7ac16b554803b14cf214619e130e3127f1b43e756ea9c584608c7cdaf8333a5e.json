@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             errors = $4,\n             documentation_size = $5,\n             documentation_file_count = $10,\n             rustc_nightly_date = $6,\n             build_finished = NOW(),\n             error_kind = $7,\n             memory_peak = $8\n         WHERE\n            id = $9\n         RETURNING\n            rid as \"rid: ReleaseId\",\n            build_finished,\n            output IS NOT NULL as \"has_legacy_output!\" ",
+  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             errors = $4,\n             documentation_size = $5,\n             documentation_file_count = $10,\n             rustc_nightly_date = $6,\n             build_finished = NOW(),\n             error_kind = $7,\n             memory_peak = $8\n         WHERE\n            id = $9\n         RETURNING\n            rid as \"rid: ReleaseId\",\n            build_finished",
   "describe": {
     "columns": [
       {
@@ -24,12 +24,6 @@
             "name": "build_finished"
           }
         }
-      },
-      {
-        "ordinal": 2,
-        "name": "has_legacy_output!",
-        "type_info": "Bool",
-        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -60,9 +54,8 @@
     },
     "nullable": [
       false,
-      true,
-      null
+      true
     ]
   },
-  "hash": "ab14faf333a6544b5e73da69e3abcc48ce5dd0edeca4c219568978949b0f5216"
+  "hash": "7ac16b554803b14cf214619e130e3127f1b43e756ea9c584608c7cdaf8333a5e"
 }
