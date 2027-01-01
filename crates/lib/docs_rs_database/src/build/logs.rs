@@ -164,6 +164,7 @@ pub(super) mod tests {
     use super::*;
     use docs_rs_opentelemetry::testing::TestMetrics;
     use docs_rs_storage::{PathNotFoundError, StorageKind, testing::TestStorage};
+    use test_case::test_case;
 
     pub(in crate::build) fn log(
         build_id: BuildId,
@@ -177,40 +178,46 @@ pub(super) mod tests {
         }
     }
 
-    #[test]
-    fn published_log_filenames_match_default_and_json_formats() {
-        let target = "x86_64-unknown-linux-gnu";
-        for (kind, expected) in [
-            (BuildLogKind::Html, "x86_64-unknown-linux-gnu.txt"),
-            (BuildLogKind::Json, "x86_64-unknown-linux-gnu_json.txt"),
-        ] {
-            let log = NewBuildLog::builder()
-                .target(target)
-                .kind(kind)
-                .log("output")
-                .successful(true)
-                .build();
-            assert_eq!(log.filename(), expected);
-            assert_eq!(
-                build_log_storage_path(BuildId(1), &log.filename()),
-                format!("build-logs/1/{expected}")
-            );
-        }
+    #[test_case(
+        "x86_64-unknown-linux-gnu",
+        BuildLogKind::Html,
+        "x86_64-unknown-linux-gnu.txt"
+    )]
+    #[test_case(
+        "x86_64-unknown-linux-gnu",
+        BuildLogKind::Json,
+        "x86_64-unknown-linux-gnu_json.txt"
+    )]
+    #[test_case(
+        "thumbv8m.main-none-eabi",
+        BuildLogKind::Html,
+        "thumbv8m.main-none-eabi.txt"
+    )]
+    #[test_case(
+        "thumbv8m.main-none-eabi",
+        BuildLogKind::Json,
+        "thumbv8m.main-none-eabi_json.txt"
+    )]
+    fn log_filename(target: &str, kind: BuildLogKind, filename: &str) {
+        let new_log = NewBuildLog::builder()
+            .target(target)
+            .kind(kind)
+            .log("output")
+            .successful(true)
+            .build();
+        assert_eq!(new_log.filename(), filename);
+
+        let log = log(BuildId(1), filename, None);
+        assert_eq!(log.target(), Some(target));
+        assert_eq!(log.kind(), Some(kind));
+        assert_eq!(log.storage_path(), format!("build-logs/1/{filename}"));
     }
 
     #[test]
-    fn target_and_kind_are_parsed_from_the_filename() {
-        for target in ["x86_64-unknown-linux-gnu", "thumbv8m.main-none-eabi"] {
-            for kind in [BuildLogKind::Html, BuildLogKind::Json] {
-                let log = log(BuildId(1), &build_log_filename(target, kind), None);
-                assert_eq!(log.target(), Some(target));
-                assert_eq!(log.kind(), Some(kind));
-            }
-        }
-
-        let other = log(BuildId(1), "something.html", None);
-        assert_eq!(other.target(), None);
-        assert_eq!(other.kind(), None);
+    fn unknown_log_filename() {
+        let log = log(BuildId(1), "something.html", None);
+        assert_eq!(log.target(), None);
+        assert_eq!(log.kind(), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -144,6 +144,7 @@ mod tests {
     };
     use docs_rs_types::testing::{KRATE, V0_1};
     use docs_rs_utils::BUILD_VERSION;
+    use test_case::test_case;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_reads_preserve_metadata_and_scope() -> Result<()> {
@@ -202,73 +203,66 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn inconsistent_rows_are_loaded() -> Result<()> {
-        let (_db, mut conn, release_id) = test_release().await?;
-        let build = Build::start(release_id).save(&mut conn).await?;
-
-        sqlx::query("UPDATE builds SET build_finished = NOW() WHERE id = $1")
-            .bind(build.id().0)
-            .execute(&mut *conn)
-            .await?;
-        let reopened = Build::open(&mut conn, build.id()).await?;
-        assert!(matches!(reopened.state(), BuildState::InProgress));
-
-        sqlx::query(
-            "UPDATE builds SET build_status = 'failure', error_kind = 'SomeKind' WHERE id = $1",
-        )
-        .bind(build.id().0)
-        .execute(&mut *conn)
-        .await?;
-        let error = Build::open(&mut conn, build.id()).await?.error().cloned();
-        assert_eq!(
-            error,
-            Some(StoredError {
-                message: None,
-                kind: Some("SomeKind".into()),
-            })
-        );
-        Ok(())
+    fn row(build_status: BuildStatus) -> BuildRow {
+        BuildRow {
+            id: BuildId(1),
+            build_status,
+            build_started: None,
+            build_finished: None,
+            build_server: None,
+            rustc_version: None,
+            docsrs_version: None,
+            memory_peak: None,
+            documentation_size: None,
+            errors: None,
+            error_kind: None,
+            logs: LogRows::default(),
+        }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn open_distinguishes_early_and_finished_failures() -> Result<()> {
-        let (_db, mut conn, release_id) = test_release().await?;
-        let early = Build::start(release_id)
-            .save(&mut conn)
-            .await?
-            .fail_early()
-            .save(&mut conn)
-            .await?;
-        assert!(early.state().finished_at.is_some());
-        let reopened = Build::open(&mut conn, early.id()).await?;
-        assert!(reopened.duration().is_some());
-        assert!(matches!(
-            Build::open(&mut conn, early.id()).await?.state(),
-            BuildState::EarlyFailure(_)
-        ));
-        // Historical failures remain early even without a known end time.
-        sqlx::query("UPDATE builds SET build_finished = NULL WHERE id = $1")
-            .bind(early.id().0)
-            .execute(&mut *conn)
-            .await?;
-        let historical = Build::open(&mut conn, early.id()).await?;
-        assert!(matches!(historical.state(), BuildState::EarlyFailure(_)));
-        assert!(historical.duration().is_none());
-        let finished = Build::start(release_id)
-            .save(&mut conn)
-            .await?
-            .finish()
-            .rustc_version(&RUSTC_VERSION.parse()?)
-            .docsrs_version("docs.rs test")
-            .successful(false)
-            .save(&mut conn)
-            .await?;
-        assert!(matches!(
-            Build::open(&mut conn, finished.id()).await?.state(),
-            BuildState::Finished(_)
-        ));
-        Ok(())
+    // rows can have versions or a finish time that don't fit their status
+    #[test_case(BuildStatus::InProgress, false, false => "in progress")]
+    #[test_case(BuildStatus::InProgress, true, true => "in progress")]
+    #[test_case(BuildStatus::Failure, false, false => "early failure")]
+    #[test_case(BuildStatus::Failure, true, false => "finished")]
+    #[test_case(BuildStatus::Failure, false, true => "finished")]
+    #[test_case(BuildStatus::Failure, true, true => "finished")]
+    #[test_case(BuildStatus::Success, false, false => "finished")]
+    #[test_case(BuildStatus::Success, true, true => "finished")]
+    fn state_from_row(status: BuildStatus, rustc: bool, docsrs: bool) -> &'static str {
+        let states = [None, Some(Timestamp::UNIX_EPOCH)].map(|build_finished| {
+            let build = BuildRow {
+                build_finished,
+                rustc_version: rustc.then(|| RUSTC_VERSION.parse().unwrap()),
+                docsrs_version: docsrs.then(|| "docsrs".into()),
+                ..row(status)
+            }
+            .into_build();
+            assert_eq!(build.status(), status);
+            match build.state() {
+                BuildState::InProgress => "in progress",
+                BuildState::EarlyFailure(_) => "early failure",
+                BuildState::Finished(_) => "finished",
+            }
+        });
+        assert_eq!(states[0], states[1], "the finish time doesn't matter");
+        states[0]
+    }
+
+    #[test_case(None, None, false; "no error")]
+    #[test_case(Some("message"), None, true; "only message")]
+    #[test_case(None, Some("kind"), true; "only kind")]
+    #[test_case(Some("message"), Some("kind"), true; "both")]
+    fn error_from_row(message: Option<&str>, kind: Option<&str>, has_error: bool) {
+        let build = BuildRow {
+            errors: message.map(Into::into),
+            error_kind: kind.map(Into::into),
+            ..row(BuildStatus::Failure)
+        }
+        .into_build();
+        assert_eq!(build.error().is_some(), has_error);
+        assert_eq!(build.error().and_then(StoredError::message), message);
+        assert_eq!(build.error().and_then(StoredError::kind), kind);
     }
 
     #[tokio::test(flavor = "multi_thread")]
