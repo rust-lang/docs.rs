@@ -337,9 +337,9 @@ mod tests {
     };
     use anyhow::Result;
     use axum::http::StatusCode;
+    use docs_rs_database::release_build_status::ReleaseBuildStatus;
     use docs_rs_types::timestamp;
     use jiff::ToSpan as _;
-    use jiff_sqlx::ToSqlx as _;
     use test_case::test_case;
 
     #[test]
@@ -518,29 +518,19 @@ mod tests {
     async fn sitemap_max_age() -> Result<()> {
         let env = TestEnvironment::new().await?;
         let web = env.web_app().await;
-        let db = env.pool()?;
 
         let ts = timestamp(2020, 1, 1, 0, 0, 0);
 
-        env.fake_release()
+        let release_id = env
+            .fake_release()
             .await
             .name("some_random_crate")
             .release_time(ts)
             .create()
             .await?;
 
-        sqlx::query!(
-            r#"UPDATE release_build_status
-                   SET last_build_time = $1
-                   FROM releases
-                   INNER JOIN crates ON crates.id = releases.crate_id
-                   WHERE release_build_status.rid = releases.id
-                     AND crates.name = $2"#,
-            ts.to_sqlx(),
-            "some_random_crate",
-        )
-        .execute(&mut *db.get_async().await?)
-        .await?;
+        let mut conn = env.async_conn().await?;
+        ReleaseBuildStatus::set_last_build_time(&mut conn, release_id, ts).await?;
 
         let content = sitemap(&web, "/-/sitemap/so/sitemap.xml").await?;
         assert!(content.contains("2022-08-28T00:00:00Z"));

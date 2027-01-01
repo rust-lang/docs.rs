@@ -87,6 +87,25 @@ impl ReleaseBuildStatus {
             build_status: row.build_status,
         })
     }
+
+    /// Overwritten by the next [`Self::update`].
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn set_last_build_time(
+        conn: &mut sqlx::PgConnection,
+        release_id: ReleaseId,
+        last_build_time: Timestamp,
+    ) -> Result<()> {
+        use jiff_sqlx::ToSqlx as _;
+
+        sqlx::query!(
+            "UPDATE release_build_status SET last_build_time = $2 WHERE rid = $1",
+            release_id as _,
+            last_build_time.to_sqlx(),
+        )
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

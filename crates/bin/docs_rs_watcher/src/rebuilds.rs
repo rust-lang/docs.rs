@@ -129,8 +129,12 @@ mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
     use docs_rs_config::AppConfig as _;
-    use docs_rs_types::Duration;
-    use docs_rs_types::testing::{BAR, BAZ, FOO, V0_1, V1, V2};
+    use docs_rs_database::release_build_status::ReleaseBuildStatus;
+    use docs_rs_types::{
+        ReleaseId,
+        testing::{BAR, BAZ, FOO, V0_1, V1, V2},
+        timestamp,
+    };
     use pretty_assertions::assert_eq;
     use test_case::test_case;
 
@@ -148,16 +152,19 @@ mod tests {
         env: &TestEnvironment,
         name: &KrateName,
         versions: &[Version],
-    ) -> Result<()> {
+    ) -> Result<Vec<ReleaseId>> {
+        let mut ids = Vec::new();
         for version in versions {
-            env.fake_release()
-                .await
-                .name(name)
-                .version(version.clone())
-                .create()
-                .await?;
+            ids.push(
+                env.fake_release()
+                    .await
+                    .name(name)
+                    .version(version.clone())
+                    .create()
+                    .await?,
+            );
         }
-        Ok(())
+        Ok(ids)
     }
 
     async fn queued_releases(env: &TestEnvironment) -> Result<Vec<(KrateName, Version)>> {
@@ -175,28 +182,6 @@ mod tests {
     async fn run_queue_rebuilds(env: &TestEnvironment) -> Result<()> {
         let mut conn = env.async_conn().await?;
         queue_rebuilds(&mut conn, env.config(), env.build_queue()?).await
-    }
-
-    async fn set_last_build_time(
-        env: &TestEnvironment,
-        name: &KrateName,
-        version: &Version,
-        age: Duration,
-    ) -> Result<()> {
-        let mut conn = env.async_conn().await?;
-        sqlx::query(
-            "UPDATE release_build_status AS rbs
-             SET last_build_time = NOW() - $3
-             FROM releases AS r
-             INNER JOIN crates AS c ON c.id = r.crate_id
-             WHERE rbs.rid = r.id AND c.name = $1 AND r.version = $2",
-        )
-        .bind(name)
-        .bind(version)
-        .bind(age)
-        .execute(&mut *conn)
-        .await?;
-        Ok(())
     }
 
     #[test_case(0, 0, 0, (0, 0); "nothing configured")]
@@ -271,10 +256,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_old_rebuilds_oldest_build_first() -> Result<()> {
         let env = env_with_rebuild_limits(None, Some(1)).await?;
-        create_releases(&env, &FOO, &[V0_1, V1, V2]).await?;
+        let ids = create_releases(&env, &FOO, &[V0_1, V1, V2]).await?;
 
-        set_last_build_time(&env, &FOO, &V0_1, Duration::from_hours(1)).await?;
-        set_last_build_time(&env, &FOO, &V1, Duration::from_days(1)).await?;
+        let older = timestamp(2020, 1, 1, 0, 0, 0);
+        let newer = timestamp(2020, 1, 2, 0, 0, 0);
+        let mut conn = env.async_conn().await?;
+        ReleaseBuildStatus::set_last_build_time(&mut conn, ids[0], newer).await?;
+        ReleaseBuildStatus::set_last_build_time(&mut conn, ids[1], older).await?;
 
         run_queue_rebuilds(&env).await?;
 
@@ -320,10 +308,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_already_queued_releases_dont_use_up_the_limit() -> Result<()> {
         let env = env_with_rebuild_limits(Some(1), None).await?;
-        create_releases(&env, &FOO, &[V1]).await?;
-        create_releases(&env, &BAR, &[V1]).await?;
-        set_last_build_time(&env, &FOO, &V1, Duration::from_days(1)).await?;
-        set_last_build_time(&env, &BAR, &V1, Duration::from_hours(1)).await?;
+        let foo = create_releases(&env, &FOO, &[V1]).await?[0];
+        let bar = create_releases(&env, &BAR, &[V1]).await?[0];
+
+        let older = timestamp(2020, 1, 1, 0, 0, 0);
+        let newer = timestamp(2020, 1, 2, 0, 0, 0);
+        let mut conn = env.async_conn().await?;
+        ReleaseBuildStatus::set_last_build_time(&mut conn, foo, older).await?;
+        ReleaseBuildStatus::set_last_build_time(&mut conn, bar, newer).await?;
 
         // oldest build, but already queued for another reason
         env.build_queue()?
