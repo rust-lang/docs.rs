@@ -403,19 +403,7 @@ impl Build<InProgress> {
         storage: &AsyncStorage,
         log: NewBuildLog,
     ) -> Result<()> {
-        let uploaded = log.upload(storage, self.id).await?;
-
-        sqlx::query!(
-            "INSERT INTO builds_logs(build_id, log_filename, success)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
-            self.id.0,
-            uploaded.filename,
-            uploaded.successful,
-        )
-        .execute(conn)
-        .await?;
-
+        let uploaded = log.upload(conn, storage, self.id).await?;
         self.logs.retain(|log| log.filename != uploaded.filename);
         self.logs.push(uploaded);
         self.logs.sort_by(|a, b| a.filename.cmp(&b.filename));

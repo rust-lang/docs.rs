@@ -50,9 +50,10 @@ impl NewBuildLog {
         build_log_storage_path(build_id, &self.filename())
     }
 
-    /// Only stores the file, [`Build::upload_log`](super::Build::upload_log) also registers it.
+    /// Store the log file, then register it in the database.
     pub(super) async fn upload(
         self,
+        conn: &mut sqlx::PgConnection,
         storage: &AsyncStorage,
         build_id: BuildId,
     ) -> Result<BuildLog> {
@@ -63,6 +64,18 @@ impl NewBuildLog {
         storage
             .store_one(self.storage_path(build_id), self.log)
             .await?;
+
+        sqlx::query!(
+            "INSERT INTO builds_logs(build_id, log_filename, success)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
+            build_id.0,
+            uploaded.filename,
+            uploaded.successful,
+        )
+        .execute(conn)
+        .await?;
+
         Ok(uploaded)
     }
 }
