@@ -104,17 +104,17 @@ impl Build<InProgress> {
     }
 
     /// Configure completion data, then persist the transition with `.save(conn).await`.
-    #[builder(finish_fn = save)]
+    #[builder(on(_, into), finish_fn = save)]
     pub async fn finish(
         self,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
         rustc_version: &RustcVersion,
-        #[builder(into, default = format!("docsrs {BUILD_VERSION}"))] docsrs_version: String,
+        #[builder(default = format!("docsrs {BUILD_VERSION}"))] docsrs_version: String,
         successful: bool,
         documentation_size: Option<ByteSize>,
         documentation_file_count: Option<u64>,
         memory_peak: Option<ByteSize>,
-        #[builder(into)] error: Option<StoredError>,
+        error: Option<StoredError>,
     ) -> Result<Build<Finished>> {
         let mut transaction = conn.begin().await?;
 
