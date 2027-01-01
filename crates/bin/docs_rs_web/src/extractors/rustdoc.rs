@@ -504,6 +504,16 @@ impl RustdocParams {
             .as_deref()
             .is_some_and(|t| self.doc_target() == Some(t))
     }
+
+    /// check if this is the documentation root page, for any target.
+    pub(crate) fn is_documentation_root(&self) -> bool {
+        let path = self.inner_path();
+        let path = path
+            .strip_suffix(INDEX_HTML)
+            .unwrap_or(path)
+            .trim_end_matches('/');
+        path.is_empty() || Some(path) == self.target_name()
+    }
 }
 
 /// parser methods
@@ -1059,6 +1069,27 @@ mod tests {
     #[test_case("/", "" => None; "one slash, one empty")]
     fn test_find_static_route_suffix(route: &str, path: &str) -> Option<String> {
         find_static_route_suffix(route, path)
+    }
+
+    #[test_case("" => true; "empty")]
+    #[test_case("lib_name/" => true; "folder")]
+    #[test_case("lib_name/index.html" => true; "index")]
+    #[test_case("x86_64-pc-windows-msvc/lib_name/" => true; "other target")]
+    #[test_case("x86_64-pc-windows-msvc/lib_name/index.html" => true; "other target index")]
+    #[test_case("lib_name/module/" => false; "module")]
+    #[test_case("lib_name/lib_name/index.html" => false; "module with library name")]
+    #[test_case("lib_name/struct.Item.html" => false; "item")]
+    #[test_case("lib_name/all.html" => false; "all items")]
+    #[test_case("src/lib_name/lib.rs.html" => false; "source")]
+    #[test_case("x86_64-pc-windows-msvc/lib_name/struct.Item.html" => false; "other target item")]
+    fn test_is_documentation_root(path: &str) -> bool {
+        RustdocParams::new(KRATE)
+            .with_page_kind(PageKind::Rustdoc)
+            .with_target_name("lib_name")
+            .with_default_target(DEFAULT_TARGET)
+            .with_doc_targets(TARGETS.iter().cloned())
+            .with_inner_path(path)
+            .is_documentation_root()
     }
 
     #[test_case(

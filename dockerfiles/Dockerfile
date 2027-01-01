@@ -140,11 +140,14 @@ RUN apt-get update \
 
 FROM runtime-base AS web-server
 
+# The Noto fonts are for CJK text and emoji in the OpenGraph images.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y \
         --no-install-recommends \
         curl \
+        fonts-noto-cjk \
+        fonts-noto-color-emoji \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

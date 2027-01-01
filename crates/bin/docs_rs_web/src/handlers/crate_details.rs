@@ -23,13 +23,12 @@ use axum_extra::TypedHeader;
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
 use docs_rs_headers::Origin;
-use docs_rs_registry_api::OwnerKind;
+use docs_rs_registry_api::{CrateOwner, OwnerKind};
 use docs_rs_storage::{AsyncStorage, PathNotFoundError};
 use docs_rs_types::{
     BuildId, BuildStatus, ByteSize, CrateId, Duration, KrateName, ReleaseId, ReqVersion, Version,
 };
 use docs_rs_uri::EscapedURI;
-use futures_util::stream::TryStreamExt;
 use jiff::Timestamp;
 use std::sync::Arc;
 use tracing::warn;
@@ -40,7 +39,7 @@ pub(crate) struct CrateDetails {
     pub(crate) name: KrateName,
     pub(crate) version: Version,
     pub(crate) description: Option<String>,
-    pub(crate) owners: Vec<(String, String, OwnerKind)>,
+    pub(crate) owners: Vec<CrateOwner>,
     pub(crate) dependencies: Vec<Dependency>,
     readme: Option<String>,
     rustdoc: Option<String>, // this is description_long in database
@@ -80,6 +79,24 @@ struct RepositoryMetadata {
     forks: i32,
     issues: i32,
     name: Option<String>,
+}
+
+/// All owners, including teams.
+pub(crate) async fn fetch_owners(
+    conn: &mut sqlx::PgConnection,
+    crate_id: CrateId,
+) -> Result<Vec<CrateOwner>> {
+    Ok(sqlx::query_as!(
+        CrateOwner,
+        r#"SELECT login, avatar, kind as "kind: OwnerKind"
+         FROM owners
+         INNER JOIN owner_rels ON owner_rels.oid = owners.id
+         WHERE cid = $1
+         ORDER BY owners.id"#,
+        crate_id.0,
+    )
+    .fetch_all(conn)
+    .await?)
 }
 
 impl CrateDetails {
@@ -263,18 +280,7 @@ impl CrateDetails {
             source_size: krate.source_size,
         };
 
-        // get owners
-        crate_details.owners = sqlx::query!(
-            r#"SELECT login, avatar, kind as "kind: OwnerKind"
-             FROM owners
-             INNER JOIN owner_rels ON owner_rels.oid = owners.id
-             WHERE cid = $1"#,
-            krate.crate_id.0,
-        )
-        .fetch(&mut *conn)
-        .map_ok(|row| (row.login, row.avatar, row.kind))
-        .try_collect()
-        .await?;
+        crate_details.owners = fetch_owners(&mut *conn, krate.crate_id).await?;
 
         if crate_details.build_status != BuildStatus::Success {
             crate_details.last_successful_build = crate_details
@@ -400,7 +406,7 @@ impl BuildStatistics {
 struct CrateDetailsPage {
     version: Version,
     name: KrateName,
-    owners: Vec<(String, String, OwnerKind)>,
+    owners: Vec<CrateOwner>,
     metadata: MetaData,
     documented_items: Option<i32>,
     total_items: Option<i32>,
@@ -1312,11 +1318,11 @@ mod tests {
             let details = crate_details(&mut conn, "foo", "0.0.1").await;
             assert_eq!(
                 details.owners,
-                vec![(
-                    "foobar".into(),
-                    "https://example.org/foobar".into(),
-                    OwnerKind::User
-                )]
+                vec![CrateOwner {
+                    login: "foobar".into(),
+                    avatar: "https://example.org/foobar".into(),
+                    kind: OwnerKind::User
+                }]
             );
 
             // Adding a new owner, and changing details on an existing owner
@@ -1339,20 +1345,20 @@ mod tests {
 
             let details = crate_details(&mut conn, "foo", "0.0.1").await;
             let mut owners = details.owners;
-            owners.sort();
+            owners.sort_by(|a, b| a.login.cmp(&b.login));
             assert_eq!(
                 owners,
                 vec![
-                    (
-                        "barfoo".into(),
-                        "https://example.org/barfoo".into(),
-                        OwnerKind::User
-                    ),
-                    (
-                        "foobar".into(),
-                        "https://example.org/foobarv2".into(),
-                        OwnerKind::User
-                    )
+                    CrateOwner {
+                        login: "barfoo".into(),
+                        avatar: "https://example.org/barfoo".into(),
+                        kind: OwnerKind::User
+                    },
+                    CrateOwner {
+                        login: "foobar".into(),
+                        avatar: "https://example.org/foobarv2".into(),
+                        kind: OwnerKind::User
+                    }
                 ]
             );
 
@@ -1373,11 +1379,11 @@ mod tests {
             let details = crate_details(&mut conn, "foo", "0.0.1").await;
             assert_eq!(
                 details.owners,
-                vec![(
-                    "barfoo".into(),
-                    "https://example.org/barfoo".into(),
-                    OwnerKind::User
-                )]
+                vec![CrateOwner {
+                    login: "barfoo".into(),
+                    avatar: "https://example.org/barfoo".into(),
+                    kind: OwnerKind::User
+                }]
             );
 
             // Changing owner details on another of their crates applies the change to both
@@ -1397,11 +1403,11 @@ mod tests {
             let details = crate_details(&mut conn, "foo", "0.0.1").await;
             assert_eq!(
                 details.owners,
-                vec![(
-                    "barfoo".into(),
-                    "https://example.org/barfoov2".into(),
-                    OwnerKind::User
-                )]
+                vec![CrateOwner {
+                    login: "barfoo".into(),
+                    avatar: "https://example.org/barfoov2".into(),
+                    kind: OwnerKind::User
+                }]
             );
 
             Ok(())

@@ -15,14 +15,6 @@ use http::{
 use std::sync::Arc;
 use tracing::error;
 
-/// a surrogate key that is attached to _all_ content.
-/// This enables us to use the fastly "soft purge" for everything.
-pub const SURROGATE_KEY_ALL: SurrogateKey = SurrogateKey::from_static("all");
-
-/// A surrogate key that we apply to content that is static and should be
-/// invalidated everything we deploy a new version of docs.rs.
-pub const SURROGATE_KEY_DOCSRS_STATIC: SurrogateKey = SurrogateKey::from_static("docs-rs-static");
-
 /// cache policy for static assets like rustdoc files or build assets.
 pub const STATIC_ASSET_CACHE_POLICY: CachePolicy = CachePolicy::ForeverInCdnAndBrowser;
 
@@ -224,7 +216,7 @@ impl CachePolicy {
             headers
                 .surrogate_keys
                 .get_or_insert_with(SurrogateKeys::new)
-                .try_extend([SURROGATE_KEY_ALL])?;
+                .try_extend([SurrogateKey::All])?;
         }
 
         Ok(headers)
@@ -287,7 +279,7 @@ mod tests {
     use axum::{Extension, Router, body::Body, routing::get};
     use axum_extra::headers::CacheControl;
     use docs_rs_config::AppConfig as _;
-    use docs_rs_types::Duration;
+    use docs_rs_types::{Duration, KrateName};
     use http::Request;
     use test_case::{test_case, test_matrix};
     use tower::ServiceExt as _;
@@ -345,7 +337,7 @@ mod tests {
 
         use CachePolicy::*;
 
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
 
         for policy in [
             NoCaching,
@@ -396,7 +388,7 @@ mod tests {
         );
 
         if needs_global_surrogate_key {
-            assert_eq!(headers.surrogate_keys.unwrap(), SURROGATE_KEY_ALL.into());
+            assert_eq!(headers.surrogate_keys.unwrap(), SurrogateKey::All.into());
         } else {
             assert!(headers.surrogate_keys.is_none());
         }
@@ -408,7 +400,7 @@ mod tests {
     fn render_fastly_forever_in_cdn() -> Result<()> {
         let config = Config::test_config()?;
         // this surrogate key is user-defined, identifies the crate.
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
         let headers = CachePolicy::ForeverInCdn(key.clone().into()).render(&config)?;
 
         // browser or other proxies: mostly no caching
@@ -428,7 +420,7 @@ mod tests {
         // So we can purge the CDN for these keys.
         assert_eq!(
             headers.surrogate_keys.unwrap(),
-            SurrogateKeys::try_from_iter([key, SURROGATE_KEY_ALL]).unwrap()
+            SurrogateKeys::try_from_iter([key, SurrogateKey::All]).unwrap()
         );
 
         Ok(())
@@ -437,7 +429,7 @@ mod tests {
     #[test]
     fn render_fastly_forever_in_cdn_stale_in_browser() -> Result<()> {
         let config = Config::test_config()?;
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
         let headers =
             CachePolicy::ForeverInCdnAndStaleInBrowser(key.clone().into()).render(&config)?;
 
@@ -452,7 +444,7 @@ mod tests {
 
         assert_eq!(
             headers.surrogate_keys.unwrap(),
-            SurrogateKeys::try_from_iter([key, SURROGATE_KEY_ALL]).unwrap()
+            SurrogateKeys::try_from_iter([key, SurrogateKey::All]).unwrap()
         );
 
         Ok(())
@@ -465,12 +457,12 @@ mod tests {
             .maybe_cache_control_stale_while_revalidate(None)
             .build();
 
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
         let mut headers =
             CachePolicy::ForeverInCdnAndStaleInBrowser(key.clone().into()).render(&config)?;
         assert_eq!(
             headers.surrogate_keys.take().unwrap(),
-            SurrogateKeys::try_from_iter([key, SURROGATE_KEY_ALL]).unwrap()
+            SurrogateKeys::try_from_iter([key, SurrogateKey::All]).unwrap()
         );
         assert_eq!(headers, FOREVER_IN_FASTLY_CDN);
 
@@ -484,7 +476,7 @@ mod tests {
             .cache_control_stale_while_revalidate(Duration::from_secs(666))
             .build();
 
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
         let headers =
             CachePolicy::ForeverInCdnAndStaleInBrowser(key.clone().into()).render(&config)?;
         assert_eq!(headers.cache_control.unwrap(), "stale-while-revalidate=666");
@@ -494,7 +486,7 @@ mod tests {
         );
         assert_eq!(
             headers.surrogate_keys.unwrap(),
-            SurrogateKeys::try_from_iter([key, SURROGATE_KEY_ALL]).unwrap()
+            SurrogateKeys::try_from_iter([key, SurrogateKey::All]).unwrap()
         );
 
         Ok(())
@@ -507,7 +499,7 @@ mod tests {
             .cache_invalidatable_responses(false)
             .build();
 
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
         let headers = CachePolicy::ForeverInCdn(key.into()).render(&config)?;
         assert_eq!(headers.cache_control.unwrap(), "max-age=0");
         assert!(headers.surrogate_control.is_none());
@@ -523,7 +515,7 @@ mod tests {
             .cache_invalidatable_responses(false)
             .build();
 
-        let key = SurrogateKey::from_static("something");
+        let key = SurrogateKey::Crate(KrateName::from_static("something"));
         let headers = CachePolicy::ForeverInCdnAndStaleInBrowser(key.into()).render(&config)?;
         assert_eq!(headers.cache_control.unwrap(), "max-age=0");
         assert!(headers.surrogate_control.is_none());
@@ -540,7 +532,7 @@ mod tests {
                 .build(),
         );
 
-        let key = SurrogateKey::from_static("krate");
+        let key = SurrogateKey::Crate(KrateName::from_static("krate"));
         let policy = CachePolicy::ForeverInCdn(key.clone().into());
         let app = Router::new()
             .route(

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT login, avatar, kind as \"kind: OwnerKind\"\n             FROM owners\n             INNER JOIN owner_rels ON owner_rels.oid = owners.id\n             WHERE cid = $1",
+  "query": "SELECT login, avatar, kind as \"kind: OwnerKind\"\n         FROM owners\n         INNER JOIN owner_rels ON owner_rels.oid = owners.id\n         WHERE cid = $1\n         ORDER BY owners.id",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "d87220d3f4503e99fa17815db0058ab7883bf28f216d5b5fd720c56fd8889eed"
+  "hash": "e2ecade29c7ecd3d71da4b0ebed11ddd2e5bd370edf4bebce81c7573bdb71a2c"
 }

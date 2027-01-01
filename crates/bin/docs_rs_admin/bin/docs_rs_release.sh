@@ -12,10 +12,9 @@ set -euo pipefail
 docs_rs_admin database migrate
 
 # purge static content that can only change on release.
-# See `crates/bin/docs_rs_web` `cache::SURROGATE_KEY_DOCSRS_STATIC` and its
-# usages.
+# See `docs_rs_headers::SurrogateKey::Static` and its usages.
 if [ -n "${DOCSRS_FASTLY_API_TOKEN:-}" ] && [ -n "${DOCSRS_FASTLY_SERVICE_SID_WEB:-}" ]; then
-    docs_rs_admin cdn purge docs-rs-static
+    docs_rs_admin cdn purge static
 else
     echo "Fastly is not configured; skipping static-content purge."
 fi

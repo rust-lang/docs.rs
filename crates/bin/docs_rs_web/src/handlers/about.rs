@@ -1,5 +1,5 @@
 use crate::{
-    cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
+    cache::CachePolicy,
     error::{AxumErrorPage, AxumResult},
     extractors::{DbConnection, Path},
     impl_axum_webpage,
@@ -10,6 +10,7 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse};
 use docs_rs_build_limits::Limits;
 use docs_rs_context::Context;
 use docs_rs_database::build_servers::BuildServerReport;
+use docs_rs_headers::SurrogateKey;
 use std::sync::Arc;
 
 #[derive(Template)]
@@ -52,7 +53,7 @@ macro_rules! about_page {
 
         impl_axum_webpage! {
             $ty,
-            cache_policy = |_| CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into())
+            cache_policy = |_| CachePolicy::ForeverInCdn(SurrogateKey::Static.into())
         }
     };
 }
@@ -85,9 +86,7 @@ pub(crate) async fn about_handler(subpage: Option<Path<String>>) -> AxumResult<i
                 message: msg.into(),
                 status: StatusCode::NOT_FOUND,
                 recovery: Vec::new(),
-                cache_policy: Some(CachePolicy::ForeverInCdn(
-                    SURROGATE_KEY_DOCSRS_STATIC.into(),
-                )),
+                cache_policy: Some(CachePolicy::ForeverInCdn(SurrogateKey::Static.into())),
             };
             page.into_response()
         }
@@ -125,7 +124,7 @@ mod tests {
                 response.assert_cache_control(CachePolicy::ShortInCdnAndBrowser, env.config());
             } else {
                 response.assert_cache_control(
-                    CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                    CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
                     env.config(),
                 );
             }
@@ -173,7 +172,7 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         response.assert_cache_control(
-            CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+            CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
             env.config(),
         );
 

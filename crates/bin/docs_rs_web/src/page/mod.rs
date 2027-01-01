@@ -1,3 +1,4 @@
+pub(crate) mod opengraph;
 pub(crate) mod templates;
 pub(crate) mod warnings;
 pub(crate) mod web_page;

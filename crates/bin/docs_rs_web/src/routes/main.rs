@@ -1,11 +1,11 @@
 use crate::{
     Config,
-    cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC},
+    cache::CachePolicy,
     error::AxumNope,
     extractors::{Path, RequestedHost},
     handlers::{
         StorageChangeDetection, about, build_details, build_status, builds, crate_details,
-        features, health, releases, rustdoc, sitemap, source,
+        features, health, og_image, releases, rustdoc, sitemap, source,
         statics::{build_static_router, static_root_dir},
         status,
     },
@@ -27,7 +27,7 @@ use axum_extra::{
     routing::RouterExt,
     typed_header::TypedHeader,
 };
-use docs_rs_headers::Origin;
+use docs_rs_headers::{Origin, SurrogateKey};
 use docs_rs_types::Duration;
 use std::{convert::Infallible, sync::Arc};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
@@ -172,9 +172,7 @@ async fn block_blacklisted_prefixes_middleware(
 /// generate a cdn-cached temporary redirect.
 pub(crate) fn cached_static_redirect(host: &RequestedHost, uri: &str) -> impl IntoResponse + use<> {
     (
-        Extension(CachePolicy::ForeverInCdn(
-            SURROGATE_KEY_DOCSRS_STATIC.into(),
-        )),
+        Extension(CachePolicy::ForeverInCdn(SurrogateKey::Static.into())),
         Redirect::temporary(&host.build_static_url(uri).to_string()),
     )
 }
@@ -223,9 +221,7 @@ pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRo
                 |State(config): State<Arc<Config>>, host: RequestedHost| async move {
                     if config.disallow_search_engines {
                         (
-                            Extension(CachePolicy::ForeverInCdn(
-                                SURROGATE_KEY_DOCSRS_STATIC.into(),
-                            )),
+                            Extension(CachePolicy::ForeverInCdn(SurrogateKey::Static.into())),
                             TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
                             ROBOTS_TXT_DISALLOW_ALL,
                         )
@@ -244,9 +240,7 @@ pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRo
                 // * the scope of one `llms.txt` is the path where it's served, and below.
                 // * so this file is for all of docs.rs
                 (
-                    Extension(CachePolicy::ForeverInCdn(
-                        SURROGATE_KEY_DOCSRS_STATIC.into(),
-                    )),
+                    Extension(CachePolicy::ForeverInCdn(SurrogateKey::Static.into())),
                     TypedHeader(ContentType::from(mime::TEXT_PLAIN_UTF_8)),
                     LLMS_TXT,
                 )
@@ -267,7 +261,7 @@ pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRo
             build_static_router(
                 static_root_dir()?,
                 metrics,
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
             ),
         )
         // The hash only busts caches; older pages still receive current assets.
@@ -299,6 +293,10 @@ pub(crate) fn build_main_axum_routes(metrics: &Arc<WebMetrics>) -> Result<AxumRo
         .route_with_tsr(
             "/-/sitemap/{bucket}/sitemap.xml",
             get_internal(metrics, sitemap::sitemap_handler),
+        )
+        .route(
+            "/-/og-image/{name}",
+            get_internal(metrics, og_image::og_image_handler),
         )
         .route_with_tsr("/-/status/", get_internal(metrics, status::status_handler))
         .route_with_tsr(
@@ -556,14 +554,14 @@ pub(crate) async fn fallback() -> impl IntoResponse {
 mod tests {
     use super::{LLMS_TXT_PATH, ROBOTS_TXT_DISALLOW_ALL, ROBOTS_TXT_PATH};
     use crate::Config;
-    use crate::cache::{CachePolicy, SURROGATE_KEY_DOCSRS_STATIC};
+    use crate::cache::CachePolicy;
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
     };
     use anyhow::Result;
     use axum_extra::headers::ContentType;
-    use docs_rs_headers::{HeaderMapExt as _, X_ROBOTS_TAG};
+    use docs_rs_headers::{HeaderMapExt as _, SurrogateKey, X_ROBOTS_TAG};
     use reqwest::StatusCode;
     use test_case::test_case;
 
@@ -590,7 +588,7 @@ mod tests {
             .assert_redirect_cached(
                 path,
                 &target,
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
                 config,
             )
             .await?;
@@ -620,7 +618,7 @@ mod tests {
         let response = web
             .assert_success_cached(
                 ROBOTS_TXT_PATH,
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
                 env.config(),
             )
             .await?;
@@ -640,7 +638,7 @@ mod tests {
             .await
             .assert_success_cached(
                 LLMS_TXT_PATH,
-                CachePolicy::ForeverInCdn(SURROGATE_KEY_DOCSRS_STATIC.into()),
+                CachePolicy::ForeverInCdn(SurrogateKey::Static.into()),
                 env.config(),
             )
             .await?;
