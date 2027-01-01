@@ -242,7 +242,7 @@ pub trait RenderSolid {
     fn render_solid(&self, fw: bool, spin: bool, extra: &str) -> askama::filters::Safe<String>;
 }
 
-impl<T: font_awesome_as_a_crate::Solid> RenderSolid for T {
+impl<T: crate::icons::Solid> RenderSolid for T {
     fn render_solid(&self, fw: bool, spin: bool, extra: &str) -> askama::filters::Safe<String> {
         render("fa-solid", self.icon_name(), fw, spin, extra)
     }
@@ -252,7 +252,7 @@ pub trait RenderRegular {
     fn render_regular(&self, fw: bool, spin: bool, extra: &str) -> askama::filters::Safe<String>;
 }
 
-impl<T: font_awesome_as_a_crate::Regular> RenderRegular for T {
+impl<T: crate::icons::Regular> RenderRegular for T {
     fn render_regular(&self, fw: bool, spin: bool, extra: &str) -> askama::filters::Safe<String> {
         render("fa-regular", self.icon_name(), fw, spin, extra)
     }
@@ -262,7 +262,7 @@ pub trait RenderBrands {
     fn render_brands(&self, fw: bool, spin: bool, extra: &str) -> askama::filters::Safe<String>;
 }
 
-impl<T: font_awesome_as_a_crate::Brands> RenderBrands for T {
+impl<T: crate::icons::Brands> RenderBrands for T {
     fn render_brands(&self, fw: bool, spin: bool, extra: &str) -> askama::filters::Safe<String> {
         render("fa-brands", self.icon_name(), fw, spin, extra)
     }

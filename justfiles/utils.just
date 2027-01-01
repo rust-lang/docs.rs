@@ -18,3 +18,11 @@ _ensure_db_migrated:
         exit 2
         ;;
     esac
+
+# Generate the icon list the web crate's build script reads from the vendored Font Awesome metadata.
+# One line per icon: its name followed by the free styles it exists in.
+[group('assets')]
+update-fontawesome-icons:
+    jq -r 'to_entries | sort_by(.key)[] | "\(.key) \(.value.free | sort | join(" "))"' \
+      crates/bin/docs_rs_web/assets/fontawesome/icons.json \
+      > crates/bin/docs_rs_web/assets/fontawesome/icons.txt

@@ -13,6 +13,7 @@
 /ignored
 /justfiles/
 /mcps
+/crates/bin/docs_rs_web/assets/fontawesome/icons.json
 /target/
 /triagebot.toml
 archive_cache

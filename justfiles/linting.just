@@ -67,7 +67,6 @@ format-markdown:
       --type file \
       --threads 1 \
       --extension md \
-      --exclude 'crates/lib/font-awesome-as-a-crate/' \
       --exclude 'crates/bin/docs_rs_web/assets/syntaxes/' \
       --exclude 'crates/bin/docs_rs_web/static/' \
       --exec just _format_markdown {}
