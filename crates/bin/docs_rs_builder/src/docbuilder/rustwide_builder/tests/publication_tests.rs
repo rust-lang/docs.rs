@@ -91,7 +91,7 @@ fn publish_release(
     let (finished, summary) =
         builder.publish_release(name, &V0_1, crate_id, release_id, build, release)?;
     assert_eq!(
-        finished.state().status,
+        finished.status(),
         if summary.successful {
             BuildStatus::Success
         } else {

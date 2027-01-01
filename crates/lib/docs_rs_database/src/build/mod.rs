@@ -24,7 +24,6 @@ pub struct InProgress;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
-    pub status: BuildStatus,
     pub errors: Option<String>,
     pub error_kind: Option<String>,
     /// Historical builds may lack completion metadata.
@@ -81,6 +80,7 @@ pub enum BuildState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Build<State = BuildState> {
     id: BuildId,
+    status: BuildStatus,
     started_at: Option<Timestamp>,
     state: State,
 }
@@ -147,7 +147,6 @@ impl BuildRow {
                 error_kind: self.error_kind,
             }),
             (status, _) if status != BuildStatus::InProgress => BuildState::Finished(Finished {
-                status,
                 errors: self.errors,
                 error_kind: self.error_kind,
                 finished_at: self.build_finished,
@@ -167,6 +166,7 @@ impl BuildRow {
         };
         Ok(Build {
             id: self.id,
+            status: self.build_status,
             started_at: self.build_started,
             state,
         })
@@ -235,6 +235,7 @@ impl Build {
     pub fn into_in_progress(self) -> Option<Build<InProgress>> {
         matches!(self.state, BuildState::InProgress).then_some(Build {
             id: self.id,
+            status: self.status,
             started_at: self.started_at,
             state: InProgress,
         })
@@ -256,24 +257,16 @@ impl Build {
         }
     }
 
-    pub fn status(&self) -> BuildStatus {
-        match &self.state {
-            BuildState::InProgress => BuildStatus::InProgress,
-            BuildState::EarlyFailure(_) => BuildStatus::Failure,
-            BuildState::Finished(state) => state.status,
-        }
-    }
-
     /// Target failures only downgrade a successful build, never an existing failure.
     pub fn display_status(&self) -> BuildStatus {
         match &self.state {
             BuildState::Finished(state)
-                if state.status == BuildStatus::Success
+                if self.status == BuildStatus::Success
                     && state.logs.iter().any(|log| log.successful() == Some(false)) =>
             {
                 BuildStatus::PartialFailure
             }
-            _ => self.status(),
+            _ => self.status,
         }
     }
 
@@ -324,6 +317,10 @@ impl Build {
 impl<State> Build<State> {
     pub fn id(&self) -> BuildId {
         self.id
+    }
+
+    pub fn status(&self) -> BuildStatus {
+        self.status
     }
 
     pub fn started_at(&self) -> Option<Timestamp> {
@@ -416,6 +413,7 @@ impl Build<InProgress> {
         transaction.commit().await?;
         Ok(Self {
             id: row.id,
+            status: BuildStatus::InProgress,
             started_at: row.build_started.map(|ts| ts.to_jiff()),
             state: InProgress,
         })
@@ -577,9 +575,9 @@ impl Build<InProgress> {
         transaction.commit().await?;
         Ok(Build {
             id: self.id,
+            status,
             started_at: self.started_at,
             state: Finished {
-                status,
                 errors: error.as_ref().map(|err| err.to_string()),
                 error_kind: error.as_ref().map(|err| err.kind().to_owned()),
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
@@ -630,6 +628,7 @@ impl Build<InProgress> {
         transaction.commit().await?;
         Ok(Build {
             id: self.id,
+            status: BuildStatus::Failure,
             started_at: self.started_at,
             state: EarlyFailure {
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
@@ -681,17 +680,17 @@ mod tests {
         Timestamp::from_second(second).unwrap()
     }
 
-    fn snapshot(state: BuildState) -> Build {
+    fn snapshot(status: BuildStatus, state: BuildState) -> Build {
         Build {
             id: BuildId(1),
+            status,
             started_at: Some(seconds(1_000)),
             state,
         }
     }
 
-    fn finished_state(status: BuildStatus) -> Finished {
+    fn finished_state() -> Finished {
         Finished {
-            status,
             errors: None,
             error_kind: None,
             finished_at: Some(seconds(1_042)),
@@ -708,10 +707,13 @@ mod tests {
     fn finished_duration_uses_completion_not_now() {
         let now = seconds(0);
         let finished_at = |finished_at| {
-            snapshot(BuildState::Finished(Finished {
-                finished_at,
-                ..finished_state(BuildStatus::Success)
-            }))
+            snapshot(
+                BuildStatus::Success,
+                BuildState::Finished(Finished {
+                    finished_at,
+                    ..finished_state()
+                }),
+            )
         };
         let mut build = finished_at(Some(seconds(1_042)));
         assert_eq!(
@@ -722,22 +724,28 @@ mod tests {
         assert_eq!(build.duration_at(now), None);
         assert_eq!(finished_at(None).duration_at(now), None);
         assert_eq!(finished_at(Some(seconds(999))).duration_at(now), None);
-        let early = snapshot(BuildState::EarlyFailure(EarlyFailure {
-            finished_at: None,
-            errors: None,
-            error_kind: None,
-        }));
+        let early = snapshot(
+            BuildStatus::Failure,
+            BuildState::EarlyFailure(EarlyFailure {
+                finished_at: None,
+                errors: None,
+                error_kind: None,
+            }),
+        );
         assert_eq!(early.duration_at(now), None);
     }
 
     #[test]
     fn early_failure_duration_uses_completion_time() {
         let finished_at = Some(seconds(1_042));
-        let build = snapshot(BuildState::EarlyFailure(EarlyFailure {
-            finished_at,
-            errors: None,
-            error_kind: None,
-        }));
+        let build = snapshot(
+            BuildStatus::Failure,
+            BuildState::EarlyFailure(EarlyFailure {
+                finished_at,
+                errors: None,
+                error_kind: None,
+            }),
+        );
         assert_eq!(build.build_time(), finished_at);
         assert_eq!(
             build.duration_at(seconds(0)),
@@ -757,10 +765,13 @@ mod tests {
                 BuildStatus::Failure,
                 BuildStatus::PartialFailure,
             ] {
-                let build = snapshot(BuildState::Finished(Finished {
-                    logs: logs.clone(),
-                    ..finished_state(status)
-                }));
+                let build = snapshot(
+                    status,
+                    BuildState::Finished(Finished {
+                        logs: logs.clone(),
+                        ..finished_state()
+                    }),
+                );
                 let expected = if status == BuildStatus::Success && has_failed_targets {
                     BuildStatus::PartialFailure
                 } else {
@@ -770,15 +781,18 @@ mod tests {
             }
         }
         assert_eq!(
-            snapshot(BuildState::InProgress).display_status(),
+            snapshot(BuildStatus::InProgress, BuildState::InProgress).display_status(),
             BuildStatus::InProgress
         );
         assert_eq!(
-            snapshot(BuildState::EarlyFailure(EarlyFailure {
-                finished_at: None,
-                errors: None,
-                error_kind: None,
-            }))
+            snapshot(
+                BuildStatus::Failure,
+                BuildState::EarlyFailure(EarlyFailure {
+                    finished_at: None,
+                    errors: None,
+                    error_kind: None,
+                })
+            )
             .display_status(),
             BuildStatus::Failure
         );
@@ -838,6 +852,7 @@ mod tests {
         );
         let reopened = Build::open(&mut conn, finished.id()).await?;
         assert_eq!(reopened.id(), finished.id());
+        assert_eq!(reopened.status(), finished.status());
         assert_eq!(reopened.started_at(), finished.started_at());
         assert_eq!(
             reopened.state(),
@@ -863,7 +878,7 @@ mod tests {
     #[test]
     fn in_progress_duration_at() {
         let started_at = seconds(1_000);
-        let mut build = snapshot(BuildState::InProgress);
+        let mut build = snapshot(BuildStatus::InProgress, BuildState::InProgress);
         assert_eq!(
             build.duration_at(started_at + SignedDuration::from_secs(42)),
             Some(std::time::Duration::from_secs(42).into())
