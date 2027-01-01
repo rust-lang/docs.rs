@@ -24,6 +24,8 @@ pub(crate) struct RequestedHost {
     apex_domain: Option<ApexUrl>,
     /// The requested crate subdomain, if there was one.
     subdomain: Option<String>,
+    /// The request was for the apex domain or a crate subdomain, not for an internal hostname.
+    is_public_host: bool,
 }
 
 /// constructors, getters
@@ -50,6 +52,7 @@ impl RequestedHost {
             return Ok(Self {
                 apex_domain: apex.cloned(),
                 subdomain: None,
+                is_public_host: apex.is_some(),
             });
         };
 
@@ -70,6 +73,7 @@ impl RequestedHost {
             .map(ToOwned::to_owned);
 
         Ok(Self {
+            is_public_host: subdomain.is_some() || apex.is_some_and(|apex| apex.host() == host),
             subdomain,
             apex_domain: apex.cloned(),
         })
@@ -105,7 +109,23 @@ impl RequestedHost {
                     .to_owned(),
             ),
             apex_domain: Some(apex.clone()),
+            is_public_host: true,
         })
+    }
+
+    /// `Domain` for cookies that the apex and all crate subdomains should share.
+    ///
+    /// `None` when browsers would reject it, since it
+    /// * doesn't match the requested host, or
+    /// * has no dot (`localhost`).
+    ///
+    /// Crate code can change these cookies, so never trust their values.
+    pub fn cookie_domain(&self) -> Option<&str> {
+        self.apex_domain
+            .as_ref()
+            .filter(|_| self.is_public_host)
+            .map(ApexUrl::host)
+            .filter(|host| host.contains('.'))
     }
 
     /// A request for `host`, with the default apex domain.
@@ -287,6 +307,17 @@ mod tests {
         assert_eq!(parse_host(with_host(value)).unwrap().subdomain(), expected);
     }
 
+    #[test_case("https://docs.rs", "docs.rs", Some("docs.rs"); "apex")]
+    #[test_case("https://docs.rs", "krate.docs.rs", Some("docs.rs"); "subdomain")]
+    #[test_case("https://docs.rs", "web.internal.example", None; "other domain")]
+    #[test_case("http://localhost:3000", "localhost:3000", None; "apex without dot")]
+    #[test_case("http://localhost:3000", "krate.localhost:3000", None; "subdomain without dot")]
+    fn cookie_domain(apex: &str, host: &'static str, expected: Option<&str>) {
+        let apex = Url::parse(apex).unwrap().try_into().unwrap();
+        let host = parse_host_with_apex(Some(apex), with_host(host)).unwrap();
+        assert_eq!(host.cookie_domain(), expected);
+    }
+
     #[test_case("foo.bar.docs.rs"; "nested subdomain")]
     #[test_case(".docs.rs"; "empty label")]
     #[test_case("foo_bar.docs.rs"; "underscore")]
@@ -419,6 +450,7 @@ mod tests {
         let host = parse_host_with_apex(None, with_host(value)).unwrap();
 
         assert_eq!(host.subdomain(), None);
+        assert_eq!(host.cookie_domain(), None);
         assert_eq!(host.build_cross_origin_apex_url("/-/status/"), "/-/status/");
         assert!(host.subdomain_from_origin(&SUBDOMAIN_ORIGIN).is_none());
     }

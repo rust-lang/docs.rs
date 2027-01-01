@@ -4,7 +4,7 @@ use crate::{
     metrics::WebMetrics,
     page::{
         TemplateData,
-        templates::{Body, Head, Vendored},
+        templates::{Body, Head, HeadStart, Vendored},
     },
 };
 use anyhow::{Context as _, anyhow};
@@ -73,6 +73,7 @@ where
 
                         let values = [("requested_host", &requested_host as &dyn std::any::Any)];
                         let head_html = Head::new(&data).render_with_values(&values).unwrap();
+                        let head_start_html = HeadStart.render_with_values(&values).unwrap();
                         let vendored_html = Vendored.render_with_values(&values).unwrap();
                         let body_html = Body.render_with_values(&values).unwrap();
                         let topbar_html = data.render_with_values(&values).unwrap();
@@ -117,6 +118,8 @@ where
                             .append_element_content_handler(
                                 // Append `style.css` stylesheet after all head elements.
                                 element!("head", |head: &mut Element| {
+                                    // has to run before rustdoc's own scripts.
+                                    head.prepend(&head_start_html, ContentType::Html);
                                     head.append(&head_html, ContentType::Html);
                                     Ok(())
                                 }),
@@ -309,6 +312,11 @@ mod test {
                 .text()
                 .await?;
             assert_eq!(output.matches(&vendored_css).count(), 1);
+            assert!(
+                output.find("<script data-cookie-domain").unwrap()
+                    < output.find("/storage-").unwrap(),
+                "settings have to be restored before rustdoc reads them"
+            );
 
             Ok(())
         });

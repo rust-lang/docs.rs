@@ -1,0 +1,44 @@
+// Has to be set before the first `go-to`.
+emulate-media-features: {"prefers-color-scheme": "dark"}
+
+// Rustdoc settings changed on one crate subdomain also apply to other crates, and the apex.
+go-to: |APEX_PROTOCOL| + "//sysinfo." + |APEX_HOST| + "/0.23.5/settings.html"
+wait-for: "#sans-serif-fonts"
+assert-local-storage-false: {"rustdoc-sans-serif-fonts": "true"}
+click: "//label[.//input[@id='sans-serif-fonts']]"
+assert-local-storage: {"rustdoc-sans-serif-fonts": "true"}
+// The change reaches us asynchronously, through an iframe.
+wait-for: 500
+
+go-to: |APEX_PROTOCOL| + "//lazy-static." + |APEX_HOST| + "/1.5.0/lazy_static/"
+assert-local-storage: {"rustdoc-sans-serif-fonts": "true"}
+
+go-to: |APEX_URL| + "/lazy_static/1.5.0/lazy_static/"
+assert-local-storage: {"rustdoc-sans-serif-fonts": "true"}
+
+// Settings from before we had the cookie are taken over when visiting the apex.
+set-local-storage: {"rustdoc-hide-toc": "true"}
+go-to: |APEX_URL|
+go-to: |APEX_PROTOCOL| + "//sysinfo." + |APEX_HOST| + "/0.23.5/settings.html"
+assert-local-storage: {"rustdoc-hide-toc": "true"}
+
+// Picking a theme applies it to our own pages on the apex, and to other crates,
+wait-for: "#theme-ayu"
+click: "//label[.//input[@id='theme-ayu']]"
+wait-for-attribute: ("html", {"data-theme": "ayu"})
+wait-for: 500
+go-to: |APEX_URL| + "/about"
+assert-attribute: ("html", {"data-docs-rs-theme": "ayu"})
+go-to: |APEX_PROTOCOL| + "//lazy-static." + |APEX_HOST| + "/1.5.0/settings.html"
+assert-attribute: ("html", {"data-theme": "ayu"})
+
+// and so does going back to the system theme.
+wait-for: "#theme-system-preference"
+click: "//label[.//input[@id='theme-system-preference']]"
+wait-for-attribute: ("html", {"data-theme": "dark"})
+wait-for: 500
+go-to: |APEX_PROTOCOL| + "//sysinfo." + |APEX_HOST| + "/0.23.5/sysinfo/"
+assert-local-storage: {"rustdoc-use-system-theme": "true"}
+assert-attribute: ("html", {"data-theme": "dark"})
+go-to: |APEX_URL| + "/about"
+assert-attribute: ("html", {"data-docs-rs-theme": "dark"})

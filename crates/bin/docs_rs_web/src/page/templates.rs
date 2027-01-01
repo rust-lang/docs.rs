@@ -19,6 +19,10 @@ impl<'a> Head<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "rustdoc/head_start.html")]
+pub struct HeadStart;
+
+#[derive(Template)]
 #[template(path = "rustdoc/vendored.html")]
 pub struct Vendored;
 
