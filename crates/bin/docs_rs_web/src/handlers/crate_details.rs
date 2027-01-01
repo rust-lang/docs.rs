@@ -220,7 +220,7 @@ impl CrateDetails {
             .map(Into::into)
             .collect();
 
-        let builds = builds::get_builds(conn, &krate.name, version).await?;
+        let builds = Build::for_release(conn, &krate.name, version).await?;
         let latest_build = builds
             .into_iter()
             .filter(|build| {

@@ -76,7 +76,7 @@ pub(crate) async fn build_list_handler(
         SearchIndexing::latest_only(params.req_version().is_latest()),
         BuildsPage {
             metadata,
-            builds: get_builds(&mut conn, params.name(), &version).await?,
+            builds: Build::for_release(&mut conn, params.name(), &version).await?,
             limits: Limits::for_crate(context.config().build_limits()?, &mut conn, params.name())
                 .await?,
             params,
@@ -161,14 +161,6 @@ pub(crate) async fn build_trigger_rebuild_handler(
         .map_err(|e| JsonAxumNope(e.into()))?;
 
     Ok((StatusCode::CREATED, Json(serde_json::json!({}))))
-}
-
-pub(super) async fn get_builds(
-    conn: &mut sqlx::PgConnection,
-    name: &KrateName,
-    version: &Version,
-) -> Result<Vec<Build>> {
-    Build::for_release(conn, name, version).await
 }
 
 #[cfg(test)]
