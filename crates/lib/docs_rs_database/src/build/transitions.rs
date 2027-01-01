@@ -1,5 +1,5 @@
 use super::{Build, EarlyFailure, Finished, InProgress, NewBuildLog, StoredError};
-use crate::releases::update_build_status;
+use crate::release_build_status::update_build_status;
 use anyhow::{Context as _, Result};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus, ByteSize, ReleaseId, RustcVersion};

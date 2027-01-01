@@ -721,7 +721,9 @@ mod tests {
     use anyhow::Error;
     use axum_extra::headers::{AccessControlAllowOrigin, HeaderMapExt as _, Vary};
     use docs_rs_database::Pool;
-    use docs_rs_database::{crate_details::releases_for_crate, releases::update_build_status};
+    use docs_rs_database::{
+        crate_details::releases_for_crate, release_build_status::update_build_status,
+    };
     use docs_rs_headers::{Origin, X_FORWARDED_HOST};
     use docs_rs_registry_api::CrateOwner;
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};

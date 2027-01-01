@@ -7,6 +7,7 @@ mod krate;
 mod metrics;
 mod migrations;
 mod pool;
+pub mod release_build_status;
 pub mod releases;
 pub mod service_config;
 #[cfg(any(test, feature = "testing"))]

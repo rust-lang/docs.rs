@@ -9,9 +9,10 @@ use docs_rs_database::{
     Pool,
     build::{Build, BuildLogKind, InProgress, NewBuildLog, StoredError},
     build_servers::BuildServerReport,
+    release_build_status::fetch_release_build_status,
     releases::{
-        add_doc_coverage, fetch_release_build_status, finish_release, initialize_crate,
-        initialize_release, update_crate_data_in_database,
+        add_doc_coverage, finish_release, initialize_crate, initialize_release,
+        update_crate_data_in_database,
     },
     service_config::{ConfigName, get_config},
 };
