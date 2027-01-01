@@ -86,6 +86,18 @@ impl BuildLog {
     }
 }
 
+type LogRows = Option<Vec<(String, Option<bool>)>>;
+
+fn logs_from_rows(rows: LogRows) -> Vec<BuildLog> {
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|(filename, successful)| BuildLog {
+            filename,
+            successful,
+        })
+        .collect()
+}
+
 #[derive(Debug)]
 pub struct InProgress;
 
@@ -100,8 +112,10 @@ pub struct Finished {
     pub docsrs_version: Option<String>,
     pub memory_peak: Option<ByteSize>,
     pub documentation_size: Option<ByteSize>,
-    /// At least one registered target log is marked as failed.
-    pub has_failed_targets: bool,
+    /// Empty for older builds, whose logs can only be found via [`Build::stored_logs`].
+    pub logs: Vec<BuildLog>,
+    /// Old builds stored their output in the database, see [`Build::fetch_legacy_output`].
+    pub has_legacy_output: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,7 +178,8 @@ struct BuildRow {
     documentation_size: Option<ByteSize>,
     errors: Option<String>,
     error_kind: Option<String>,
-    has_failed_targets: bool,
+    has_legacy_output: bool,
+    logs: LogRows,
 }
 
 const READ_BUILDS: &str = r#"
@@ -179,9 +194,11 @@ const READ_BUILDS: &str = r#"
         b.documentation_size,
         b.errors,
         b.error_kind,
-        EXISTS (
-            SELECT 1 FROM builds_logs l WHERE l.build_id = b.id AND NOT l.success
-        ) AS has_failed_targets
+        b.output IS NOT NULL AS has_legacy_output,
+        (
+            SELECT array_agg(row(l.log_filename, l.success) ORDER BY l.log_filename)
+            FROM builds_logs l WHERE l.build_id = b.id
+        ) AS logs
     FROM builds b
     INNER JOIN releases r ON r.id = b.rid
     INNER JOIN crates c ON c.id = r.crate_id
@@ -195,7 +212,12 @@ impl BuildRow {
     fn into_build(self) -> Result<Build> {
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
-        let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
+        // Older builds could fail after publishing their logs, without storing versions.
+        let logs = logs_from_rows(self.logs);
+        let early_failure = self.rustc_version.is_none()
+            && self.docsrs_version.is_none()
+            && logs.is_empty()
+            && !self.has_legacy_output;
         let state = match (self.build_status, early_failure) {
             (BuildStatus::InProgress, _) if self.build_finished.is_none() => BuildState::InProgress,
             (BuildStatus::Failure, true) => BuildState::EarlyFailure(EarlyFailure {
@@ -212,7 +234,8 @@ impl BuildRow {
                 docsrs_version: self.docsrs_version,
                 memory_peak: self.memory_peak,
                 documentation_size: self.documentation_size,
-                has_failed_targets: self.has_failed_targets,
+                logs,
+                has_legacy_output: self.has_legacy_output,
             }),
             _ => {
                 return Err(anyhow!(
@@ -324,7 +347,8 @@ impl Build {
     pub fn display_status(&self) -> BuildStatus {
         match &self.state {
             BuildState::Finished(state)
-                if state.status == BuildStatus::Success && state.has_failed_targets =>
+                if state.status == BuildStatus::Success
+                    && state.logs.iter().any(|log| log.successful == Some(false)) =>
             {
                 BuildStatus::PartialFailure
             }
@@ -337,6 +361,17 @@ impl Build {
             BuildState::Finished(state) => state.rustc_version.as_ref(),
             BuildState::InProgress | BuildState::EarlyFailure(_) => None,
         }
+    }
+
+    pub fn logs(&self) -> &[BuildLog] {
+        match &self.state {
+            BuildState::Finished(state) => &state.logs,
+            BuildState::InProgress | BuildState::EarlyFailure(_) => &[],
+        }
+    }
+
+    pub fn has_legacy_output(&self) -> bool {
+        matches!(&self.state, BuildState::Finished(state) if state.has_legacy_output)
     }
 
     fn finished_at(&self) -> Option<Timestamp> {
@@ -378,7 +413,7 @@ impl<State> Build<State> {
         &self.state
     }
 
-    /// Output of old builds, which stored it in the database instead of in log files.
+    /// Not part of the loaded build, since it can be large.
     pub async fn fetch_legacy_output(
         &self,
         conn: &mut sqlx::PgConnection,
@@ -389,25 +424,6 @@ impl<State> Build<State> {
                 .await?
                 .flatten(),
         )
-    }
-
-    /// Empty for older builds, whose logs can only be found via [`Self::stored_logs`].
-    pub async fn registered_logs(&self, conn: &mut sqlx::PgConnection) -> Result<Vec<BuildLog>> {
-        Ok(sqlx::query!(
-            r#"SELECT log_filename as "log_filename!", success
-             FROM builds_logs
-             WHERE build_id = $1
-             ORDER BY log_filename"#,
-            self.id.0,
-        )
-        .fetch_all(conn)
-        .await?
-        .into_iter()
-        .map(|row| BuildLog {
-            filename: row.log_filename,
-            successful: row.success,
-        })
-        .collect())
     }
 
     pub async fn stored_logs(&self, storage: &AsyncStorage) -> Result<Vec<BuildLog>> {
@@ -616,9 +632,11 @@ impl Build<InProgress> {
          RETURNING
             rid as "rid: ReleaseId",
             build_finished,
-            EXISTS (
-                SELECT 1 FROM builds_logs l WHERE l.build_id = builds.id AND NOT l.success
-            ) as "has_failed_targets!" "#,
+            output IS NOT NULL as "has_legacy_output!",
+            (
+                SELECT array_agg(row(l.log_filename, l.success) ORDER BY l.log_filename)
+                FROM builds_logs l WHERE l.build_id = builds.id
+            ) as "logs: Vec<(String, Option<bool>)>" "#,
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
@@ -648,7 +666,8 @@ impl Build<InProgress> {
                 docsrs_version: Some(docsrs_version.to_owned()),
                 memory_peak,
                 documentation_size,
-                has_failed_targets: row.has_failed_targets,
+                logs: logs_from_rows(row.logs),
+                has_legacy_output: row.has_legacy_output,
             },
         })
     }
@@ -801,8 +820,19 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
-            has_failed_targets: false,
+            logs: Vec::new(),
+            has_legacy_output: false,
         }
+    }
+
+    async fn registered_logs(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Vec<BuildLog>> {
+        let rows = sqlx::query_as(
+            "SELECT log_filename, success FROM builds_logs WHERE build_id = $1 ORDER BY log_filename",
+        )
+        .bind(id.0)
+        .fetch_all(conn)
+        .await?;
+        Ok(logs_from_rows(Some(rows)))
     }
 
     fn log(filename: &str, successful: Option<bool>) -> BuildLog {
@@ -876,14 +906,18 @@ mod tests {
 
     #[test]
     fn display_status_only_downgrades_success() {
-        for has_failed_targets in [false, true] {
+        for (logs, has_failed_targets) in [
+            (vec![], false),
+            (vec![log("a", Some(true)), log("b", None)], false),
+            (vec![log("a", Some(true)), log("b", Some(false))], true),
+        ] {
             for status in [
                 BuildStatus::Success,
                 BuildStatus::Failure,
                 BuildStatus::PartialFailure,
             ] {
                 let build = snapshot(BuildState::Finished(Finished {
-                    has_failed_targets,
+                    logs: logs.clone(),
                     ..finished_state(status)
                 }));
                 let expected = if status == BuildStatus::Success && has_failed_targets {
@@ -956,8 +990,7 @@ mod tests {
                 .contains("injected registration failure")
         );
         tx.rollback().await?;
-        let persisted = Build::open(&mut conn, build.id()).await?;
-        assert_eq!(persisted.registered_logs(&mut conn).await?, previous);
+        assert_eq!(registered_logs(&mut conn, build.id()).await?, previous);
         assert!(
             storage
                 .exists(&format!("build-logs/{}/new.txt", build.id()))
@@ -997,7 +1030,7 @@ mod tests {
             .error(&error)
             .save(&mut conn)
             .await?;
-        assert!(finished.state().has_failed_targets);
+        assert_eq!(finished.state().logs, [log("target.txt", Some(false))]);
         assert_eq!(
             finished.state().errors.as_deref(),
             Some("build error: failure")
@@ -1079,7 +1112,6 @@ mod tests {
                 )
                 .await?;
         }
-        assert!(build.registered_logs(&mut conn).await?.is_empty());
         assert_eq!(
             build.stored_logs(&storage).await?,
             [log("a.txt", None), log("b.txt", None)]
@@ -1152,9 +1184,8 @@ mod tests {
             .unwrap();
         assert_eq!(detail.status(), BuildStatus::Success);
         assert_eq!(detail.display_status(), BuildStatus::PartialFailure);
-        assert!(
-            matches!(detail.state(), BuildState::Finished(finished) if finished.has_failed_targets)
-        );
+        assert_eq!(detail.logs(), [log("target.txt", Some(false))]);
+        assert!(detail.has_legacy_output());
         assert!(
             Build::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)
                 .await?
@@ -1237,7 +1268,7 @@ mod tests {
             .await?
             .is_err()
         );
-        let logs = build.registered_logs(&mut conn).await?;
+        let logs = registered_logs(&mut conn, build.id()).await?;
         assert_eq!(
             logs,
             [
@@ -1280,6 +1311,38 @@ mod tests {
         let finished = Build::open(&mut conn, id).await?;
         assert!(matches!(finished.state(), BuildState::Finished(_)));
         assert_eq!(finished.status(), BuildStatus::Success);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failure_with_logs_or_legacy_output_is_not_early() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        for sql in [
+            "INSERT INTO builds_logs (build_id, log_filename, success) VALUES ($1, 'a.txt', NULL)",
+            "UPDATE builds SET output = 'legacy log' WHERE id = $1",
+        ] {
+            let build = Build::start(&mut conn, release_id, None)
+                .await?
+                .fail_early()
+                .save(&mut conn)
+                .await?;
+            sqlx::query(sql)
+                .bind(build.id().0)
+                .execute(&mut *conn)
+                .await?;
+            let build = Build::open(&mut conn, build.id()).await?;
+            assert!(matches!(build.state(), BuildState::Finished(_)));
+            assert_eq!(build.status(), BuildStatus::Failure);
+            if build.has_legacy_output() {
+                assert!(build.logs().is_empty());
+            } else {
+                assert_eq!(build.logs(), [log("a.txt", None)]);
+            }
+        }
         Ok(())
     }
 
@@ -1352,7 +1415,7 @@ mod tests {
             .save(&mut conn, &storage)
             .await?;
         assert_eq!(
-            build.registered_logs(&mut conn).await?,
+            registered_logs(&mut conn, build.id()).await?,
             [log("target.txt", Some(true))]
         );
         Ok(())
