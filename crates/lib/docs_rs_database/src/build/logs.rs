@@ -228,7 +228,7 @@ pub(super) mod tests {
         for filename in ["b.txt", "a.txt"] {
             storage
                 .store_one(
-                    format!("build-logs/{}/{filename}", build_id),
+                    &build_log_storage_path(build_id, filename),
                     filename.to_owned(),
                 )
                 .await?;
