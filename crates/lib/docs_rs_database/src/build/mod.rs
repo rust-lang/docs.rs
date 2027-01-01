@@ -9,7 +9,7 @@ use sqlx::{Acquire as _, QueryBuilder};
 
 use self::logs::{LogRows, build_log_filename};
 use crate::releases::update_build_status;
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{
     BuildError, BuildId, BuildStatus, ByteSize, Duration, KrateName, NullableTimestamp, ReleaseId,
@@ -123,7 +123,7 @@ const SELECT_BUILDS: &str = r#"
 "#;
 
 impl BuildRow {
-    fn into_build(self) -> Result<Build> {
+    fn into_build(self) -> Build {
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
         let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
@@ -132,12 +132,12 @@ impl BuildRow {
             kind: self.error_kind,
         });
         let state = match (self.build_status, early_failure) {
-            (BuildStatus::InProgress, _) if self.build_finished.is_none() => BuildState::InProgress,
+            (BuildStatus::InProgress, _) => BuildState::InProgress,
             (BuildStatus::Failure, true) => BuildState::EarlyFailure(EarlyFailure {
                 finished_at: self.build_finished,
                 error,
             }),
-            (status, _) if status != BuildStatus::InProgress => BuildState::Finished(Finished {
+            _ => BuildState::Finished(Finished {
                 error,
                 finished_at: self.build_finished,
                 rustc_version: self.rustc_version,
@@ -146,33 +146,27 @@ impl BuildRow {
                 documentation_size: self.documentation_size,
                 has_legacy_output: self.has_legacy_output,
             }),
-            _ => {
-                return Err(anyhow!(
-                    "build {} has inconsistent lifecycle fields",
-                    self.id
-                ));
-            }
         };
-        Ok(Build {
+        Build {
             id: self.id,
             status: self.build_status,
             started_at: self.build_started,
             logs: Some(BuildLog::from_rows(self.id, self.logs)).filter(|logs| !logs.is_empty()),
             state,
-        })
+        }
     }
 }
 
 impl Build {
     /// Open an existing attempt without creating a new one or changing its state.
     pub async fn open(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Self> {
-        QueryBuilder::new(SELECT_BUILDS)
+        Ok(QueryBuilder::new(SELECT_BUILDS)
             .push("WHERE builds.id = ")
             .push_bind(id)
             .build_query_as::<BuildRow>()
             .fetch_one(conn)
             .await?
-            .into_build()
+            .into_build())
     }
 
     /// Load all attempts in one query, newest first.
@@ -181,7 +175,7 @@ impl Build {
         name: &KrateName,
         version: &Version,
     ) -> Result<Vec<Self>> {
-        QueryBuilder::new(SELECT_BUILDS)
+        Ok(QueryBuilder::new(SELECT_BUILDS)
             .push("WHERE crates.name = ")
             .push_bind(name)
             .push(" AND releases.version = ")
@@ -192,7 +186,7 @@ impl Build {
             .await?
             .into_iter()
             .map(BuildRow::into_build)
-            .collect()
+            .collect())
     }
 
     /// Load an attempt only if it belongs to the requested crate and version.
@@ -202,7 +196,7 @@ impl Build {
         version: &Version,
         id: BuildId,
     ) -> Result<Option<Self>> {
-        QueryBuilder::new(SELECT_BUILDS)
+        Ok(QueryBuilder::new(SELECT_BUILDS)
             .push("WHERE builds.id = ")
             .push_bind(id)
             .push(" AND crates.name = ")
@@ -212,8 +206,7 @@ impl Build {
             .build_query_as::<BuildRow>()
             .fetch_optional(conn)
             .await?
-            .map(BuildRow::into_build)
-            .transpose()
+            .map(BuildRow::into_build))
     }
 
     pub fn error(&self) -> Option<&StoredError> {
@@ -865,6 +858,24 @@ mod tests {
         assert!(matches!(legacy.state(), BuildState::Finished(_)));
         assert!(legacy.build_time().is_none());
         assert!(legacy.duration().is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inconsistent_rows_are_loaded() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
+
+        sqlx::query("UPDATE builds SET build_finished = NOW() WHERE id = $1")
+            .bind(build.id().0)
+            .execute(&mut *conn)
+            .await?;
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::InProgress));
         Ok(())
     }
 
