@@ -20,7 +20,10 @@ use jiff_sqlx::ToSqlx as _;
 use tracing::debug;
 
 #[derive(Debug)]
-pub struct InProgress;
+pub struct InProgress {
+    /// Uploaded by this handle, [`Build::finish`] saves them in the database.
+    logs: Vec<BuildLog>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
@@ -237,7 +240,7 @@ impl Build {
             id: self.id,
             status: self.status,
             started_at: self.started_at,
-            state: InProgress,
+            state: InProgress { logs: Vec::new() },
         })
     }
 
@@ -415,91 +418,39 @@ impl Build<InProgress> {
             id: row.id,
             status: BuildStatus::InProgress,
             started_at: row.build_started.map(|ts| ts.to_jiff()),
-            state: InProgress,
+            state: InProgress { logs: Vec::new() },
         })
     }
 
-    /// Upload a target log, then register it in the database. Missing logs
-    /// are reported and omitted; failed uploads never create a log record.
-    #[builder(finish_fn = save)]
-    pub async fn publish_build_log(
-        &self,
-        #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
-        #[builder(finish_fn)] storage: &AsyncStorage,
-        #[builder(into)] target: String,
-        #[builder(default)] kind: BuildLogKind,
-        #[builder(into)] log: String,
-        successful: bool,
-    ) -> Result<()> {
-        self.publish_build_logs(
-            conn,
-            storage,
-            [NewBuildLog {
-                target,
-                kind,
-                log,
-                successful,
-            }],
-        )
-        .await
-    }
-
-    /// Upload up to eight logs concurrently, then register all successful uploads
-    /// in one SQL statement using the supplied connection. Upload errors are reported
-    /// after registration so other logs remain available even when one fails.
-    pub async fn publish_build_logs(
-        &self,
-        conn: &mut sqlx::PgConnection,
+    /// Upload up to eight logs concurrently. Successful uploads are kept even when
+    /// others fail, a repeated upload replaces the earlier one.
+    pub async fn upload_logs(
+        &mut self,
         storage: &AsyncStorage,
         logs: impl IntoIterator<Item = NewBuildLog>,
     ) -> Result<()> {
         let id = self.id;
-        let results = collect_log_uploads(logs.into_iter().map(|log| async move {
-            let filename = log.filename();
+        let uploads = collect_log_uploads(logs.into_iter().map(|log| async move {
+            let uploaded = BuildLog {
+                filename: log.filename(),
+                successful: Some(log.successful),
+            };
             storage.store_one(log.storage_path(id), log.log).await?;
-            Ok::<_, anyhow::Error>((filename, log.successful))
+            Ok::<_, anyhow::Error>(uploaded)
         }))
         .await;
 
-        let successful_uploads: Vec<(String, bool)> = results
-            .iter()
-            .filter_map(|result| {
-                let Ok(result) = &result else {
-                    return None;
-                };
-                Some(result.clone())
-            })
-            .collect();
-
-        if !successful_uploads.is_empty() {
-            self.register_logs(&mut *conn, successful_uploads).await?;
+        let mut result = Ok(());
+        for upload in uploads {
+            match upload {
+                Ok(log) => {
+                    self.state.logs.retain(|old| old.filename != log.filename);
+                    self.state.logs.push(log);
+                }
+                Err(err) => result = result.and(Err(err)),
+            }
         }
-
-        if let Some(err_result) = results.into_iter().find(|result| result.is_err()) {
-            return Err(err_result.unwrap_err());
-        }
-
-        Ok(())
-    }
-
-    async fn register_logs(
-        &self,
-        conn: &mut sqlx::PgConnection,
-        build_logs: impl IntoIterator<Item = (String, bool)>,
-    ) -> Result<()> {
-        let (logs_filename, successes): (Vec<String>, Vec<bool>) = build_logs.into_iter().unzip();
-
-        sqlx::query!(
-            "INSERT INTO builds_logs(build_id, log_filename, success)
-         SELECT $1, * FROM UNNEST($2::text[], $3::bool[])
-         ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
-            self.id as _,
-            &logs_filename as &[String],
-            &successes as &[bool],
-        )
-        .execute(conn)
-        .await?;
-        Ok(())
+        result
     }
 
     /// Configure completion data, then persist the transition with `.save(conn).await`.
@@ -532,6 +483,23 @@ impl Build<InProgress> {
             .map(i64::try_from)
             .transpose()
             .context("documentation file count exceeds PostgreSQL BIGINT range")?;
+
+        let (filenames, successes): (Vec<_>, Vec<_>) = self
+            .state
+            .logs
+            .into_iter()
+            .map(|log| (log.filename, log.successful))
+            .unzip();
+        sqlx::query!(
+            "INSERT INTO builds_logs(build_id, log_filename, success)
+         SELECT $1, * FROM UNNEST($2::text[], $3::bool[])
+         ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
+            self.id as _,
+            &filenames as &[String],
+            &successes as &[Option<bool>],
+        )
+        .execute(&mut *conn)
+        .await?;
 
         let row = sqlx::query!(
             r#"UPDATE builds
@@ -806,13 +774,16 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
         build
-            .publish_build_log()
-            .target("target")
-            .log("log")
-            .successful(false)
-            .save(&mut conn, &storage)
+            .upload_logs(
+                &storage,
+                [NewBuildLog::builder()
+                    .target("target")
+                    .log("log")
+                    .successful(false)
+                    .build()],
+            )
             .await?;
         let stale = Build::open(&mut conn, build.id())
             .await?

@@ -1,6 +1,6 @@
 use crate::errored_build::StoredBuildError;
 use anyhow::{Result, bail};
-use docs_rs_database::build::Build;
+use docs_rs_database::build::{Build, NewBuildLog};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{ByteSize, ReleaseId, RustcVersion, Version};
 use jiff::civil::{Date, date};
@@ -176,7 +176,7 @@ impl FakeBuild {
         release_id: ReleaseId,
         default_target: &str,
     ) -> Result<Build> {
-        let build = Build::start(conn, release_id, None).await?;
+        let mut build = Build::start(conn, release_id, None).await?;
         let build_id = build.id();
         match self.lifecycle {
             Lifecycle::InProgress => return Build::open(conn, build_id).await,
@@ -212,11 +212,14 @@ impl FakeBuild {
                     .await?;
             } else {
                 build
-                    .publish_build_log()
-                    .target(default_target)
-                    .log(s3_build_log.as_str())
-                    .successful(*successful)
-                    .save(conn, storage)
+                    .upload_logs(
+                        storage,
+                        [NewBuildLog::builder()
+                            .target(default_target)
+                            .log(s3_build_log.as_str())
+                            .successful(*successful)
+                            .build()],
+                    )
                     .await?;
             }
         }
@@ -231,11 +234,14 @@ impl FakeBuild {
                     .await?;
             } else {
                 build
-                    .publish_build_log()
-                    .target(target)
-                    .log(log.as_str())
-                    .successful(*successful)
-                    .save(conn, storage)
+                    .upload_logs(
+                        storage,
+                        [NewBuildLog::builder()
+                            .target(target)
+                            .log(log.as_str())
+                            .successful(*successful)
+                            .build()],
+                    )
                     .await?;
             }
         }

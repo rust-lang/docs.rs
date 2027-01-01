@@ -434,7 +434,7 @@ impl RustwideBuilder {
         version: &Version,
         crate_id: CrateId,
         release_id: ReleaseId,
-        build: Build<InProgress>,
+        mut build: Build<InProgress>,
         release: BuiltRelease,
     ) -> Result<(Build<Finished>, BuildPackageSummary)> {
         let BuiltRelease {
@@ -535,12 +535,8 @@ impl RustwideBuilder {
                     })
                 })
             });
-            let mut async_conn = self.runtime.block_on(self.db.get_async())?;
-            self.runtime.block_on(build.publish_build_logs(
-                &mut async_conn,
-                &self.storage,
-                logs,
-            ))?;
+            self.runtime
+                .block_on(build.upload_logs(&self.storage, logs))?;
 
             self.publish_json(name, version, &release_build_result);
 
@@ -566,6 +562,7 @@ impl RustwideBuilder {
 
             let cargo_metadata = cargo_metadata.root();
             let repository = self.get_repo(cargo_metadata)?;
+            let mut async_conn = self.runtime.block_on(self.db.get_async())?;
             let current_release_build_status = self.runtime.block_on(
                 sqlx::query_scalar!(
                     r#"

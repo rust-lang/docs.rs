@@ -61,7 +61,7 @@ pub(crate) async fn import_test_release(
 
     let crate_id = initialize_crate(&mut *conn, name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let build = Build::start(conn, release_id, None).await?;
+    let mut build = Build::start(conn, release_id, None).await?;
 
     let result = import_test_release_inner(
         &mut *conn,
@@ -72,7 +72,7 @@ pub(crate) async fn import_test_release(
         &version,
         crate_id,
         release_id,
-        &build,
+        &mut build,
     )
     .await;
 
@@ -111,7 +111,7 @@ async fn import_test_release_inner(
     version: &Version,
     crate_id: CrateId,
     release_id: ReleaseId,
-    build: &Build<InProgress>,
+    build: &mut Build<InProgress>,
 ) -> Result<ArchiveStatistics> {
     info!("download & inspect source from crates.io...");
     let source_dir = registry_api
@@ -179,8 +179,7 @@ async fn import_test_release_inner(
 
     info!("uploading fake build logs");
     build
-        .publish_build_logs(
-            &mut *conn,
+        .upload_logs(
             storage,
             all_targets.iter().map(|target| {
                 NewBuildLog::builder()

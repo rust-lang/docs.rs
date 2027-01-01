@@ -90,7 +90,7 @@ pub(super) mod tests {
     use super::*;
     use crate::{
         Config,
-        build::Build,
+        build::{Build, Finished, InProgress},
         releases::{initialize_crate, initialize_release},
         testing::TestDatabase,
     };
@@ -99,16 +99,6 @@ pub(super) mod tests {
     use docs_rs_opentelemetry::testing::TestMetrics;
     use docs_rs_storage::{PathNotFoundError, StorageKind, testing::TestStorage};
     use docs_rs_types::testing::{KRATE, V0_1};
-
-    async fn registered_logs(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Vec<BuildLog>> {
-        let rows = sqlx::query_as(
-            "SELECT log_filename, success FROM builds_logs WHERE build_id = $1 ORDER BY log_filename",
-        )
-        .bind(id.0)
-        .fetch_all(conn)
-        .await?;
-        Ok(logs_from_rows(Some(rows)))
-    }
 
     pub(in crate::build) fn log(filename: &str, successful: Option<bool>) -> BuildLog {
         BuildLog {
@@ -180,58 +170,49 @@ pub(super) mod tests {
         }
     }
 
+    fn new_log(target: &str, log: &str, successful: bool) -> NewBuildLog {
+        NewBuildLog::builder()
+            .target(target)
+            .log(log)
+            .successful(successful)
+            .build()
+    }
+
+    async fn finish(
+        build: Build<InProgress>,
+        conn: &mut sqlx::PgConnection,
+    ) -> Result<Build<Finished>> {
+        build
+            .finish()
+            .rustc_version(&"rustc 1.84.0-nightly (e7c0d2750 2024-10-15)".parse()?)
+            .docsrs_version("docs.rs test")
+            .successful(true)
+            .save(conn)
+            .await
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn batch_registration_failure_keeps_logs_and_empty_batch_is_noop() -> Result<()> {
+    async fn failed_log_registration_rolls_back_finish() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
         build
-            .publish_build_log()
-            .target("existing")
-            .log("old")
-            .successful(false)
-            .save(&mut conn, &storage)
+            .upload_logs(&storage, [new_log("target", "log", true)])
             .await?;
-        let previous = [log("existing.txt", Some(false))];
-        build.publish_build_logs(&mut conn, &storage, []).await?;
-        // A transaction-local trigger rejects SQL without preventing uploads.
-        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-        sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *tx).await?;
-        sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *tx).await?;
-        let result = build
-            .publish_build_logs(
-                &mut tx,
-                &storage,
-                [
-                    NewBuildLog::builder()
-                        .target("existing")
-                        .log("new")
-                        .successful(true)
-                        .build(),
-                    NewBuildLog::builder()
-                        .target("new")
-                        .log("new")
-                        .successful(true)
-                        .build(),
-                ],
-            )
-            .await;
+        let id = build.id();
+        sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
+        sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
+        let error = finish(build, &mut conn).await.unwrap_err();
+        assert!(error.to_string().contains("injected registration failure"));
         assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("injected registration failure")
-        );
-        tx.rollback().await?;
-        assert_eq!(registered_logs(&mut conn, build.id()).await?, previous);
-        assert!(
-            storage
-                .exists(&format!("build-logs/{}/new.txt", build.id()))
+            Build::open(&mut conn, id)
                 .await?
+                .into_in_progress()
+                .is_some()
         );
         Ok(())
     }
@@ -291,42 +272,18 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn batch_logs_register_successful_uploads_with_one_connection() -> Result<()> {
+    async fn finish_saves_successful_uploads_when_others_fail() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
-        let mut config = Config::test_config()?;
-        config.max_pool_size = 1;
-        let db = TestDatabase::new(&config, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
-
-        // Failed uploads are omitted even when using a single connection.
-        let rejected = || {
-            NewBuildLog::builder()
-                .target("rejected")
-                .log("log")
-                .successful(false)
-                .build()
-        };
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                build.publish_build_logs(&mut conn, &storage, [rejected()]),
-            )
-            .await?
-            .is_err()
-        );
-
+        let mut build = Build::start(&mut conn, release_id, None).await?;
         let logs = [
-            rejected(),
-            NewBuildLog::builder()
-                .target("target")
-                .log("html")
-                .successful(true)
-                .build(),
+            new_log("rejected", "log", false),
+            new_log("target", "html", true),
             NewBuildLog::builder()
                 .target("target")
                 .kind(BuildLogKind::Json)
@@ -334,21 +291,20 @@ pub(super) mod tests {
                 .successful(false)
                 .build(),
         ];
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                build.publish_build_logs(&mut conn, &storage, logs),
-            )
-            .await?
-            .is_err()
-        );
-        let logs = registered_logs(&mut conn, build.id()).await?;
+        assert!(build.upload_logs(&storage, logs).await.is_err());
+        assert!(Build::open(&mut conn, build.id()).await?.logs().is_empty());
+
+        let build = finish(build, &mut conn).await?;
         assert_eq!(
-            logs,
+            build.state().logs,
             [
                 log("target.txt", Some(true)),
                 log("target_json.txt", Some(false))
             ]
+        );
+        assert_eq!(
+            Build::open(&mut conn, build.id()).await?.logs(),
+            build.state().logs
         );
         assert_eq!(
             build.fetch_log(&storage, "target.txt").await?.content,
@@ -362,35 +318,24 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn build_log_registration_is_idempotent() -> Result<()> {
+    async fn repeated_upload_replaces_log() -> Result<()> {
         let metrics = TestMetrics::new();
-        let storage = docs_rs_storage::testing::TestStorage::from_kind(
-            docs_rs_storage::StorageKind::Memory,
-            metrics.provider(),
-        )
-        .await?;
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
-        build
-            .publish_build_log()
-            .target("target")
-            .log("failed")
-            .successful(false)
-            .save(&mut conn, &storage)
-            .await?;
-        build
-            .publish_build_log()
-            .target("target")
-            .log("succeeded")
-            .successful(true)
-            .save(&mut conn, &storage)
-            .await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
+        for (content, successful) in [("failed", false), ("succeeded", true)] {
+            build
+                .upload_logs(&storage, [new_log("target", content, successful)])
+                .await?;
+        }
+        let build = finish(build, &mut conn).await?;
+        assert_eq!(build.state().logs, [log("target.txt", Some(true))]);
         assert_eq!(
-            registered_logs(&mut conn, build.id()).await?,
-            [log("target.txt", Some(true))]
+            build.fetch_log(&storage, "target.txt").await?.content,
+            &b"succeeded"[..]
         );
         Ok(())
     }
