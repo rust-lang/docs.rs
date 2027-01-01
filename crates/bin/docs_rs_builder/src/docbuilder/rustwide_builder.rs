@@ -547,7 +547,7 @@ impl RustwideBuilder {
                 let log = NewBuildLog::builder()
                     .target(target.target())
                     .kind(kind)
-                    .log(log)
+                    .content(log.to_owned())
                     .successful(successful)
                     .build();
                 self.runtime

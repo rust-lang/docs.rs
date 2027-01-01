@@ -395,7 +395,7 @@ mod tests {
         for (target, successful) in [("other_target", true), ("failed_target", false)] {
             let log = NewBuildLog::builder()
                 .target(target)
-                .log(format!("log for {target}"))
+                .content(format!("log for {target}"))
                 .successful(successful)
                 .build();
             build.upload_log(&mut conn, env.storage()?, log).await?;

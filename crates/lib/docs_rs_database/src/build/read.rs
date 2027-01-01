@@ -153,7 +153,7 @@ mod tests {
         let mut build = Build::start(release_id).save(&mut conn).await?;
         let failed_log = NewBuildLog::builder()
             .target("target")
-            .log("log")
+            .content("log")
             .successful(false)
             .build();
         build.upload_log(&mut conn, &storage, failed_log).await?;

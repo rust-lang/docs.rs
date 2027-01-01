@@ -184,7 +184,7 @@ async fn import_test_release_inner(
             all_targets.iter().map(|target| {
                 NewBuildLog::builder()
                     .target(target)
-                    .log(format!("fake build output\nbuild target: {}", target))
+                    .content(format!("fake build output\nbuild target: {}", target))
                     .successful(true)
                     .build()
             }),

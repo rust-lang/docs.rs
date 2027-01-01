@@ -1,4 +1,5 @@
 use anyhow::Result;
+use bytes::Bytes;
 use docs_rs_storage::{AsyncStorage, Blob};
 use docs_rs_types::BuildId;
 use std::cmp::Ordering;
@@ -46,12 +47,13 @@ fn build_log_storage_path(build_id: BuildId, filename: &str) -> String {
 
 /// A target log to upload and register.
 #[derive(bon::Builder)]
-#[builder(on(String, into))]
 pub struct NewBuildLog {
+    #[builder(into)]
     target: String,
     #[builder(default)]
     kind: BuildLogKind,
-    log: String,
+    #[builder(into)]
+    content: Bytes,
     successful: bool,
 }
 
@@ -73,7 +75,9 @@ impl NewBuildLog {
             filename: self.filename(),
             successful: Some(self.successful),
         };
-        storage.store_one(uploaded.storage_path(), self.log).await?;
+        storage
+            .store_one(uploaded.storage_path(), self.content)
+            .await?;
 
         sqlx::query!(
             "INSERT INTO builds_logs(build_id, log_filename, success)
@@ -202,7 +206,7 @@ pub(super) mod tests {
         let new_log = NewBuildLog::builder()
             .target(target)
             .kind(kind)
-            .log("output")
+            .content("output")
             .successful(true)
             .build();
         assert_eq!(new_log.filename(), filename);

@@ -246,10 +246,10 @@ mod tests {
     };
     use jiff::civil::date;
 
-    fn new_log(target: &str, log: &str, successful: bool) -> NewBuildLog {
+    fn new_log(target: &str, content: &'static str, successful: bool) -> NewBuildLog {
         NewBuildLog::builder()
             .target(target)
-            .log(log)
+            .content(content)
             .successful(successful)
             .build()
     }
@@ -265,7 +265,7 @@ mod tests {
                 &storage,
                 NewBuildLog::builder()
                     .target("target")
-                    .log("log")
+                    .content("log")
                     .successful(false)
                     .build(),
             )
@@ -489,7 +489,7 @@ mod tests {
             NewBuildLog::builder()
                 .target("target")
                 .kind(BuildLogKind::Json)
-                .log("json")
+                .content("json")
                 .successful(false)
                 .build(),
             new_log("rejected", "log", false),

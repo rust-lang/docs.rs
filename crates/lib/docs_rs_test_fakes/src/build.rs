@@ -73,11 +73,11 @@ impl FakeBuild {
         {
             bail!("build log for default target has to be set via `s3_build_log`");
         }
-        for (target, (log, successful)) in &logs {
+        for (target, (content, successful)) in logs {
             let log = NewBuildLog::builder()
                 .target(target)
-                .log(log.as_str())
-                .successful(*successful)
+                .content(content)
+                .successful(successful)
                 .build();
             build.upload_log(&mut *conn, storage, log).await?;
         }
