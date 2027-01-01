@@ -20,7 +20,7 @@ use axum::{
 };
 use axum_extra::TypedHeader;
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
-use docs_rs_database::build::Build;
+use docs_rs_database::build::{Build, Finished};
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
 use docs_rs_headers::Origin;
 use docs_rs_registry_api::OwnerKind;

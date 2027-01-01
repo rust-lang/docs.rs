@@ -51,22 +51,40 @@ impl<E: BuildError> From<&E> for StoredError {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
-    pub error: Option<StoredError>,
+    error: Option<StoredError>,
     /// Historical builds may lack completion metadata.
-    pub finished_at: Option<Timestamp>,
-    pub rustc_version: Option<RustcVersion>,
-    pub docsrs_version: Option<String>,
-    pub memory_peak: Option<ByteSize>,
-    pub documentation_size: Option<ByteSize>,
+    finished_at: Option<Timestamp>,
+    rustc_version: Option<RustcVersion>,
+    docsrs_version: Option<String>,
+    memory_peak: Option<ByteSize>,
+    documentation_size: Option<ByteSize>,
     /// Old builds stored their output in the database, see [`Build::fetch_legacy_output`].
-    pub has_legacy_output: bool,
+    has_legacy_output: bool,
+}
+
+impl Finished {
+    pub fn rustc_version(&self) -> Option<&RustcVersion> {
+        self.rustc_version.as_ref()
+    }
+
+    pub fn docsrs_version(&self) -> Option<&str> {
+        self.docsrs_version.as_deref()
+    }
+
+    pub fn memory_peak(&self) -> Option<ByteSize> {
+        self.memory_peak
+    }
+
+    pub fn has_legacy_output(&self) -> bool {
+        self.has_legacy_output
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EarlyFailure {
     /// Historical early failures may lack a completion timestamp.
-    pub finished_at: Option<Timestamp>,
-    pub error: Option<StoredError>,
+    finished_at: Option<Timestamp>,
+    error: Option<StoredError>,
 }
 
 /// State of a build loaded from the database, only known at runtime.
@@ -237,27 +255,11 @@ impl Build {
         }
     }
 
-    fn finished(&self) -> Option<&Finished> {
+    pub fn finished(&self) -> Option<&Finished> {
         match &self.state {
             BuildState::Finished(state) => Some(state),
             BuildState::InProgress | BuildState::EarlyFailure(_) => None,
         }
-    }
-
-    pub fn rustc_version(&self) -> Option<&RustcVersion> {
-        self.finished()?.rustc_version.as_ref()
-    }
-
-    pub fn docsrs_version(&self) -> Option<&str> {
-        self.finished()?.docsrs_version.as_deref()
-    }
-
-    pub fn memory_peak(&self) -> Option<ByteSize> {
-        self.finished()?.memory_peak
-    }
-
-    pub fn has_legacy_output(&self) -> bool {
-        self.finished().is_some_and(|state| state.has_legacy_output)
     }
 
     pub fn finished_at(&self) -> Option<Timestamp> {
@@ -840,7 +842,7 @@ mod tests {
             detail.logs()?,
             [log(detail.id(), "target.txt", Some(false))]
         );
-        assert!(detail.has_legacy_output());
+        assert!(detail.finished().is_some_and(Finished::has_legacy_output));
         assert!(
             Build::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)
                 .await?

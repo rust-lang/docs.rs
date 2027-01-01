@@ -44,16 +44,16 @@
                                             {{- icon -}}
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-7-24"
-                                            {%- if let Some(rustc_version) = build.rustc_version() %} title="{{ rustc_version }}"{% endif -%}
+                                            {%- if let Some(rustc_version) = build.finished().and_then(Finished::rustc_version) %} title="{{ rustc_version }}"{% endif -%}
                                         >
-                                            {%- if let Some(rustc_version) = build.rustc_version() -%}
+                                            {%- if let Some(rustc_version) = build.finished().and_then(Finished::rustc_version) -%}
                                                 {{ rustc_version.release() }} ({{ rustc_version.date() }})
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-6-24">
-                                            {%- if let Some(docsrs_version) = build.docsrs_version() -%}
+                                            {%- if let Some(docsrs_version) = build.finished().and_then(Finished::docsrs_version) -%}
                                                 {{ docsrs_version }}
                                             {%- else -%}
                                                 &mdash;
@@ -74,7 +74,7 @@
                                             {%- endif -%}
                                         </div>
                                         <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">
-                                            {%- if let Some(memory_peak) = build.memory_peak() -%}
+                                            {%- if let Some(memory_peak) = build.finished().and_then(Finished::memory_peak) -%}
                                                 {{ crate::icons::IconMemory.render_solid(false, false, "") }}
                                                 {{ memory_peak.display().si() }}
                                             {%- else -%}

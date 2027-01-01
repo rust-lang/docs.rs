@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{Build, BuildLogKind};
+use docs_rs_database::build::{Build, BuildLogKind, Finished};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
@@ -82,7 +82,7 @@ pub(crate) async fn build_details_handler(
     .await?;
     let params = params.apply_metadata(&metadata);
 
-    let (output, current_filename) = if build.has_legacy_output() {
+    let (output, current_filename) = if build.finished().is_some_and(Finished::has_legacy_output) {
         // legacy case, for old builds the build log was stored in the database.
         let output = build
             .fetch_legacy_output(&mut conn)
