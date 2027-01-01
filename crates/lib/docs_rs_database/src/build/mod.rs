@@ -97,24 +97,28 @@ struct BuildRow {
 /// Without a `WHERE`, callers add their own.
 const SELECT_BUILDS: &str = r#"
     SELECT
-        b.id,
-        b.build_status,
-        b.build_started,
-        b.build_finished,
-        b.rustc_version,
-        b.docsrs_version,
-        b.memory_peak,
-        b.documentation_size,
-        b.errors,
-        b.error_kind,
-        b.output IS NOT NULL AS has_legacy_output,
+        builds.id,
+        builds.build_status,
+        builds.build_started,
+        builds.build_finished,
+        builds.rustc_version,
+        builds.docsrs_version,
+        builds.memory_peak,
+        builds.documentation_size,
+        builds.errors,
+        builds.error_kind,
+        builds.output IS NOT NULL AS has_legacy_output,
         (
-            SELECT array_agg(row(l.log_filename, l.success) ORDER BY l.log_filename)
-            FROM builds_logs l WHERE l.build_id = b.id
+            SELECT array_agg(
+                row(builds_logs.log_filename, builds_logs.success)
+                ORDER BY builds_logs.log_filename
+            )
+            FROM builds_logs
+            WHERE builds_logs.build_id = builds.id
         ) AS logs
-    FROM builds b
-    INNER JOIN releases r ON r.id = b.rid
-    INNER JOIN crates c ON c.id = r.crate_id
+    FROM builds
+    INNER JOIN releases ON releases.id = builds.rid
+    INNER JOIN crates ON crates.id = releases.crate_id
 "#;
 
 impl BuildRow {
@@ -162,7 +166,7 @@ impl Build {
     /// Open an existing attempt without creating a new one or changing its state.
     pub async fn open(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Self> {
         QueryBuilder::new(SELECT_BUILDS)
-            .push("WHERE b.id = ")
+            .push("WHERE builds.id = ")
             .push_bind(id)
             .build_query_as::<BuildRow>()
             .fetch_one(conn)
@@ -177,11 +181,11 @@ impl Build {
         version: &Version,
     ) -> Result<Vec<Self>> {
         QueryBuilder::new(SELECT_BUILDS)
-            .push("WHERE c.name = ")
+            .push("WHERE crates.name = ")
             .push_bind(name)
-            .push(" AND r.version = ")
+            .push(" AND releases.version = ")
             .push_bind(version)
-            .push(" ORDER BY b.id DESC")
+            .push(" ORDER BY builds.id DESC")
             .build_query_as::<BuildRow>()
             .fetch_all(conn)
             .await?
@@ -198,11 +202,11 @@ impl Build {
         id: BuildId,
     ) -> Result<Option<Self>> {
         QueryBuilder::new(SELECT_BUILDS)
-            .push("WHERE b.id = ")
+            .push("WHERE builds.id = ")
             .push_bind(id)
-            .push(" AND c.name = ")
+            .push(" AND crates.name = ")
             .push_bind(name)
-            .push(" AND r.version = ")
+            .push(" AND releases.version = ")
             .push_bind(version)
             .build_query_as::<BuildRow>()
             .fetch_optional(conn)
