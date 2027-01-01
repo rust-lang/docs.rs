@@ -364,18 +364,22 @@ impl Build<InProgress> {
         })
     }
 
-    /// Upload a log, then register it in the database. A repeated upload replaces
-    /// the earlier one.
+    /// Upload a log, then register it in the database. Each log can only be uploaded once.
     pub async fn upload_log(
         &mut self,
         conn: &mut sqlx::PgConnection,
         storage: &AsyncStorage,
         log: NewBuildLog,
     ) -> Result<()> {
-        let uploaded = log.upload(conn, storage, self.id).await?;
-        self.logs
-            .retain(|log| log.filename() != uploaded.filename());
-        self.logs.push(uploaded);
+        // check before the upload, which would overwrite the stored file
+        let filename = log.filename();
+
+        anyhow::ensure!(
+            !self.logs.iter().any(|log| log.filename() == filename),
+            "build log {filename} was already uploaded"
+        );
+
+        self.logs.push(log.upload(conn, storage, self.id).await?);
         self.logs.sort();
         Ok(())
     }

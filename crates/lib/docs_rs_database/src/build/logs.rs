@@ -44,7 +44,7 @@ pub struct NewBuildLog {
 }
 
 impl NewBuildLog {
-    fn filename(&self) -> String {
+    pub(super) fn filename(&self) -> String {
         build_log_filename(&self.target, self.kind)
     }
 
@@ -70,8 +70,7 @@ impl NewBuildLog {
 
         sqlx::query!(
             "INSERT INTO builds_logs(build_id, log_filename, success)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
+             VALUES ($1, $2, $3)",
             build_id.0,
             uploaded.filename,
             uploaded.successful,
@@ -374,7 +373,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn repeated_upload_replaces_log() -> Result<()> {
+    async fn repeated_upload_is_rejected() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
@@ -382,17 +381,21 @@ pub(super) mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
-        for (content, successful) in [("failed", false), ("succeeded", true)] {
+        build
+            .upload_log(&mut conn, &storage, new_log("target", "first", true))
+            .await?;
+        assert!(
             build
-                .upload_log(&mut conn, &storage, new_log("target", content, successful))
-                .await?;
-        }
+                .upload_log(&mut conn, &storage, new_log("target", "second", false))
+                .await
+                .is_err()
+        );
         let expected = [log(build.id(), "target.txt", Some(true))];
         assert_eq!(build.logs(), expected);
         assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         assert_eq!(
             build.logs()[0].fetch(&storage).await?.content,
-            &b"succeeded"[..]
+            &b"first"[..]
         );
         Ok(())
     }
