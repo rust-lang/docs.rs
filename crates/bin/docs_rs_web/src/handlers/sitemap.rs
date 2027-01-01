@@ -530,7 +530,12 @@ mod tests {
             .await?;
 
         let mut conn = env.async_conn().await?;
-        ReleaseBuildStatus::set_last_build_time(&mut conn, release_id, ts).await?;
+        ReleaseBuildStatus::get(&mut conn, release_id)
+            .await?
+            .unwrap()
+            .with_last_build_time(ts)
+            .save(&mut conn)
+            .await?;
 
         let content = sitemap(&web, "/-/sitemap/so/sitemap.xml").await?;
         assert!(content.contains("2022-08-28T00:00:00Z"));

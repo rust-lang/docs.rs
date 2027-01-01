@@ -88,19 +88,24 @@ impl ReleaseBuildStatus {
         })
     }
 
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_last_build_time(mut self, last_build_time: Timestamp) -> Self {
+        self.last_build_time = Some(last_build_time);
+        self
+    }
+
     /// Overwritten by the next [`Self::update`].
     #[cfg(any(test, feature = "testing"))]
-    pub async fn set_last_build_time(
-        conn: &mut sqlx::PgConnection,
-        release_id: ReleaseId,
-        last_build_time: Timestamp,
-    ) -> Result<()> {
+    pub async fn save(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
         use jiff_sqlx::ToSqlx as _;
 
         sqlx::query!(
-            "UPDATE release_build_status SET last_build_time = $2 WHERE rid = $1",
-            release_id as _,
-            last_build_time.to_sqlx(),
+            "UPDATE release_build_status
+             SET last_build_time = $2, build_status = $3
+             WHERE rid = $1",
+            self.release_id as _,
+            self.last_build_time.map(|time| time.to_sqlx()),
+            self.build_status as _,
         )
         .execute(&mut *conn)
         .await?;

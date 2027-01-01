@@ -261,8 +261,14 @@ mod tests {
         let older = timestamp(2020, 1, 1, 0, 0, 0);
         let newer = timestamp(2020, 1, 2, 0, 0, 0);
         let mut conn = env.async_conn().await?;
-        ReleaseBuildStatus::set_last_build_time(&mut conn, ids[0], newer).await?;
-        ReleaseBuildStatus::set_last_build_time(&mut conn, ids[1], older).await?;
+        for (release_id, time) in [(ids[0], newer), (ids[1], older)] {
+            ReleaseBuildStatus::get(&mut conn, release_id)
+                .await?
+                .unwrap()
+                .with_last_build_time(time)
+                .save(&mut conn)
+                .await?;
+        }
 
         run_queue_rebuilds(&env).await?;
 
@@ -314,8 +320,14 @@ mod tests {
         let older = timestamp(2020, 1, 1, 0, 0, 0);
         let newer = timestamp(2020, 1, 2, 0, 0, 0);
         let mut conn = env.async_conn().await?;
-        ReleaseBuildStatus::set_last_build_time(&mut conn, foo, older).await?;
-        ReleaseBuildStatus::set_last_build_time(&mut conn, bar, newer).await?;
+        for (release_id, time) in [(foo, older), (bar, newer)] {
+            ReleaseBuildStatus::get(&mut conn, release_id)
+                .await?
+                .unwrap()
+                .with_last_build_time(time)
+                .save(&mut conn)
+                .await?;
+        }
 
         // oldest build, but already queued for another reason
         env.build_queue()?
