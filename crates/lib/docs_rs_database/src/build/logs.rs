@@ -4,7 +4,7 @@ use docs_rs_types::BuildId;
 use futures_util::TryStreamExt as _;
 use std::cmp::Ordering;
 
-#[derive(Debug, Copy, Clone, Default)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub enum BuildLogKind {
     #[default]
     Html,
@@ -25,6 +25,20 @@ impl BuildLogKind {
 
 pub(super) fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
     format!("{target}{}.{}", kind.suffix(), kind.ext())
+}
+
+/// The reverse of [`build_log_filename`].
+fn parse_build_log_filename(filename: &str) -> Option<(&str, BuildLogKind)> {
+    // `Html` has an empty suffix that always matches, so it has to come last.
+    [BuildLogKind::Json, BuildLogKind::Html]
+        .into_iter()
+        .find_map(|kind| {
+            let target = filename
+                .strip_suffix(kind.ext())?
+                .strip_suffix('.')?
+                .strip_suffix(kind.suffix())?;
+            Some((target, kind))
+        })
 }
 
 fn build_log_storage_path(build_id: BuildId, filename: &str) -> String {
@@ -156,6 +170,16 @@ impl BuildLog {
         &self.filename
     }
 
+    /// `None` when the filename doesn't look like a build log.
+    pub fn target(&self) -> Option<&str> {
+        parse_build_log_filename(&self.filename).map(|(target, _)| target)
+    }
+
+    /// `None` when the filename doesn't look like a build log.
+    pub fn kind(&self) -> Option<BuildLogKind> {
+        parse_build_log_filename(&self.filename).map(|(_, kind)| kind)
+    }
+
     /// Unknown for older logs that have no registration record.
     pub fn successful(&self) -> Option<bool> {
         self.successful
@@ -201,6 +225,21 @@ pub(super) mod tests {
                 format!("build-logs/1/{expected}")
             );
         }
+    }
+
+    #[test]
+    fn target_and_kind_are_parsed_from_the_filename() {
+        for target in ["x86_64-unknown-linux-gnu", "thumbv8m.main-none-eabi"] {
+            for kind in [BuildLogKind::Html, BuildLogKind::Json] {
+                let log = log(BuildId(1), &build_log_filename(target, kind), None);
+                assert_eq!(log.target(), Some(target));
+                assert_eq!(log.kind(), Some(kind));
+            }
+        }
+
+        let other = log(BuildId(1), "something.html", None);
+        assert_eq!(other.target(), None);
+        assert_eq!(other.kind(), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

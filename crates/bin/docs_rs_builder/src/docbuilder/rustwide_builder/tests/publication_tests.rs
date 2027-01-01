@@ -184,7 +184,7 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
         build
             .logs()?
             .iter()
-            .filter(|log| log.filename().ends_with("_json.txt"))
+            .filter(|log| log.kind() == Some(BuildLogKind::Json))
             .count(),
         1
     );
@@ -270,7 +270,7 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
             build
                 .logs()?
                 .iter()
-                .filter(|log| log.filename().ends_with("_json.txt"))
+                .filter(|log| log.kind() == Some(BuildLogKind::Json))
                 .count(),
             1
         );
