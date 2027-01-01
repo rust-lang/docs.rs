@@ -5,26 +5,26 @@ use docs_rs_types::{ByteSize, ReleaseId, RustcVersion, Version};
 use jiff::civil::{Date, date};
 use std::collections::HashMap;
 
-/// A deferred build fixture, persisted through the typed database API.
+/// A build described before its release exists, `FakeRelease` creates it.
+pub enum FakeBuild {
+    InProgress,
+    Finished(Box<FinishedBuild>),
+}
+
 #[derive(bon::Builder)]
-#[builder(start_fn(vis = "pub(crate)"))]
-pub struct FakeBuild {
-    #[builder(field)]
-    lifecycle: Lifecycle,
+#[builder(
+    start_fn(vis = "pub(crate)"),
+    finish_fn(name = build_finished, vis = "")
+)]
+pub struct FinishedBuild {
+    /// log content & success by target, without the default target.
     #[builder(field)]
     other_build_logs: HashMap<String, (String, bool)>,
+    #[builder(field = Some(("It works!".into(), true)))]
+    s3_build_log: Option<(String, bool)>,
     /// `None` simulates a build row without rustc version / nightly date.
     #[builder(field = Some(fake_rustc_version(date(1970, 1, 1))))]
     rustc_version: Option<RustcVersion>,
-    #[builder(field = Some(33))]
-    documentation_file_count: Option<u64>,
-
-    #[builder(
-        required,
-        with = |build_log: impl Into<String>, successful: bool| Some((build_log.into(), successful)),
-        default = Some(("It works!".into(), true))
-    )]
-    s3_build_log: Option<(String, bool)>,
 
     #[builder(into)]
     db_build_log: Option<String>,
@@ -38,99 +38,114 @@ pub struct FakeBuild {
     #[builder(with = |error: impl docs_rs_types::BuildError| StoredError::from(&error))]
     error: Option<StoredError>,
 
-    #[builder(
-        required,
-        with=|size: impl Into<ByteSize>| Some(size.into()),
-        default = Some(ByteSize::b(23u64))
-    )]
-    memory_peak: Option<ByteSize>,
+    #[builder(into, default = ByteSize::b(23))]
+    memory_peak: ByteSize,
 
-    #[builder(
-        required,
-        with=Some,
-        default=Some(ByteSize::b(42u64))
-    )]
-    documentation_size: Option<ByteSize>,
+    #[builder(default = ByteSize::b(42))]
+    documentation_size: ByteSize,
 
-    /// new build logs: we have a record in the `builds_logs` table for each log, including a status
-    /// old build logs: people have to run `s3 ls` with prefix to know which build logs exist
-    #[builder(default = false)]
-    legacy_build_logs: bool,
+    #[builder(required, default = Some(33))]
+    documentation_file_count: Option<u64>,
 }
 
-use fake_build_builder::{IsComplete, IsUnset, SetS3BuildLog, State};
-
-#[derive(Default)]
-enum Lifecycle {
-    InProgress,
-    #[default]
-    Finished,
-    EarlyFailure,
-}
-
-#[bon::bon]
 impl FakeBuild {
-    pub fn finished() -> FakeBuildBuilder {
-        Self::builder()
+    pub fn finished() -> FinishedBuildBuilder {
+        FinishedBuild::builder()
     }
 
     pub fn in_progress() -> Self {
-        Self {
-            lifecycle: Lifecycle::InProgress,
-            ..Self::default()
-        }
+        Self::InProgress
     }
 
-    #[builder(finish_fn = build)]
-    pub fn early_error(
-        #[builder(with = |error: impl docs_rs_types::BuildError| StoredError::from(&error))]
-        error: Option<StoredError>,
-    ) -> Self {
-        Self {
-            lifecycle: Lifecycle::EarlyFailure,
-            error,
-            ..Self::default()
-        }
-    }
-}
+    pub(crate) async fn create(
+        self,
+        conn: &mut sqlx::PgConnection,
+        storage: &AsyncStorage,
+        release_id: ReleaseId,
+        default_target: &str,
+    ) -> Result<()> {
+        let mut build = Build::start(release_id).save(conn).await?;
+        let Self::Finished(fake) = self else {
+            return Ok(());
+        };
+        let build_id = build.id();
 
-impl<S: fake_build_early_error_builder::State> FakeBuildEarlyErrorBuilder<S> {
-    pub async fn create(self, conn: &mut sqlx::PgConnection, release_id: ReleaseId) -> Result<Build>
-    where
-        S: fake_build_early_error_builder::IsComplete,
-    {
-        let fixture = self.build();
-        let build = Build::start(release_id).save(conn).await?;
-        let build = build
-            .fail_early()
-            .maybe_error(fixture.error)
+        let mut logs = fake.other_build_logs;
+        if let Some(log) = fake.s3_build_log
+            && logs.insert(default_target.to_owned(), log).is_some()
+        {
+            bail!("build log for default target has to be set via `s3_build_log`");
+        }
+        for (target, (log, successful)) in &logs {
+            let log = NewBuildLog::builder()
+                .target(target)
+                .log(log.as_str())
+                .successful(*successful)
+                .build();
+            build.upload_log(&mut *conn, storage, log).await?;
+        }
+
+        build
+            .finish()
+            .rustc_version(
+                &fake
+                    .rustc_version
+                    .clone()
+                    .unwrap_or_else(|| fake_rustc_version(date(1970, 1, 1))),
+            )
+            .docsrs_version(&fake.docsrs_version)
+            .successful(fake.successful)
+            .documentation_size(fake.documentation_size)
+            .maybe_documentation_file_count(fake.documentation_file_count)
+            .memory_peak(fake.memory_peak)
+            .maybe_error(fake.error)
             .save(conn)
             .await?;
-        Build::open(conn, build.id()).await
+
+        // Historical rows, which can't be created through `Build`.
+        if let Some(db_build_log) = fake.db_build_log {
+            sqlx::query!(
+                "UPDATE builds SET output = $2 WHERE id = $1",
+                build_id.0,
+                db_build_log
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        if fake.rustc_version.is_none() {
+            sqlx::query!(
+                "UPDATE builds SET rustc_version = NULL, rustc_nightly_date = NULL WHERE id = $1",
+                build_id.0
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        Ok(())
     }
 }
 
-impl<S: State> FakeBuildBuilder<S> {
-    pub fn no_s3_build_log(self) -> FakeBuildBuilder<SetS3BuildLog<S>>
+impl Default for FakeBuild {
+    fn default() -> Self {
+        Self::finished().build()
+    }
+}
+
+impl<S: finished_build_builder::State> FinishedBuildBuilder<S> {
+    pub fn build(self) -> FakeBuild
     where
-        S::S3BuildLog: IsUnset,
+        S: finished_build_builder::IsComplete,
     {
-        self.maybe_s3_build_log(None::<(String, bool)>)
+        FakeBuild::Finished(Box::new(self.build_finished()))
     }
 
-    pub fn rustc_version_date(mut self, year: i16, month: i8, day: i8) -> Self {
-        self.rustc_version = Some(fake_rustc_version(date(year, month, day)));
+    pub fn s3_build_log(mut self, build_log: impl Into<String>, successful: bool) -> Self {
+        self.s3_build_log = Some((build_log.into(), successful));
         self
     }
 
-    /// Store the build without `rustc_version` & `rustc_nightly_date`.
-    pub fn without_rustc_version(mut self) -> Self {
-        self.rustc_version = None;
-        self
-    }
-
-    pub fn documentation_file_count(mut self, documentation_file_count: Option<u64>) -> Self {
-        self.documentation_file_count = documentation_file_count;
+    pub fn no_s3_build_log(mut self) -> Self {
+        self.s3_build_log = None;
         self
     }
 
@@ -145,135 +160,15 @@ impl<S: State> FakeBuildBuilder<S> {
         self
     }
 
-    pub async fn create(
-        self,
-        conn: &mut sqlx::PgConnection,
-        storage: &AsyncStorage,
-        release_id: ReleaseId,
-        default_target: &str,
-    ) -> Result<Build>
-    where
-        S: IsComplete,
-    {
-        self.build()
-            .create(conn, storage, release_id, default_target)
-            .await
+    pub fn rustc_version_date(mut self, year: i16, month: i8, day: i8) -> Self {
+        self.rustc_version = Some(fake_rustc_version(date(year, month, day)));
+        self
     }
-}
 
-impl Default for FakeBuild {
-    fn default() -> Self {
-        Self::builder().build()
-    }
-}
-
-impl FakeBuild {
-    pub async fn create(
-        &self,
-        conn: &mut sqlx::PgConnection,
-        storage: &AsyncStorage,
-        release_id: ReleaseId,
-        default_target: &str,
-    ) -> Result<Build> {
-        let mut build = Build::start(release_id).save(conn).await?;
-        let build_id = build.id();
-        match self.lifecycle {
-            Lifecycle::InProgress => return Build::open(conn, build_id).await,
-            Lifecycle::EarlyFailure => {
-                build
-                    .fail_early()
-                    .maybe_error(self.error.clone())
-                    .save(conn)
-                    .await?;
-                return Build::open(conn, build_id).await;
-            }
-            Lifecycle::Finished => {}
-        }
-        if let Some(db_build_log) = self.db_build_log.as_deref() {
-            sqlx::query!(
-                "UPDATE builds SET output = $2 WHERE id = $1",
-                build_id.0,
-                db_build_log
-            )
-            .execute(&mut *conn)
-            .await?;
-        }
-
-        let prefix = format!("build-logs/{build_id}/");
-
-        if let Some((s3_build_log, successful)) = &self.s3_build_log {
-            if self.legacy_build_logs {
-                storage
-                    .store_one(
-                        format!("{prefix}{default_target}.txt"),
-                        s3_build_log.clone(),
-                    )
-                    .await?;
-            } else {
-                build
-                    .upload_log(
-                        &mut *conn,
-                        storage,
-                        NewBuildLog::builder()
-                            .target(default_target)
-                            .log(s3_build_log.as_str())
-                            .successful(*successful)
-                            .build(),
-                    )
-                    .await?;
-            }
-        }
-
-        for (target, (log, successful)) in &self.other_build_logs {
-            if target == default_target {
-                bail!("build log for default target has to be set via `s3_build_log`");
-            }
-            if self.legacy_build_logs {
-                storage
-                    .store_one(format!("{prefix}{target}.txt"), log.clone())
-                    .await?;
-            } else {
-                build
-                    .upload_log(
-                        &mut *conn,
-                        storage,
-                        NewBuildLog::builder()
-                            .target(target)
-                            .log(log.as_str())
-                            .successful(*successful)
-                            .build(),
-                    )
-                    .await?;
-            }
-        }
-
-        let rustc_version = self
-            .rustc_version
-            .clone()
-            .unwrap_or_else(|| fake_rustc_version(date(1970, 1, 1)));
-
-        build
-            .finish()
-            .rustc_version(&rustc_version)
-            .docsrs_version(&self.docsrs_version)
-            .successful(self.successful)
-            .maybe_documentation_size(self.documentation_size)
-            .maybe_documentation_file_count(self.documentation_file_count)
-            .maybe_memory_peak(self.memory_peak)
-            .maybe_error(self.error.clone())
-            .save(conn)
-            .await?;
-
-        if self.rustc_version.is_none() {
-            sqlx::query!(
-                "UPDATE builds SET rustc_version = NULL, rustc_nightly_date = NULL WHERE id = $1",
-                build_id.0
-            )
-            .execute(&mut *conn)
-            .await?;
-        }
-
-        Build::open(conn, build_id).await
+    /// Store the build without `rustc_version` & `rustc_nightly_date`.
+    pub fn without_rustc_version(mut self) -> Self {
+        self.rustc_version = None;
+        self
     }
 }
 
@@ -297,126 +192,28 @@ mod tests {
     };
     use docs_rs_opentelemetry::testing::TestMetrics;
     use docs_rs_storage::{StorageKind, testing::TestStorage};
-    use docs_rs_types::{
-        BuildStatus, SimpleBuildError,
-        testing::{FOO, V0_1},
-    };
+    use docs_rs_types::testing::{FOO, V0_1};
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn fake_build_lifecycle_fields() -> Result<()> {
+    async fn fake_builds_are_created_in_their_state() -> Result<()> {
         let metrics = TestMetrics::new();
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &FOO).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        for (index, build) in [
-            FakeBuild::finished().build(),
-            FakeBuild::finished()
-                .successful(false)
-                .error(SimpleBuildError("finished error".into()))
-                .build(),
-            FakeBuild::early_error()
-                .error(SimpleBuildError("early error".into()))
-                .build(),
-            FakeBuild::early_error().build(),
-            FakeBuild::in_progress(),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let build = build
-                .create(&mut conn, &storage, release_id, "x86_64-unknown-linux-gnu")
+
+        for fake in [FakeBuild::default(), FakeBuild::in_progress()] {
+            fake.create(&mut conn, &storage, release_id, "x86_64-unknown-linux-gnu")
                 .await?;
-            assert!(match index {
-                0 | 1 => matches!(build.state(), BuildState::Finished(_)),
-                2 | 3 => matches!(build.state(), BuildState::EarlyFailure(_)),
-                4 => matches!(build.state(), BuildState::InProgress),
-                _ => unreachable!(),
-            });
         }
-        let rows = sqlx::query_as::<
-            _,
-            (
-                BuildStatus,
-                bool,
-                bool,
-                bool,
-                bool,
-                bool,
-                bool,
-                Option<String>,
-                Option<String>,
-            ),
-        >(
-            "SELECT build_status, build_started IS NOT NULL, build_finished IS NOT NULL,
-                    rustc_version IS NOT NULL, docsrs_version IS NOT NULL,
-                    memory_peak IS NOT NULL, documentation_size IS NOT NULL, errors, error_kind
-             FROM builds WHERE rid = $1 ORDER BY id",
-        )
-        .bind(release_id)
-        .fetch_all(&mut *conn)
-        .await?;
-        assert_eq!(
-            rows,
-            vec![
-                (
-                    BuildStatus::Success,
-                    true,
-                    true,
-                    true,
-                    true,
-                    true,
-                    true,
-                    None,
-                    None
-                ),
-                (
-                    BuildStatus::Failure,
-                    true,
-                    true,
-                    true,
-                    true,
-                    true,
-                    true,
-                    Some("build error: finished error".into()),
-                    Some("SimpleBuildError".into())
-                ),
-                (
-                    BuildStatus::Failure,
-                    true,
-                    true,
-                    false,
-                    false,
-                    false,
-                    false,
-                    Some("build error: early error".into()),
-                    Some("SimpleBuildError".into())
-                ),
-                (
-                    BuildStatus::Failure,
-                    true,
-                    true,
-                    false,
-                    false,
-                    false,
-                    false,
-                    None,
-                    None
-                ),
-                (
-                    BuildStatus::InProgress,
-                    true,
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    None,
-                    None
-                ),
-            ]
-        );
+
+        // newest first
+        let builds = Build::for_release(&mut conn, &FOO, &V0_1).await?;
+        assert_eq!(builds.len(), 2);
+        assert!(matches!(builds[0].state(), BuildState::InProgress));
+        assert!(matches!(builds[1].state(), BuildState::Finished(_)));
+        assert_eq!(builds[1].logs().len(), 1);
         Ok(())
     }
 }
