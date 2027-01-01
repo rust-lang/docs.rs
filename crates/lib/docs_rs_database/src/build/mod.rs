@@ -356,7 +356,6 @@ impl Build<InProgress> {
         build_server: Option<&str>,
     ) -> Result<Self> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
-        let conn = &mut *transaction;
         let hostname = hostname::get()?;
 
         sqlx::query!(
@@ -371,7 +370,7 @@ impl Build<InProgress> {
             "build aborted: builder process restarted before completion",
             release_id as _,
         )
-        .execute(&mut *conn)
+        .execute(&mut *transaction)
         .await?;
 
         let row = sqlx::query!(
@@ -382,10 +381,10 @@ impl Build<InProgress> {
             BuildStatus::InProgress as BuildStatus,
             build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
         )
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *transaction)
         .await?;
 
-        update_build_status(conn, release_id).await?;
+        update_build_status(&mut transaction, release_id).await?;
 
         transaction.commit().await?;
         Ok(Self {
@@ -468,7 +467,6 @@ impl Build<InProgress> {
         } else {
             BuildStatus::Failure
         };
-        let conn = &mut *transaction;
         debug!("updating build after finishing");
         let documentation_file_count = documentation_file_count
             .map(i64::try_from)
@@ -504,10 +502,10 @@ impl Build<InProgress> {
             self.id as _,
             documentation_file_count,
         )
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *transaction)
         .await?;
 
-        update_build_status(conn, row.rid).await?;
+        update_build_status(&mut transaction, row.rid).await?;
 
         transaction.commit().await?;
         Ok(Build {
@@ -536,7 +534,6 @@ impl Build<InProgress> {
     ) -> Result<Build<EarlyFailure>> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
         self.lock_in_progress(&mut transaction).await?;
-        let conn = &mut *transaction;
         debug!("updating build with error");
         let row = sqlx::query!(
             r#"UPDATE builds
@@ -552,10 +549,10 @@ impl Build<InProgress> {
             error.as_ref().and_then(|err| err.kind.as_deref()),
             self.id.0,
         )
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *transaction)
         .await?;
 
-        update_build_status(conn, row.rid).await?;
+        update_build_status(&mut transaction, row.rid).await?;
 
         transaction.commit().await?;
         Ok(Build {
