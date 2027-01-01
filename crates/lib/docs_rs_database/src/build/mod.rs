@@ -22,7 +22,7 @@ use tracing::debug;
 #[derive(Debug)]
 pub struct InProgress;
 
-/// Why a build failed, as stored in the database.
+/// Message and kind of a [`BuildError`], as stored in the database.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredError {
     pub message: String,
@@ -30,11 +30,11 @@ pub struct StoredError {
     pub kind: Option<String>,
 }
 
-impl From<CompletionError> for StoredError {
-    fn from(error: CompletionError) -> Self {
+impl<E: BuildError> From<&E> for StoredError {
+    fn from(error: &E) -> Self {
         Self {
-            message: error.message,
-            kind: Some(error.kind.to_owned()),
+            message: error.to_string(),
+            kind: Some(error.kind().to_owned()),
         }
     }
 }
@@ -55,29 +55,6 @@ pub struct EarlyFailure {
     /// Historical early failures may lack a completion timestamp.
     pub finished_at: Option<Timestamp>,
     pub error: Option<StoredError>,
-}
-
-/// Error text and classification captured when configuring a transition.
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub struct CompletionError {
-    message: String,
-    kind: &'static str,
-}
-
-impl CompletionError {
-    pub fn new(error: &impl BuildError) -> Self {
-        Self {
-            message: error.to_string(),
-            kind: error.kind(),
-        }
-    }
-}
-
-impl BuildError for CompletionError {
-    fn kind(&self) -> &'static str {
-        self.kind
-    }
 }
 
 /// State of a build loaded from the database, only known at runtime.
@@ -482,11 +459,7 @@ impl Build<InProgress> {
         documentation_size: Option<ByteSize>,
         documentation_file_count: Option<u64>,
         memory_peak: Option<ByteSize>,
-        #[builder(with = |error: &impl BuildError| CompletionError {
-            message: error.to_string(),
-            kind: error.kind(),
-        })]
-        error: Option<CompletionError>,
+        #[builder(into)] error: Option<StoredError>,
     ) -> Result<Build<Finished>> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
         self.lock_in_progress(&mut transaction).await?;
@@ -523,10 +496,10 @@ impl Build<InProgress> {
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
-            error.as_ref().map(|err| err.to_string()),
+            error.as_ref().map(|err| err.message.as_str()),
             documentation_size as _,
             rustc_version.date().to_sqlx(),
-            error.as_ref().map(|err| err.kind()),
+            error.as_ref().and_then(|err| err.kind.as_deref()),
             memory_peak as _,
             self.id as _,
             documentation_file_count,
@@ -544,7 +517,7 @@ impl Build<InProgress> {
             logs: self.logs,
             has_legacy_output: self.has_legacy_output,
             state: Finished {
-                error: error.map(Into::into),
+                error,
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
                 rustc_version: Some(rustc_version.clone()),
                 docsrs_version: Some(docsrs_version.to_owned()),
@@ -559,11 +532,7 @@ impl Build<InProgress> {
     pub async fn fail_early(
         self,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
-        #[builder(with = |error: &impl BuildError| CompletionError {
-            message: error.to_string(),
-            kind: error.kind(),
-        })]
-        error: Option<CompletionError>,
+        #[builder(into)] error: Option<StoredError>,
     ) -> Result<Build<EarlyFailure>> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
         self.lock_in_progress(&mut transaction).await?;
@@ -579,8 +548,8 @@ impl Build<InProgress> {
          WHERE id = $4
          RETURNING rid as "rid: ReleaseId", build_finished"#,
             BuildStatus::Failure as BuildStatus,
-            error.as_ref().map(|err| err.to_string()),
-            error.as_ref().map(|err| err.kind()),
+            error.as_ref().map(|err| err.message.as_str()),
+            error.as_ref().and_then(|err| err.kind.as_deref()),
             self.id.0,
         )
         .fetch_one(&mut *conn)
@@ -597,7 +566,7 @@ impl Build<InProgress> {
             has_legacy_output: self.has_legacy_output,
             state: EarlyFailure {
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
-                error: error.map(Into::into),
+                error,
             },
         })
     }

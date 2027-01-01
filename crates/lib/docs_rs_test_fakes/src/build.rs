@@ -1,6 +1,5 @@
-use crate::errored_build::StoredBuildError;
 use anyhow::{Result, bail};
-use docs_rs_database::build::{Build, NewBuildLog};
+use docs_rs_database::build::{Build, NewBuildLog, StoredError};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{ByteSize, ReleaseId, RustcVersion, Version};
 use jiff::civil::{Date, date};
@@ -36,8 +35,8 @@ pub struct FakeBuild {
     #[builder(default = true)]
     successful: bool,
 
-    #[builder(with = |error: impl docs_rs_types::BuildError| StoredBuildError::new(error))]
-    error: Option<StoredBuildError>,
+    #[builder(with = |error: impl docs_rs_types::BuildError| StoredError::from(&error))]
+    error: Option<StoredError>,
 
     #[builder(
         required,
@@ -84,8 +83,8 @@ impl FakeBuild {
 
     #[builder(finish_fn = build)]
     pub fn early_error(
-        #[builder(with = |error: impl docs_rs_types::BuildError| StoredBuildError::new(error))]
-        error: Option<StoredBuildError>,
+        #[builder(with = |error: impl docs_rs_types::BuildError| StoredError::from(&error))]
+        error: Option<StoredError>,
     ) -> Self {
         Self {
             lifecycle: Lifecycle::EarlyFailure,
@@ -104,7 +103,7 @@ impl<S: fake_build_early_error_builder::State> FakeBuildEarlyErrorBuilder<S> {
         let build = Build::start(conn, release_id, None).await?;
         let build = build
             .fail_early()
-            .maybe_error(fixture.error.as_ref())
+            .maybe_error(fixture.error)
             .save(conn)
             .await?;
         Build::open(conn, build.id()).await
@@ -183,7 +182,7 @@ impl FakeBuild {
             Lifecycle::EarlyFailure => {
                 build
                     .fail_early()
-                    .maybe_error(self.error.as_ref())
+                    .maybe_error(self.error.clone())
                     .save(conn)
                     .await?;
                 return Build::open(conn, build_id).await;
@@ -261,7 +260,7 @@ impl FakeBuild {
             .maybe_documentation_size(self.documentation_size)
             .maybe_documentation_file_count(self.documentation_file_count)
             .maybe_memory_peak(self.memory_peak)
-            .maybe_error(self.error.as_ref())
+            .maybe_error(self.error.clone())
             .save(conn)
             .await?;
 

@@ -7,7 +7,7 @@ use docs_rs_cargo_metadata::MetadataPackage;
 use docs_rs_context::Context;
 use docs_rs_database::{
     Pool,
-    build::{Build, BuildLogKind, CompletionError, Finished, InProgress, NewBuildLog},
+    build::{Build, BuildLogKind, Finished, InProgress, NewBuildLog, StoredError},
     build_servers::BuildServerReport,
     releases::{
         add_doc_coverage, finish_release, initialize_crate, initialize_release,
@@ -462,7 +462,7 @@ impl RustwideBuilder {
             .documentation()
             .as_inner()
             .err()
-            .map(CompletionError::new);
+            .map(StoredError::from);
         let mut documentation_stats = None;
         let result = (|| -> Result<bool> {
             let local_storage = tempfile::tempdir_in(&self.config.temp_dir)?;
@@ -650,7 +650,7 @@ impl RustwideBuilder {
             Err(err) => (
                 false,
                 true,
-                Some(CompletionError::new(&RustwideBuildError::Other(err))),
+                Some(StoredError::from(&RustwideBuildError::Other(err))),
             ),
         };
         let finished = self.runtime.block_on(async {
@@ -663,7 +663,7 @@ impl RustwideBuilder {
                 .maybe_documentation_size(documentation_stats.as_ref().map(|s| s.original_size))
                 .maybe_documentation_file_count(documentation_stats.as_ref().map(|s| s.file_count))
                 .maybe_memory_peak(memory_peak)
-                .maybe_error(error.as_ref())
+                .maybe_error(error)
                 .save(&mut conn)
                 .await
         })?;
