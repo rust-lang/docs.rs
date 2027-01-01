@@ -240,10 +240,9 @@ mod tests {
         super::{logs::tests::log, tests::*, *},
         *,
     };
-    use crate::releases::{initialize_crate, initialize_release};
     use docs_rs_types::{
         SimpleBuildError,
-        testing::{KRATE, V0_1, V1},
+        testing::{KRATE, V0_1},
     };
     use jiff::civil::date;
 
