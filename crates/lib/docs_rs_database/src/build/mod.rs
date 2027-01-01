@@ -167,7 +167,7 @@ impl Build {
         sqlx::query_as::<_, BuildRow>(READ_BUILDS)
             .bind(None::<&str>)
             .bind(None::<&str>)
-            .bind(id.0)
+            .bind(id)
             .fetch_one(conn)
             .await?
             .into_build()
@@ -200,7 +200,7 @@ impl Build {
         sqlx::query_as::<_, BuildRow>(READ_BUILDS)
             .bind(name.to_string())
             .bind(version.to_string())
-            .bind(id.0)
+            .bind(id)
             .fetch_optional(conn)
             .await?
             .map(BuildRow::into_build)
@@ -290,7 +290,7 @@ impl<State> Build<State> {
         conn: &mut sqlx::PgConnection,
     ) -> Result<Option<String>> {
         Ok(
-            sqlx::query_scalar!("SELECT output FROM builds WHERE id = $1", self.id.0)
+            sqlx::query_scalar!("SELECT output FROM builds WHERE id = $1", self.id as _)
                 .fetch_optional(conn)
                 .await?
                 .flatten(),
@@ -344,7 +344,7 @@ impl Build<InProgress> {
             r#"INSERT INTO builds(rid, build_status, build_server, build_started)
                VALUES ($1, $2, $3, NOW())
                RETURNING id as "id: BuildId", build_started"#,
-            release_id.0,
+            release_id as _,
             BuildStatus::InProgress as BuildStatus,
             build_server,
         )
@@ -424,22 +424,22 @@ impl Build<InProgress> {
 
         let row = sqlx::query!(
             r#"UPDATE builds
-         SET
-             rustc_version = $1,
-             docsrs_version = $2,
-             build_status = $3,
-             errors = $4,
-             documentation_size = $5,
-             documentation_file_count = $10,
-             rustc_nightly_date = $6,
-             build_finished = NOW(),
-             error_kind = $7,
-             memory_peak = $8
-         WHERE
-            id = $9
-         RETURNING
-            rid as "rid: ReleaseId",
-            build_finished"#,
+               SET
+                   rustc_version = $1,
+                   docsrs_version = $2,
+                   build_status = $3,
+                   errors = $4,
+                   documentation_size = $5,
+                   documentation_file_count = $10,
+                   rustc_nightly_date = $6,
+                   build_finished = NOW(),
+                   error_kind = $7,
+                   memory_peak = $8
+               WHERE
+                  id = $9
+               RETURNING
+                  rid as "rid: ReleaseId",
+                  build_finished"#,
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
@@ -457,6 +457,7 @@ impl Build<InProgress> {
         update_build_status(&mut transaction, row.rid).await?;
 
         transaction.commit().await?;
+
         Ok(Build {
             id: self.id,
             status,
@@ -464,7 +465,7 @@ impl Build<InProgress> {
             logs: self.logs,
             state: Finished {
                 error,
-                finished_at: row.build_finished.map(|ts| ts.to_jiff()),
+                finished_at: Some(row.build_finished.expect("we just filled it").to_jiff()),
                 rustc_version: Some(rustc_version.clone()),
                 docsrs_version: Some(docsrs_version.to_owned()),
                 memory_peak,
@@ -481,21 +482,22 @@ impl Build<InProgress> {
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
         #[builder(into)] error: Option<StoredError>,
     ) -> Result<Build<EarlyFailure>> {
-        let mut transaction = sqlx::Connection::begin(conn).await?;
+        let mut transaction = conn.begin().await?;
+
         debug!("updating build with error");
         let row = sqlx::query!(
             r#"UPDATE builds
-         SET
-             build_status = $1,
-             errors = $2,
-             error_kind = $3,
-             build_finished = NOW()
-         WHERE id = $4
-         RETURNING rid as "rid: ReleaseId", build_finished"#,
+               SET
+                   build_status = $1,
+                   errors = $2,
+                   error_kind = $3,
+                   build_finished = NOW()
+               WHERE id = $4
+               RETURNING rid as "rid: ReleaseId", build_finished"#,
             BuildStatus::Failure as BuildStatus,
             error.as_ref().map(|err| err.message.as_str()),
             error.as_ref().and_then(|err| err.kind.as_deref()),
-            self.id.0,
+            self.id as _,
         )
         .fetch_one(&mut *transaction)
         .await?;
@@ -503,13 +505,14 @@ impl Build<InProgress> {
         update_build_status(&mut transaction, row.rid).await?;
 
         transaction.commit().await?;
+
         Ok(Build {
             id: self.id,
             status: BuildStatus::Failure,
             started_at: self.started_at,
             logs: self.logs,
             state: EarlyFailure {
-                finished_at: row.build_finished.map(|ts| ts.to_jiff()),
+                finished_at: Some(row.build_finished.expect("we just set it").to_jiff()),
                 error,
             },
         })
