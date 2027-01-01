@@ -110,14 +110,17 @@ impl PartialOrd for BuildLog {
 
 impl BuildLog {
     pub(super) fn from_rows(build_id: BuildId, rows: LogRows) -> Vec<Self> {
-        rows.unwrap_or_default()
+        let mut logs: Vec<_> = rows
+            .unwrap_or_default()
             .into_iter()
             .map(|(filename, successful)| Self {
                 build_id,
                 filename,
                 successful,
             })
-            .collect()
+            .collect();
+        logs.sort();
+        logs
     }
 
     /// Find the logs of older builds, which aren't registered in the database.
@@ -126,7 +129,7 @@ impl BuildLog {
         build_id: BuildId,
     ) -> Result<Vec<Self>> {
         let prefix = build_log_storage_path(build_id, "");
-        storage
+        let mut logs: Vec<_> = storage
             .list_prefix(&prefix)
             .await
             .map_ok(|path| Self {
@@ -138,7 +141,9 @@ impl BuildLog {
                 successful: None,
             })
             .try_collect()
-            .await
+            .await?;
+        logs.sort();
+        Ok(logs)
     }
 
     pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
