@@ -211,14 +211,14 @@ impl FakeBuild {
                     .await?;
             } else {
                 build
-                    .upload_logs(
+                    .upload_log(
                         &mut *conn,
                         storage,
-                        [NewBuildLog::builder()
+                        NewBuildLog::builder()
                             .target(default_target)
                             .log(s3_build_log.as_str())
                             .successful(*successful)
-                            .build()],
+                            .build(),
                     )
                     .await?;
             }
@@ -234,14 +234,14 @@ impl FakeBuild {
                     .await?;
             } else {
                 build
-                    .upload_logs(
+                    .upload_log(
                         &mut *conn,
                         storage,
-                        [NewBuildLog::builder()
+                        NewBuildLog::builder()
                             .target(target)
                             .log(log.as_str())
                             .successful(*successful)
-                            .build()],
+                            .build(),
                     )
                     .await?;
             }

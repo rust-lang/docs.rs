@@ -1,5 +1,4 @@
 use docs_rs_types::BuildId;
-use futures_util::{StreamExt as _, stream};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub enum BuildLogKind {
@@ -28,13 +27,7 @@ pub(super) fn build_log_storage_path(build_id: BuildId, filename: &str) -> Strin
     format!("build-logs/{build_id}/{filename}")
 }
 
-pub(super) async fn collect_log_uploads<F: std::future::Future>(
-    uploads: impl IntoIterator<Item = F>,
-) -> Vec<F::Output> {
-    stream::iter(uploads).buffer_unordered(8).collect().await
-}
-
-/// A target log to upload and register as part of a batch.
+/// A target log to upload and register.
 #[derive(bon::Builder)]
 pub struct NewBuildLog {
     #[builder(into)]
@@ -107,48 +100,6 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn log_uploads_run_concurrently_with_a_limit_of_eight() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let active = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        let uploads = (0..17)
-            .map(|index| {
-                let (active, peak, gate, started) =
-                    (active.clone(), peak.clone(), gate.clone(), started.clone());
-                async move {
-                    let count = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    peak.fetch_max(count, Ordering::SeqCst);
-                    started.send(index).unwrap();
-                    gate.acquire().await.unwrap().forget();
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    index
-                }
-            })
-            .collect::<Vec<_>>();
-        let task = tokio::spawn(collect_log_uploads(uploads));
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            for _ in 0..8 {
-                starts.recv().await.unwrap();
-            }
-            assert!(starts.try_recv().is_err());
-            assert_eq!(active.load(Ordering::SeqCst), 8);
-            gate.add_permits(17);
-            let mut results = task.await.unwrap();
-            results.sort_unstable();
-            assert_eq!(results, (0..17).collect::<Vec<_>>());
-            assert_eq!(peak.load(Ordering::SeqCst), 8);
-            assert_eq!(active.load(Ordering::SeqCst), 0);
-        })
-        .await
-        .expect("uploads must make progress concurrently");
-    }
-
     #[test]
     fn published_log_filenames_match_default_and_json_formats() {
         let target = "x86_64-unknown-linux-gnu";
@@ -203,7 +154,7 @@ pub(super) mod tests {
         sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
         sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
         let error = build
-            .upload_logs(&mut conn, &storage, [new_log("target", "log", true)])
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("injected registration failure"));
@@ -270,7 +221,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn successful_uploads_are_registered_when_others_fail() -> Result<()> {
+    async fn logs_before_a_failed_upload_stay_registered() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
@@ -280,7 +231,6 @@ pub(super) mod tests {
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let mut build = Build::start(&mut conn, release_id, None).await?;
         let logs = [
-            new_log("rejected", "log", false),
             new_log("target", "html", true),
             NewBuildLog::builder()
                 .target("target")
@@ -288,6 +238,7 @@ pub(super) mod tests {
                 .log("json")
                 .successful(false)
                 .build(),
+            new_log("rejected", "log", false),
         ];
         assert!(build.upload_logs(&mut conn, &storage, logs).await.is_err());
         let expected = [
@@ -318,7 +269,7 @@ pub(super) mod tests {
         let mut build = Build::start(&mut conn, release_id, None).await?;
         let expected = [log("target.txt", Some(true))];
         build
-            .upload_logs(&mut conn, &storage, [new_log("target", "log", true)])
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = finish(build, &mut conn).await?;
         assert_eq!(build.logs(), expected);
@@ -326,7 +277,7 @@ pub(super) mod tests {
 
         let mut build = Build::start(&mut conn, release_id, None).await?;
         build
-            .upload_logs(&mut conn, &storage, [new_log("target", "log", true)])
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = build.fail_early().save(&mut conn).await?;
         assert_eq!(build.logs(), expected);
@@ -347,11 +298,7 @@ pub(super) mod tests {
         let mut build = Build::start(&mut conn, release_id, None).await?;
         for (content, successful) in [("failed", false), ("succeeded", true)] {
             build
-                .upload_logs(
-                    &mut conn,
-                    &storage,
-                    [new_log("target", content, successful)],
-                )
+                .upload_log(&mut conn, &storage, new_log("target", content, successful))
                 .await?;
         }
         let expected = [log("target.txt", Some(true))];

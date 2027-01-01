@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO builds_logs(build_id, log_filename, success)\n             VALUES ($1, $2, $3)\n             ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8e0b50c8eac9203c981e206fc3278b46526f8cc11efe5da31956997322ef4061"
+}
