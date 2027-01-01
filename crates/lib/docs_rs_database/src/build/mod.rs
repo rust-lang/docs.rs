@@ -173,7 +173,7 @@ impl<State> Build<State> {
 mod tests {
     use super::{logs::tests::log, *};
     use anyhow::Result;
-    use jiff::SignedDuration;
+    use test_case::test_case;
 
     pub(super) const RUSTC_VERSION: &str = "rustc 1.84.0-nightly (e7c0d2750 2024-10-15)";
 
@@ -181,25 +181,32 @@ mod tests {
         Timestamp::from_second(second).unwrap()
     }
 
-    fn snapshot(status: BuildStatus, state: BuildState) -> Build {
+    fn build(status: BuildStatus, started_at: Option<i64>, state: BuildState) -> Build {
         Build {
             id: BuildId(1),
             status,
-            started_at: Some(seconds(1_000)),
+            started_at: started_at.map(seconds),
             logs: Vec::new(),
             state,
         }
     }
 
-    fn finished_state() -> Finished {
-        Finished {
+    fn finished(finished_at: Option<i64>) -> BuildState {
+        BuildState::Finished(Finished {
             error: None,
-            finished_at: Some(seconds(1_042)),
+            finished_at: finished_at.map(seconds),
             rustc_version: None,
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
-        }
+        })
+    }
+
+    fn early_failure(finished_at: Option<i64>) -> BuildState {
+        BuildState::EarlyFailure(EarlyFailure {
+            finished_at: finished_at.map(seconds),
+            error: None,
+        })
     }
 
     pub(super) async fn finish(
@@ -215,119 +222,49 @@ mod tests {
             .await
     }
 
-    #[test]
-    fn finished_duration_uses_completion_not_now() {
-        let now = seconds(0);
-        let finished_at = |finished_at| {
-            snapshot(
-                BuildStatus::Success,
-                BuildState::Finished(Finished {
-                    finished_at,
-                    ..finished_state()
-                }),
-            )
-        };
-        let mut build = finished_at(Some(seconds(1_042)));
+    // completed builds ignore `now`
+    #[test_case(finished(Some(1_042)), Some(1_000), 0, Some(42); "finished")]
+    #[test_case(finished(Some(1_042)), None, 0, None; "finished without start")]
+    #[test_case(finished(None), Some(1_000), 0, None; "finished without end")]
+    #[test_case(finished(Some(999)), Some(1_000), 0, None; "finished before start")]
+    #[test_case(early_failure(Some(1_042)), Some(1_000), 0, Some(42); "early failure")]
+    #[test_case(early_failure(None), Some(1_000), 0, None; "early failure without end")]
+    #[test_case(BuildState::InProgress, Some(1_000), 1_042, Some(42); "in progress")]
+    #[test_case(BuildState::InProgress, Some(1_000), 1_000, Some(0); "just started")]
+    #[test_case(BuildState::InProgress, Some(1_000), 999, None; "started in the future")]
+    #[test_case(BuildState::InProgress, None, 1_042, None; "in progress without start")]
+    fn duration(state: BuildState, started_at: Option<i64>, now: i64, expected: Option<u64>) {
+        // the duration doesn't depend on the status
+        let build = build(BuildStatus::Failure, started_at, state);
         assert_eq!(
-            build.duration_at(now),
-            Some(std::time::Duration::from_secs(42).into())
-        );
-        build.started_at = None;
-        assert_eq!(build.duration_at(now), None);
-        assert_eq!(finished_at(None).duration_at(now), None);
-        assert_eq!(finished_at(Some(seconds(999))).duration_at(now), None);
-        let early = snapshot(
-            BuildStatus::Failure,
-            BuildState::EarlyFailure(EarlyFailure {
-                finished_at: None,
-                error: None,
-            }),
-        );
-        assert_eq!(early.duration_at(now), None);
-    }
-
-    #[test]
-    fn early_failure_duration_uses_completion_time() {
-        let finished_at = Some(seconds(1_042));
-        let build = snapshot(
-            BuildStatus::Failure,
-            BuildState::EarlyFailure(EarlyFailure {
-                finished_at,
-                error: None,
-            }),
-        );
-        assert_eq!(build.build_time(), finished_at);
-        assert_eq!(
-            build.duration_at(seconds(0)),
-            Some(std::time::Duration::from_secs(42).into())
+            build.duration_at(seconds(now)),
+            expected.map(|secs| std::time::Duration::from_secs(secs).into())
         );
     }
 
-    #[test]
-    fn display_status_only_downgrades_success() {
-        for (logs, has_failed_targets) in [
-            (vec![], false),
-            (
-                vec![log(BuildId(1), "a", Some(true)), log(BuildId(1), "b", None)],
-                false,
-            ),
-            (
-                vec![
-                    log(BuildId(1), "a", Some(true)),
-                    log(BuildId(1), "b", Some(false)),
-                ],
-                true,
-            ),
-        ] {
-            for status in [
-                BuildStatus::Success,
-                BuildStatus::Failure,
-                BuildStatus::PartialFailure,
-            ] {
-                let mut build = snapshot(status, BuildState::Finished(finished_state()));
-                build.logs = logs.clone();
-                let expected = if status == BuildStatus::Success && has_failed_targets {
-                    BuildStatus::PartialFailure
-                } else {
-                    status
-                };
-                assert_eq!(build.display_status(), expected);
-            }
-        }
-        assert_eq!(
-            snapshot(BuildStatus::InProgress, BuildState::InProgress).display_status(),
-            BuildStatus::InProgress
-        );
-        assert_eq!(
-            snapshot(
-                BuildStatus::Failure,
-                BuildState::EarlyFailure(EarlyFailure {
-                    finished_at: None,
-                    error: None,
-                })
-            )
-            .display_status(),
-            BuildStatus::Failure
-        );
+    #[test_case(finished(Some(1_042)), 1_042; "finished")]
+    #[test_case(early_failure(Some(1_042)), 1_042; "early failure")]
+    #[test_case(finished(None), 1_000; "finished without end")]
+    #[test_case(BuildState::InProgress, 1_000; "in progress")]
+    fn build_time(state: BuildState, expected: i64) {
+        let build = build(BuildStatus::Failure, Some(1_000), state);
+        assert_eq!(build.build_time(), Some(seconds(expected)));
     }
 
-    #[test]
-    fn in_progress_duration_at() {
-        let started_at = seconds(1_000);
-        let mut build = snapshot(BuildStatus::InProgress, BuildState::InProgress);
-        assert_eq!(
-            build.duration_at(started_at + SignedDuration::from_secs(42)),
-            Some(std::time::Duration::from_secs(42).into())
-        );
-        assert_eq!(
-            build.duration_at(started_at),
-            Some(std::time::Duration::ZERO.into())
-        );
-        assert_eq!(
-            build.duration_at(started_at - SignedDuration::from_secs(1)),
-            None
-        );
-        build.started_at = None;
-        assert_eq!(build.duration_at(started_at), None);
+    #[test_case(BuildStatus::Success, &[] => BuildStatus::Success; "success without logs")]
+    #[test_case(BuildStatus::Success, &[Some(true), None] => BuildStatus::Success; "success with unknown target")]
+    #[test_case(BuildStatus::Success, &[Some(true), Some(false)] => BuildStatus::PartialFailure; "success with failed target")]
+    #[test_case(BuildStatus::Failure, &[Some(true), Some(false)] => BuildStatus::Failure; "failure")]
+    #[test_case(BuildStatus::PartialFailure, &[Some(true)] => BuildStatus::PartialFailure; "partial failure")]
+    #[test_case(BuildStatus::InProgress, &[Some(false)] => BuildStatus::InProgress; "in progress")]
+    fn display_status(status: BuildStatus, targets: &[Option<bool>]) -> BuildStatus {
+        // the display status doesn't depend on the state
+        let mut build = build(status, None, finished(None));
+        build.logs = targets
+            .iter()
+            .enumerate()
+            .map(|(i, successful)| log(build.id, &format!("{i}.txt"), *successful))
+            .collect();
+        build.display_status()
     }
 }
