@@ -1,3 +1,4 @@
+mod build_logs;
 mod rebuilds;
 mod repackage;
 #[cfg(test)]
@@ -407,6 +408,17 @@ enum DatabaseSubcommand {
         concurrency: usize,
     },
 
+    /// temporary command to move legacy build logs to S3 and create missing
+    /// `builds_logs` entries (with unknown `success`).
+    MigrateBuildLogs {
+        /// process at most this amount of builds
+        #[arg(long)]
+        limit: Option<u32>,
+        /// how many builds to migrate in parallel
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+    },
+
     /// temporary command to update the `crates.latest_version_id` field
     UpdateLatestVersionId,
 
@@ -496,6 +508,12 @@ impl DatabaseSubcommand {
                     .await
             }
             .context("Failed to repackage bzip2 archives")?,
+
+            Self::MigrateBuildLogs { limit, concurrency } => {
+                build_logs::migrate_all(ctx.pool()?, ctx.storage()?, limit, concurrency)
+                    .await
+                    .context("Failed to migrate build logs")?
+            }
 
             Self::UpdateLatestVersionId => {
                 let pool = ctx.pool()?;
