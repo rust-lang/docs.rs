@@ -406,12 +406,14 @@ impl Build<InProgress> {
         memory_peak: Option<ByteSize>,
         #[builder(into)] error: Option<StoredError>,
     ) -> Result<Build<Finished>> {
-        let mut transaction = sqlx::Connection::begin(conn).await?;
+        let mut transaction = conn.begin().await?;
+
         let status = if successful {
             BuildStatus::Success
         } else {
             BuildStatus::Failure
         };
+
         debug!("updating build after finishing");
         let documentation_file_count = documentation_file_count
             .map(i64::try_from)
