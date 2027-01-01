@@ -127,7 +127,10 @@ mod tests {
     };
     use docs_rs_database::build::{Build, NewBuildLog};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
-    use docs_rs_types::{BuildId, ReleaseId, SimpleBuildError, testing::V0_1};
+    use docs_rs_types::{
+        SimpleBuildError,
+        testing::{FOO, V0_1},
+    };
     use kuchikiki::traits::TendrilSink;
     use test_case::test_case;
 
@@ -144,20 +147,12 @@ mod tests {
             .collect()
     }
 
-    async fn build_ids_for_release(
-        conn: &mut sqlx::PgConnection,
-        release_id: ReleaseId,
-    ) -> Vec<BuildId> {
-        sqlx::query!(
-            "SELECT id FROM builds WHERE rid = $1 ORDER BY id ASC",
-            release_id as _
-        )
-        .fetch_all(conn)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|row| BuildId(row.id))
-        .collect()
+    /// The only build of foo 0.1.0.
+    async fn fetch_build(env: &TestEnvironment) -> anyhow::Result<Build> {
+        let mut conn = env.async_conn().await?;
+        let mut builds = Build::for_release(&mut conn, &FOO, &V0_1).await?;
+        assert_eq!(builds.len(), 1);
+        Ok(builds.remove(0))
     }
 
     #[test]
@@ -309,14 +304,7 @@ mod tests {
 
             let web = env.web_app().await;
 
-            let page = kuchikiki::parse_html()
-                .one(web.get("/crate/foo/0.1.0/builds").await?.text().await?);
-
-            let node = page.select("ul > li a.release").unwrap().next().unwrap();
-            let build_url = {
-                let attrs = node.attributes.borrow();
-                attrs.get("href").unwrap().to_owned()
-            };
+            let build_url = format!("/crate/foo/0.1.0/builds/{}", fetch_build(&env).await?.id());
 
             let page = kuchikiki::parse_html().one(web.get(&build_url).await?.text().await?);
 
@@ -362,8 +350,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn unregistered_logs_are_not_served() -> anyhow::Result<()> {
         let env = TestEnvironment::new().await?;
-        let release_id = env
-            .fake_release()
+        env.fake_release()
             .await
             .name("foo")
             .version("0.1.0")
@@ -374,8 +361,7 @@ mod tests {
             ])
             .create()
             .await?;
-        let mut conn = env.async_conn().await?;
-        let build_id = build_ids_for_release(&mut conn, release_id).await[0];
+        let build_id = fetch_build(&env).await?.id();
         env.storage()?
             .store_one(
                 format!("build-logs/{build_id}/unregistered.txt"),
@@ -462,20 +448,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn build_detail_via_latest() -> anyhow::Result<()> {
         let env = TestEnvironment::new().await?;
-        let rid = env
-            .fake_release()
+        env.fake_release()
             .await
             .name("foo")
             .version(V0_1)
             .create()
             .await?;
 
-        let mut conn = env.async_conn().await?;
-        let build_id = {
-            let ids = build_ids_for_release(&mut conn, rid).await;
-            assert_eq!(ids.len(), 1);
-            ids[0]
-        };
+        let build_id = fetch_build(&env).await?.id();
 
         env.web_app()
             .await
