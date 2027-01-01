@@ -492,10 +492,14 @@ impl RustwideBuilder {
                 ]
                 .into_iter()
                 .filter_map(move |(kind, log, successful)| {
+                    let Some(log) = log else {
+                        error!(build_target = target.target(), ?kind, "missing build log");
+                        return None;
+                    };
                     Some(
                         NewBuildLog::builder()
                             .kind(kind)
-                            .log(log?)
+                            .log(log)
                             .target(target.target())
                             .successful(successful)
                             .build(),
