@@ -139,23 +139,12 @@ mod tests {
         super::{logs::tests::log, tests::*, *},
         *,
     };
-    use crate::{
-        Config,
-        releases::{initialize_crate, initialize_release},
-        testing::TestDatabase,
-    };
-    use docs_rs_config::AppConfig as _;
-    use docs_rs_opentelemetry::testing::TestMetrics;
     use docs_rs_types::testing::{KRATE, V0_1};
     use docs_rs_utils::BUILD_VERSION;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_reads_preserve_metadata_and_scope() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let finished = Build::start(release_id)
             .save(&mut conn)
             .await?
@@ -208,11 +197,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn inconsistent_rows_are_loaded() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
 
         sqlx::query("UPDATE builds SET build_finished = NOW() WHERE id = $1")
@@ -241,11 +226,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn open_distinguishes_early_and_finished_failures() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let early = Build::start(release_id)
             .save(&mut conn)
             .await?
@@ -285,11 +266,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn logs_with_unknown_result_can_be_loaded() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
         sqlx::query("INSERT INTO builds_logs (build_id, log_filename) VALUES ($1, 'target.txt')")
             .bind(build.id())

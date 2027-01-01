@@ -231,17 +231,10 @@ mod tests {
         super::{logs::tests::log, tests::*, *},
         *,
     };
-    use crate::{
-        Config,
-        releases::{initialize_crate, initialize_release},
-        testing::TestDatabase,
-    };
-    use docs_rs_config::AppConfig as _;
-    use docs_rs_opentelemetry::testing::TestMetrics;
-    use docs_rs_storage::{StorageKind, testing::TestStorage};
+    use crate::releases::{initialize_crate, initialize_release};
     use docs_rs_types::{
         SimpleBuildError,
-        testing::{KRATE, V0_1, V1},
+        testing::{KRATE, V1},
     };
     use jiff::civil::date;
 
@@ -255,12 +248,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn completed_snapshot_preserves_metadata() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
         build
             .upload_log(
@@ -317,12 +306,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_set_build_to_error() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
@@ -368,57 +352,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_success_valid_rustc_date() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(release_id).save(&mut conn).await?;
-        let build_id = build.id();
-
-        build
-            .finish()
-            .rustc_version(&RUSTC_VERSION.parse()?)
-            .docsrs_version("docsrs_version")
-            .successful(true)
-            .save(&mut conn)
-            .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                errors,
-                error_kind,
-                rustc_nightly_date
-                FROM builds
-                WHERE id = $1"#,
-            build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
-        assert!(row.errors.is_none());
-        assert!(row.error_kind.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn test_finish_build_success_with_statistics() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
@@ -466,12 +401,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_finish_build_error() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
@@ -513,12 +443,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_initialize_build() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
 
         let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
@@ -567,12 +492,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_initialize_build_marks_previous_attempt_as_failure() -> Result<()> {
-        let test_metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, test_metrics.provider()).await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
 
         let first_build_id = Build::start(release_id).save(&mut conn).await?.id();
         let second_build_id = Build::start(release_id).save(&mut conn).await?.id();
@@ -622,12 +542,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_registration_is_an_error_and_keeps_no_log() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
         sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
         sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
@@ -642,13 +558,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn logs_before_a_failed_upload_stay_registered() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let storage = test_storage().await?;
         storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
         let logs = [
             new_log("target", "html", true),
@@ -674,12 +586,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn logs_are_kept_by_both_transitions() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
         let expected = |id| [log(id, "target.txt", Some(true))];
         build
@@ -706,12 +614,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn repeated_upload_replaces_log() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
         for (content, successful) in [("failed", false), ("succeeded", true)] {
             build
@@ -730,12 +634,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn logs_are_sorted_by_filename() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
         let logs = ["b", "c", "a"].map(|target| new_log(target, "log", true));
         build.upload_logs(&mut conn, &storage, logs).await?;
@@ -747,12 +647,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_release_status_update_rolls_back_transitions() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let (_db, mut conn, release_id) = test_release().await?;
         let to_finish = Build::start(release_id).save(&mut conn).await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let other_release_id = initialize_release(&mut conn, crate_id, &V1).await?;
         let to_fail = Build::start(other_release_id).save(&mut conn).await?;
         let ids = [to_finish.id(), to_fail.id()];

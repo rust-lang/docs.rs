@@ -172,7 +172,19 @@ impl<State> Build<State> {
 #[cfg(test)]
 mod tests {
     use super::{logs::tests::log, *};
+    use crate::{
+        AsyncPoolClient, Config,
+        releases::{initialize_crate, initialize_release},
+        testing::TestDatabase,
+    };
     use anyhow::Result;
+    use docs_rs_config::AppConfig as _;
+    use docs_rs_opentelemetry::testing::TestMetrics;
+    use docs_rs_storage::{StorageKind, testing::TestStorage};
+    use docs_rs_types::{
+        ReleaseId,
+        testing::{KRATE, V0_1},
+    };
     use test_case::test_case;
 
     pub(super) const RUSTC_VERSION: &str = "rustc 1.84.0-nightly (e7c0d2750 2024-10-15)";
@@ -207,6 +219,19 @@ mod tests {
             finished_at: finished_at.map(seconds),
             error: None,
         })
+    }
+
+    pub(super) async fn test_storage() -> Result<TestStorage> {
+        TestStorage::from_kind(StorageKind::Memory, TestMetrics::new().provider()).await
+    }
+
+    /// A release of `KRATE` 0.1.0 without builds. Keep the database until the test ends.
+    pub(super) async fn test_release() -> Result<(TestDatabase, AsyncPoolClient, ReleaseId)> {
+        let db = TestDatabase::new(&Config::test_config()?, TestMetrics::new().provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        Ok((db, conn, release_id))
     }
 
     pub(super) async fn finish(
