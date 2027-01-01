@@ -237,7 +237,7 @@ mod tests {
     use crate::releases::{initialize_crate, initialize_release};
     use docs_rs_types::{
         SimpleBuildError,
-        testing::{KRATE, V1},
+        testing::{KRATE, V0_1, V1},
     };
     use jiff::civil::date;
 
@@ -311,37 +311,20 @@ mod tests {
     async fn test_set_build_to_error() -> Result<()> {
         let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
-        let build_id = build.id();
-
-        build
+        let build = build
             .fail_early()
-            .maybe_error(Some(&SimpleBuildError("error message".into())))
+            .error(&SimpleBuildError("error message".into()))
             .save(&mut conn)
             .await?;
 
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_started,
-                build_finished,
-                build_status as "build_status: BuildStatus",
-                errors,
-                error_kind
-               FROM builds
-               WHERE id = $1"#,
-            build_id as _
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert!(row.rustc_version.is_none());
-        assert!(row.docsrs_version.is_none());
-        assert!(row.build_started.is_some());
-        assert!(row.build_finished.is_some());
-        assert_eq!(row.build_status, BuildStatus::Failure);
-        assert_eq!(row.errors, Some("build error: error message".into()));
-        assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
+        assert!(reopened.started_at.is_some());
+        assert!(reopened.finished_at().is_some());
+        assert_eq!(reopened.status(), BuildStatus::Failure);
+        let error = reopened.error().unwrap();
+        assert_eq!(error.message(), Some("build error: error message"));
+        assert_eq!(error.kind(), Some("SimpleBuildError"));
 
         let last_build_time = sqlx::query_scalar!(
             "SELECT last_build_time FROM release_build_status WHERE rid = $1",
@@ -349,7 +332,10 @@ mod tests {
         )
         .fetch_one(&mut *conn)
         .await?;
-        assert_eq!(last_build_time, row.build_finished);
+        assert_eq!(
+            last_build_time.map(|time| time.to_jiff()),
+            reopened.finished_at()
+        );
 
         Ok(())
     }
@@ -358,9 +344,7 @@ mod tests {
     async fn test_finish_build_success_with_statistics() -> Result<()> {
         let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
-        let build_id = build.id();
-
-        build
+        let build = build
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docsrs_version")
@@ -371,33 +355,24 @@ mod tests {
             .save(&mut conn)
             .await?;
 
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert_eq!(reopened.status(), BuildStatus::Success);
+        assert_eq!(reopened.error(), None);
+        let finished = reopened.finished().unwrap();
+        assert_eq!(finished.rustc_version(), Some(&RUSTC_VERSION.parse()?));
+        assert_eq!(finished.docsrs_version(), Some("docsrs_version"));
+        assert_eq!(finished.documentation_size, Some(42u64.into()));
+        assert_eq!(finished.memory_peak(), Some(23u64.into()));
+
+        // not part of `Build`
         let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                documentation_size,
-                documentation_file_count,
-                memory_peak,
-                errors,
-                error_kind,
-                rustc_nightly_date
-                FROM builds
-                WHERE id = $1"#,
-            build_id.0
+            "SELECT documentation_file_count, rustc_nightly_date FROM builds WHERE id = $1",
+            build.id().0
         )
         .fetch_one(&mut *conn)
         .await?;
-
-        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(row.documentation_size, Some(42));
         assert_eq!(row.documentation_file_count, Some(7));
-        assert_eq!(row.memory_peak, Some(23));
         assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
-        assert!(row.errors.is_none());
-        assert!(row.error_kind.is_none());
 
         Ok(())
     }
@@ -406,40 +381,24 @@ mod tests {
     async fn test_finish_build_error() -> Result<()> {
         let (_db, mut conn, release_id) = test_release().await?;
         let build = Build::start(release_id).save(&mut conn).await?;
-        let build_id = build.id();
-
-        build
+        let build = build
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docsrs_version")
             .successful(false)
-            .maybe_error(Some(&SimpleBuildError("error message".into())))
+            .error(&SimpleBuildError("error message".into()))
             .save(&mut conn)
             .await?;
 
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                documentation_size,
-                documentation_file_count,
-                errors,
-                error_kind
-               FROM builds
-               WHERE id = $1"#,
-            build_id as _
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Failure);
-        assert_eq!(row.errors, Some("build error: error message".into()));
-        assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
-        assert!(row.documentation_size.is_none());
-        assert!(row.documentation_file_count.is_none());
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert_eq!(reopened.status(), BuildStatus::Failure);
+        let error = reopened.error().unwrap();
+        assert_eq!(error.message(), Some("build error: error message"));
+        assert_eq!(error.kind(), Some("SimpleBuildError"));
+        let finished = reopened.finished().unwrap();
+        assert_eq!(finished.rustc_version(), Some(&RUSTC_VERSION.parse()?));
+        assert_eq!(finished.docsrs_version(), Some("docsrs_version"));
+        assert_eq!(finished.documentation_size, None);
 
         Ok(())
     }
@@ -475,41 +434,22 @@ mod tests {
 
         let first_build_id = Build::start(release_id).save(&mut conn).await?.id();
         let second_build_id = Build::start(release_id).save(&mut conn).await?.id();
-
         assert_ne!(first_build_id, second_build_id);
 
-        let builds = sqlx::query!(
-            r#"SELECT
-                id as "id: BuildId",
-                build_status as "build_status: BuildStatus",
-                errors,
-                build_finished
-               FROM builds
-               WHERE rid = $1
-               ORDER BY id ASC"#,
-            release_id.0,
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-
+        // newest first
+        let builds = Build::for_release(&mut conn, &KRATE, &V0_1).await?;
         assert_eq!(builds.len(), 2);
 
-        assert_eq!(builds[0].id, first_build_id);
-        assert_eq!(builds[0].build_status, BuildStatus::Failure);
-        assert_eq!(
-            builds[0].errors,
-            Some("build aborted: builder process restarted before completion".into())
-        );
-        assert!(builds[0].build_finished.is_some());
+        assert_eq!(builds[0].id(), second_build_id);
+        assert_eq!(builds[0].status(), BuildStatus::InProgress);
+        assert!(matches!(builds[0].state(), BuildState::InProgress));
 
-        assert_eq!(builds[1].id, second_build_id);
-        assert_eq!(builds[1].build_status, BuildStatus::InProgress);
-        assert!(builds[1].build_finished.is_none());
-
-        let aborted = Build::open(&mut conn, first_build_id).await?;
-        assert!(matches!(aborted.state(), BuildState::EarlyFailure(_)));
+        assert_eq!(builds[1].id(), first_build_id);
+        assert_eq!(builds[1].status(), BuildStatus::Failure);
+        assert!(matches!(builds[1].state(), BuildState::EarlyFailure(_)));
+        assert!(builds[1].finished_at().is_some());
         assert_eq!(
-            aborted.error(),
+            builds[1].error(),
             Some(&StoredError {
                 message: Some("build aborted: builder process restarted before completion".into()),
                 kind: None,

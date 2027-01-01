@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT documentation_file_count, rustc_nightly_date FROM builds WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "documentation_file_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "documentation_file_count"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rustc_nightly_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "rustc_nightly_date"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "f6983271d961b0a81d9841acf84af555b0d57c1322bd14266b1ac564b04024f0"
+}

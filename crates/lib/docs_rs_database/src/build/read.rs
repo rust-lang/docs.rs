@@ -147,10 +147,16 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_reads_preserve_metadata_and_scope() -> Result<()> {
+        let storage = test_storage().await?;
         let (_db, mut conn, release_id) = test_release().await?;
-        let finished = Build::start(release_id)
-            .save(&mut conn)
-            .await?
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let failed_log = NewBuildLog::builder()
+            .target("target")
+            .log("log")
+            .successful(false)
+            .build();
+        build.upload_log(&mut conn, &storage, failed_log).await?;
+        let finished = build
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
             .successful(true)
@@ -164,8 +170,6 @@ mod tests {
         assert!(finished.state().finished_at.is_some());
         assert!(finished.started_at.is_some());
         let id = finished.id();
-        sqlx::query("INSERT INTO builds_logs (build_id, log_filename, success) VALUES ($1, 'target.txt', false)")
-            .bind(id.0).execute(&mut *conn).await?;
 
         let detail = Build::find_for_release(&mut conn, &KRATE, &V0_1, id)
             .await?
