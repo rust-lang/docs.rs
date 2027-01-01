@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE builds\n               SET\n                   build_status = $1,\n                   errors = $2,\n                   build_finished = NOW()\n               WHERE\n                   rid = $3\n                   AND build_status = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "build_status",
+            "kind": {
+              "Enum": [
+                "in_progress",
+                "success",
+                "failure",
+                "partial_failure"
+              ]
+            }
+          }
+        },
+        "Text",
+        "Int4",
+        {
+          "Custom": {
+            "name": "build_status",
+            "kind": {
+              "Enum": [
+                "in_progress",
+                "success",
+                "failure",
+                "partial_failure"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6eee5e7fd1a332b103fbec4eae02c375d7a0b572bce22a4d05a4a0cf0d687efc"
+}
