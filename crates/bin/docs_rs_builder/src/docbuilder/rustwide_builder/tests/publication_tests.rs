@@ -152,7 +152,7 @@ fn main() {{
     )?;
 
     let mut builder = env.build_builder()?;
-    let release = builder.build_release(&name, &V0_1)?.unwrap();
+    let release = builder.build_release(&name, &V0_1)?;
     // the symlink is rejected when the output is collected, as a failure of this target's step
     let step_error = release
         .result
@@ -197,7 +197,7 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
     let name = KrateName::from_static("invalid-json-format");
     mock_package(&env, &name, &V0_1, Some("lib.rs"), "pub fn example() {}")?;
     let mut builder = env.build_builder()?;
-    let release = builder.build_release(&name, &V0_1)?.unwrap();
+    let release = builder.build_release(&name, &V0_1)?;
     fs::write(
         release
             .result
@@ -422,11 +422,16 @@ fn blacklisted_crate_is_skipped_without_reattempt() -> Result<()> {
     assert!(!summary.should_reattempt);
     assert!(!blocking_storage.exists(&source_archive_path(&name, &V0_1))?);
     assert!(!blocking_storage.exists(&rustdoc_archive_path(&name, &V0_1))?);
-    let build = fetch_build_result(&env, &name)?;
-    assert_eq!(build.status, BuildStatus::Failure);
-    assert!(build.rustc_version.is_none());
-    assert!(build.build_finished);
-    assert!(fetch_build_logs(&env, build.id)?.is_empty());
+    let crates: i64 = env.runtime().block_on(async {
+        let mut conn = env.pool()?.get_async().await?;
+        Ok::<_, Error>(
+            sqlx::query_scalar("SELECT COUNT(*) FROM crates WHERE name = $1")
+                .bind(&name)
+                .fetch_one(&mut *conn)
+                .await?,
+        )
+    })?;
+    assert_eq!(crates, 0, "no crate, release or build should be created");
     Ok(())
 }
 

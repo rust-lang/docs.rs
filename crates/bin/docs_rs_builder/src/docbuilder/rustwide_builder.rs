@@ -324,6 +324,18 @@ impl RustwideBuilder {
         name: &KrateName,
         version: &Version,
     ) -> Result<BuildPackageSummary> {
+        let is_blacklisted = self.runtime.block_on(async {
+            let mut conn = self.db.get_async().await?;
+            Ok::<_, Error>(is_blacklisted(&mut conn, name).await?)
+        })?;
+        if is_blacklisted {
+            info!("skipping build of {}, crate has been blacklisted", name);
+            return Ok(BuildPackageSummary {
+                successful: false,
+                should_reattempt: false,
+            });
+        }
+
         let (crate_id, release_id, build) = self.runtime.block_on(async {
             let mut conn = self.db.get_async().await?;
             let crate_id = initialize_crate(&mut conn, name).await?;
@@ -336,63 +348,27 @@ impl RustwideBuilder {
         })?;
 
         match self.build_release(name, version) {
-            Ok(Some(release)) => self
+            Ok(release) => self
                 .publish_release(name, version, crate_id, release_id, build, release)
                 .map(|(_, summary)| summary),
-            Ok(None) => self.finish_uncompiled_build(build, Ok(())),
-            Err(err) => self.finish_uncompiled_build(build, Err(err)),
+            Err(err) => self.runtime.block_on(async {
+                let mut conn = self.db.get_async().await?;
+                build
+                    .fail_early()
+                    .error(&RustwideBuildError::Other(err))
+                    .save(&mut conn)
+                    .await?;
+                Ok(BuildPackageSummary {
+                    successful: false,
+                    should_reattempt: true,
+                })
+            }),
         }
-    }
-
-    fn finish_uncompiled_build(
-        &self,
-        build: Build<InProgress>,
-        result: Result<()>,
-    ) -> Result<BuildPackageSummary> {
-        self.runtime.block_on(async {
-            let mut conn = self.db.get_async().await?;
-            match result {
-                Ok(()) => {
-                    // A blacklisted release has no compiler results. Close the
-                    // attempt rather than leaving it in progress indefinitely.
-                    build.fail_early().save(&mut conn).await?;
-                    Ok(BuildPackageSummary {
-                        successful: false,
-                        should_reattempt: false,
-                    })
-                }
-                Err(err) => {
-                    let error = RustwideBuildError::Other(err);
-                    build.fail_early().error(&error).save(&mut conn).await?;
-                    Ok(BuildPackageSummary {
-                        successful: false,
-                        should_reattempt: true,
-                    })
-                }
-            }
-        })
     }
 
     #[instrument(skip(self))]
-    fn build_release(
-        &mut self,
-        name: &KrateName,
-        version: &Version,
-    ) -> Result<Option<BuiltRelease>> {
+    fn build_release(&mut self, name: &KrateName, version: &Version) -> Result<BuiltRelease> {
         info!("building package {} {}", name, version);
-
-        let is_blacklisted = self.runtime.block_on(async {
-            let mut conn = self.db.get_async().await?;
-
-            let is_blacklisted = is_blacklisted(&mut conn, name).await?;
-
-            Ok::<_, Error>(is_blacklisted)
-        })?;
-
-        if is_blacklisted {
-            info!("skipping build of {}, crate has been blacklisted", name);
-            return Ok(None);
-        }
 
         let limits = self.get_limits(name)?;
         let krate = Crate::sparse_registry(
@@ -420,12 +396,12 @@ impl RustwideBuilder {
         // run the actual doc-build (coverage, json, html, for all configured targets)
         let full_build_result = fetched.run(|build| Ok(build.build_docs()))?;
 
-        Ok(Some(BuiltRelease {
+        Ok(BuiltRelease {
             statistics: full_build_result.statistics().clone(),
             result: full_build_result.into_inner(),
             source_dir,
             source_stats,
-        }))
+        })
     }
 
     /// Publish completed artifacts, logs, and release metadata. Sources are already archived.
