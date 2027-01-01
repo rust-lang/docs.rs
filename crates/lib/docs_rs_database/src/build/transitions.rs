@@ -166,13 +166,9 @@ impl Build<InProgress> {
 
         transaction.commit().await?;
 
-        Ok(Build {
-            id: self.id,
+        Ok(self.into_state(
             status,
-            started_at: self.started_at,
-            build_server: self.build_server,
-            logs: self.logs,
-            state: Finished {
+            Finished {
                 error,
                 finished_at: Some(row.build_finished.expect("we just filled it").to_jiff()),
                 rustc_version: Some(rustc_version.clone()),
@@ -180,7 +176,7 @@ impl Build<InProgress> {
                 memory_peak,
                 documentation_size,
             },
-        })
+        ))
     }
 
     /// Configure an early failure, then persist it with `.save(conn).await`.
@@ -214,17 +210,26 @@ impl Build<InProgress> {
 
         transaction.commit().await?;
 
-        Ok(Build {
-            id: self.id,
-            status: BuildStatus::Failure,
-            started_at: self.started_at,
-            build_server: self.build_server,
-            logs: self.logs,
-            state: EarlyFailure {
+        Ok(self.into_state(
+            BuildStatus::Failure,
+            EarlyFailure {
                 finished_at: Some(row.build_finished.expect("we just set it").to_jiff()),
                 error,
             },
-        })
+        ))
+    }
+}
+
+impl Build<InProgress> {
+    fn into_state<State>(self, status: BuildStatus, state: State) -> Build<State> {
+        Build {
+            id: self.id,
+            status,
+            started_at: self.started_at,
+            build_server: self.build_server,
+            logs: self.logs,
+            state,
+        }
     }
 }
 
