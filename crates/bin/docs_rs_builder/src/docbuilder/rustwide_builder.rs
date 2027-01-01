@@ -437,7 +437,7 @@ impl RustwideBuilder {
             .err()
             .map(StoredError::from);
         let mut documentation_stats = None;
-        let result = (|| -> Result<bool> {
+        let result = (|| -> Result<()> {
             let local_storage = tempfile::tempdir_in(&self.config.temp_dir)?;
             let mut algs = HashSet::from([source_stats.alg]);
             let cargo_metadata = release_build_result.cargo_metadata();
@@ -449,7 +449,6 @@ impl RustwideBuilder {
                 self.builder_metrics.lockfile_regenerated.add(1, &[]);
             }
 
-            let build_succeeded = release_build_result.build_succeeded();
             let has_docs = release_build_result.has_docs();
             let default_target = release_build_result.default_target().target().to_string();
 
@@ -540,7 +539,7 @@ impl RustwideBuilder {
                 info!(
                     "build was unsuccessful, but the release was already successfully built in the past. Skipping release record update."
                 );
-                return Ok(false);
+                return Ok(());
             }
 
             let has_examples = source_dir.path().join("examples").is_dir();
@@ -604,11 +603,11 @@ impl RustwideBuilder {
                 drop(async_conn);
             });
             local_storage.close()?;
-            Ok(build_succeeded)
+            Ok(())
         })();
 
         let (successful, should_reattempt, error) = match result {
-            Ok(successful) => (successful, false, build_error),
+            Ok(()) => (build_succeeded, false, build_error),
             Err(err) => (
                 false,
                 true,
@@ -622,7 +621,7 @@ impl RustwideBuilder {
                 .finish()
                 .rustc_version(&rustc_version)
                 .docsrs_version(&docsrs_version)
-                .successful(build_succeeded && !should_reattempt)
+                .successful(successful)
                 .maybe_documentation_size(documentation_stats.as_ref().map(|s| s.original_size))
                 .maybe_documentation_file_count(documentation_stats.as_ref().map(|s| s.file_count))
                 .maybe_memory_peak(memory_peak)
