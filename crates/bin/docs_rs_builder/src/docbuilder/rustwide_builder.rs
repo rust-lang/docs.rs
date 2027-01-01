@@ -10,7 +10,7 @@ use docs_rs_database::{
     build::{Build, BuildLogKind, Finished, InProgress, NewBuildLog, StoredError},
     build_servers::BuildServerReport,
     releases::{
-        add_doc_coverage, finish_release, initialize_crate, initialize_release,
+        add_doc_coverage, fetch_build_status, finish_release, initialize_crate, initialize_release,
         update_crate_data_in_database,
     },
     service_config::{ConfigName, get_config},
@@ -532,17 +532,9 @@ impl RustwideBuilder {
 
             let cargo_metadata = cargo_metadata.root();
             let repository = self.get_repo(cargo_metadata)?;
-            let current_release_build_status = self.runtime.block_on(
-                sqlx::query_scalar!(
-                    r#"
-                    SELECT build_status AS "build_status: BuildStatus"
-                    FROM release_build_status
-                    WHERE rid = $1
-                    "#,
-                    release_id.0,
-                )
-                .fetch_optional(&mut *async_conn),
-            )?;
+            let current_release_build_status = self
+                .runtime
+                .block_on(fetch_build_status(&mut async_conn, release_id))?;
 
             if !build_succeeded && current_release_build_status == Some(BuildStatus::Success) {
                 info!(

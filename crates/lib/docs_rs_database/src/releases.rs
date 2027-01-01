@@ -3,7 +3,8 @@ use anyhow::{Context, Result, anyhow};
 use docs_rs_cargo_metadata::{MetadataPackage, ReleaseDependencyList};
 use docs_rs_registry_api::{CrateData, CrateOwner, ReleaseData};
 use docs_rs_types::{
-    ByteSize, CompressionAlgorithm, CrateId, DocCoverage, Feature, KrateName, ReleaseId, Version,
+    BuildStatus, ByteSize, CompressionAlgorithm, CrateId, DocCoverage, Feature, KrateName,
+    ReleaseId, Version,
 };
 use jiff_sqlx::ToSqlx as _;
 use std::{
@@ -159,6 +160,21 @@ pub async fn update_build_status(
         .context("couldn't update latest version id")?;
 
     Ok(())
+}
+
+/// The combined status of all builds of a release, `None` for an unknown release.
+pub async fn fetch_build_status(
+    conn: &mut sqlx::PgConnection,
+    release_id: ReleaseId,
+) -> Result<Option<BuildStatus>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT build_status AS "build_status: BuildStatus"
+         FROM release_build_status
+         WHERE rid = $1"#,
+        release_id.0,
+    )
+    .fetch_optional(&mut *conn)
+    .await?)
 }
 
 async fn crate_id_from_release_id(
