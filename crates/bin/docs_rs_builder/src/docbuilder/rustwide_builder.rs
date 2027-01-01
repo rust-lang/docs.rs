@@ -615,7 +615,7 @@ impl RustwideBuilder {
             ),
         };
 
-        let finished = self.runtime.block_on(async {
+        let finished_build = self.runtime.block_on(async {
             let mut conn = self.db.get_async().await?;
             build
                 .finish()
@@ -631,7 +631,7 @@ impl RustwideBuilder {
         })?;
 
         Ok((
-            finished,
+            finished_build,
             BuildPackageSummary {
                 successful,
                 should_reattempt,
