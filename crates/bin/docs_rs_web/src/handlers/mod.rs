@@ -165,7 +165,7 @@ fn apply_middleware(router: AxumRouter<AppState>, state: AppState) -> AxumRouter
                     csp::csp_middleware,
                 ))
                 .layer(middleware::from_fn_with_state(
-                    state.templates().clone(),
+                    state.clone(),
                     page::web_page::render_templates_middleware,
                 ))
                 .layer(middleware::from_fn_with_state(

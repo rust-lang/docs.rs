@@ -4,7 +4,7 @@ use crate::{
     metrics::WebMetrics,
     page::{
         TemplateData,
-        templates::{Body, Head, Vendored},
+        templates::{Body, Head, HeadScripts, Vendored},
     },
 };
 use anyhow::{Context as _, anyhow};
@@ -73,6 +73,11 @@ where
 
                         let values = [("requested_host", &requested_host as &dyn std::any::Any)];
                         let head_html = Head::new(&data).render_with_values(&values).unwrap();
+                        let head_scripts_html = HeadScripts {
+                            head_scripts: &data.head_scripts,
+                        }
+                        .render()
+                        .unwrap();
                         let vendored_html = Vendored.render_with_values(&values).unwrap();
                         let body_html = Body.render_with_values(&values).unwrap();
                         let topbar_html = data.render_with_values(&values).unwrap();
@@ -116,7 +121,9 @@ where
                         let settings = Settings::new()
                             .append_element_content_handler(
                                 // Append `style.css` stylesheet after all head elements.
+                                // The configured scripts have to come before all other scripts.
                                 element!("head", |head: &mut Element| {
+                                    head.prepend(&head_scripts_html, ContentType::Html);
                                     head.append(&head_html, ContentType::Html);
                                     Ok(())
                                 }),
@@ -254,10 +261,16 @@ where
 
 #[cfg(test)]
 mod test {
-    use crate::testing::{
-        AxumResponseTestExt, AxumRouterTestExt, TestEnvironmentExt as _, async_wrapper,
+    use crate::{
+        Config,
+        testing::{
+            AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
+            async_wrapper,
+        },
     };
+    use anyhow::Result;
     use docs_rs_types::testing::V1;
+    use test_case::test_case;
 
     #[test]
     fn rewriting_only_injects_css_once() {
@@ -344,5 +357,52 @@ mod test {
             assert!(output.trim_end().ends_with("</html>"));
             Ok(())
         });
+    }
+
+    #[test_case(&[], ""; "none")]
+    #[test_case(
+        &["/first.js", "https://example.com/second.js"],
+        r#"<script src="/first.js"></script><script src="https://example.com/second.js"></script>"#;
+        "multiple"
+    )]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn head_scripts_come_before_rustdoc_scripts(
+        scripts: &[&str],
+        expected: &str,
+    ) -> Result<()> {
+        let env = TestEnvironment::builder()
+            .config(
+                Config::builder()
+                    .test_config()?
+                    .head_scripts(scripts.iter().map(|script| script.parse().unwrap()))
+                    .build(),
+            )
+            .build()
+            .await?;
+        env.fake_release()
+            .await
+            .name("testing")
+            .version(V1)
+            .rustdoc_file_with(
+                "testing/index.html",
+                br#"<html><head><script src="rustdoc.js"></script></head><body></body></html>"#,
+            )
+            .create()
+            .await?;
+
+        let html = env
+            .web_app()
+            .await
+            .get(&format!("/testing/{V1}/testing/"))
+            .await?
+            .text()
+            .await?;
+        assert!(
+            html.contains(&format!(
+                r#"<head>{expected}<script src="rustdoc.js"></script>"#
+            )),
+            "{html}"
+        );
+        Ok(())
     }
 }

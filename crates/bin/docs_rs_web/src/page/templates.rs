@@ -1,8 +1,41 @@
-use crate::handlers::rustdoc::RustdocPage;
+use crate::{config::Config, extractors::RequestedHost, handlers::rustdoc::RustdocPage};
 use anyhow::{Context as _, Result};
 use askama::Template;
-use std::sync::Arc;
+use docs_rs_uri::EscapedURI;
+use std::{any::Any, sync::Arc};
 use tracing::trace;
+
+/// Values available in the templates of all our own pages,
+/// via `askama::get_value` and the keys in `get_value` below.
+#[derive(Clone)]
+pub(crate) struct Globals {
+    pub(crate) csp_nonce: String,
+    pub(crate) requested_host: RequestedHost,
+    /// Not available as a whole, since it contains secrets.
+    pub(crate) config: Arc<Config>,
+}
+
+impl askama::Values for Globals {
+    fn get_value<'a>(&'a self, key: &str) -> Option<&'a dyn Any> {
+        match key {
+            "csp_nonce" => Some(&self.csp_nonce),
+            "requested_host" => Some(&self.requested_host),
+            "head_scripts" => Some(&self.config.head_scripts),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Globals {
+    pub(crate) fn test() -> Self {
+        Self {
+            csp_nonce: "test-nonce".into(),
+            requested_host: RequestedHost::test(docs_rs_headers::testing::APEX_HOST),
+            config: Arc::new(Config::builder().build()),
+        }
+    }
+}
 
 #[derive(Template)]
 #[template(path = "rustdoc/head.html")]
@@ -16,6 +49,12 @@ impl<'a> Head<'a> {
             rustdoc_css_file: inner.metadata.rustdoc_css_file,
         }
     }
+}
+
+#[derive(Template)]
+#[template(path = "rustdoc/head_scripts.html")]
+pub struct HeadScripts<'a> {
+    pub head_scripts: &'a [EscapedURI],
 }
 
 #[derive(Template)]

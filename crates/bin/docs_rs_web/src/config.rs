@@ -2,6 +2,7 @@ use anyhow::{Result, ensure};
 use docs_rs_config::AppConfig;
 use docs_rs_env_vars::maybe_env;
 use docs_rs_types::{ByteSize, Duration};
+use docs_rs_uri::EscapedURI;
 use std::ops::Deref;
 use tracing::warn;
 use url::Url;
@@ -54,6 +55,11 @@ pub struct Config {
     #[builder(default, with=FromIterator::from_iter)]
     pub(crate) build_queue_graph_urls: Vec<Url>,
 
+    /// Scripts to load first in the `<head>` of all pages, including rustdoc.
+    /// For example for the bot detection of our CDN.
+    #[builder(default, with=FromIterator::from_iter)]
+    pub(crate) head_scripts: Vec<EscapedURI>,
+
     // Cache-Control header, for versioned URLs.
     // If both are absent, don't generate the header. If only one is present,
     // generate just that directive.
@@ -85,6 +91,17 @@ impl<S: State> ConfigBuilder<S> {
                             .inspect_err(|err| {
                                 warn!(value, ?err, "ignoring invalid build queue graph url")
                             })
+                            .ok()
+                    }),
+            )
+            .head_scripts(
+                maybe_env::<String>("DOCSRS_HEAD_SCRIPTS")?
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(|value| {
+                        value
+                            .parse()
+                            .inspect_err(|err| warn!(value, ?err, "ignoring invalid head script"))
                             .ok()
                     }),
             )
