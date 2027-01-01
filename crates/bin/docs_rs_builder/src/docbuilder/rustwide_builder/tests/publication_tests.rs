@@ -208,6 +208,10 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
     |p| p.starts_with("build-logs/") && !p.ends_with("_json.txt"), true;
     "html_log_upload_failure_requests_reattempt"
 )]
+#[test_case::test_case(
+    |p| p.starts_with("sources/"), true;
+    "source_upload_failure_requests_reattempt"
+)]
 #[ignore]
 fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
     let env = environment()?;
