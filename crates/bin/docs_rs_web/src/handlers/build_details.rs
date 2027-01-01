@@ -85,14 +85,19 @@ pub(crate) async fn build_details_handler(
 
     let (output, logs, current_filename) = if build.has_legacy_output() {
         // legacy case, for old builds the build log was stored in the database.
-        let output = build.fetch_legacy_output(&mut conn).await?;
-        (output.unwrap_or_default(), Vec::new(), None)
+        let output = build
+            .fetch_legacy_output(&mut conn)
+            .await?
+            .unwrap_or_default();
+        (output, Vec::new(), None)
     } else {
         // NOTE: we want to give back the db connection to the pool
         // before we do the long S3 requests.
         drop(conn);
 
         let logs = if build.logs().is_empty() {
+            // when we don't have registered build logs in the database,
+            // we have to check S3 directly.
             BuildLog::list_stored(&storage, build.id()).await?
         } else {
             build.logs().to_vec()
