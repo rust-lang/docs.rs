@@ -100,7 +100,7 @@ pub struct Build<State = BuildState> {
     id: BuildId,
     status: BuildStatus,
     started_at: Option<Timestamp>,
-    /// `None` when older logs could still be found in the storage.
+    /// `None` without registered logs, older builds can still have some in the storage.
     logs: Option<Vec<BuildLog>>,
     state: State,
 }
@@ -397,7 +397,7 @@ impl Build<InProgress> {
             id: row.id,
             status: BuildStatus::InProgress,
             started_at: Some(row.build_started.expect("we just inserted it").to_jiff()),
-            logs: Some(Vec::new()),
+            logs: None,
             state: InProgress,
         })
     }
@@ -1268,7 +1268,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("injected registration failure"));
-        assert!(build.logs()?.is_empty());
+        assert!(build.logs().is_err());
         assert_eq!(
             BuildLog::list_stored(&storage, build.id()).await?,
             [log(build.id(), "target.txt", None)]
@@ -1285,9 +1285,10 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let started = Build::start(release_id).save(&mut conn).await?;
-        assert!(started.logs()?.is_empty());
+        assert!(started.logs().is_err());
 
         let mut build = Build::open(&mut conn, started.id()).await?;
+        assert_eq!(build.logs, started.logs);
         assert!(build.logs().is_err());
         assert!(build.log("target.txt").is_err());
 
