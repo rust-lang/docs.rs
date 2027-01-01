@@ -19,7 +19,7 @@ impl BuildLogKind {
         }
     }
     fn ext(&self) -> &'static str {
-        return "txt";
+        "txt"
     }
 }
 

@@ -5,7 +5,6 @@ use crate::{
         DbConnection,
         rustdoc::{PageKind, RustdocParams},
     },
-    handlers::builds,
     impl_axum_webpage,
     match_release::{LazyReleases, MatchedRelease, match_version},
     metadata::MetaData,
