@@ -161,13 +161,15 @@ impl BuildLog {
     }
 
     pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
-        storage
-            .get(&build_log_storage_path(self.build_id, &self.filename))
-            .await
+        storage.get(&self.storage_path()).await
     }
 
     pub fn filename(&self) -> &str {
         &self.filename
+    }
+
+    pub fn storage_path(&self) -> String {
+        build_log_storage_path(self.build_id, &self.filename)
     }
 
     /// `None` when the filename doesn't look like a build log.

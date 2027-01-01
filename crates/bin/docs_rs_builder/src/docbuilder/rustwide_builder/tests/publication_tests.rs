@@ -189,11 +189,7 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
         1
     );
     for log in build.logs()? {
-        assert!(blocking_storage.exists(&format!(
-            "build-logs/{}/{}",
-            build.id(),
-            log.filename()
-        ))?);
+        assert!(blocking_storage.exists(&log.storage_path())?);
     }
     assert!(
         blocking_storage
@@ -275,11 +271,7 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
             1
         );
         for log in build.logs()? {
-            assert!(blocking_storage.exists(&format!(
-                "build-logs/{}/{}",
-                build.id(),
-                log.filename()
-            ))?);
+            assert!(blocking_storage.exists(&log.storage_path())?);
         }
         assert!(
             blocking_storage
@@ -316,17 +308,11 @@ fn failed_additional_target_is_excluded_from_publication() -> Result<()> {
         release.doc_targets().unwrap(),
         vec!["x86_64-unknown-linux-gnu".to_string()]
     );
-    assert_eq!(
-        build
-            .target_log("docsrs-invalid-target", BuildLogKind::Html)?
-            .unwrap()
-            .successful(),
-        Some(false)
-    );
-    assert!(blocking_storage.exists(&format!(
-        "build-logs/{}/docsrs-invalid-target.txt",
-        build.id()
-    ))?);
+    let log = build
+        .target_log("docsrs-invalid-target", BuildLogKind::Html)?
+        .unwrap();
+    assert_eq!(log.successful(), Some(false));
+    assert!(blocking_storage.exists(&log.storage_path())?);
     assert!(blocking_storage.exists_in_archive(
         &rustdoc_archive_path(&name, &V0_1),
         None,
