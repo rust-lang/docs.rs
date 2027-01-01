@@ -2,6 +2,7 @@ use anyhow::Result;
 use docs_rs_storage::{AsyncStorage, Blob};
 use docs_rs_types::BuildId;
 use futures_util::TryStreamExt as _;
+use std::cmp::Ordering;
 
 #[derive(Debug, Copy, Clone, Default)]
 pub enum BuildLogKind {
@@ -82,11 +83,27 @@ impl NewBuildLog {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildLog {
     build_id: BuildId,
     filename: String,
     successful: Option<bool>,
+}
+
+impl Ord for BuildLog {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.filename
+            .cmp(&other.filename)
+            .then_with(|| self.build_id.0.cmp(&other.build_id.0))
+            // only to agree with `Eq`
+            .then_with(|| self.successful.cmp(&other.successful))
+    }
+}
+
+impl PartialOrd for BuildLog {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl BuildLog {

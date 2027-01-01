@@ -388,7 +388,7 @@ impl Build<InProgress> {
         self.logs
             .retain(|log| log.filename() != uploaded.filename());
         self.logs.push(uploaded);
-        self.logs.sort_by(|a, b| a.filename().cmp(b.filename()));
+        self.logs.sort();
         Ok(())
     }
 
