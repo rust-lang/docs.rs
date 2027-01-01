@@ -26,9 +26,6 @@ pub struct FinishedBuild {
     #[builder(field = Some(fake_rustc_version(date(1970, 1, 1))))]
     rustc_version: Option<RustcVersion>,
 
-    #[builder(into)]
-    db_build_log: Option<String>,
-
     #[builder(into, default = "docs.rs 1.0.0 (000000000 1970-01-01)")]
     docsrs_version: String,
 
@@ -102,16 +99,7 @@ impl FakeBuild {
             .save(conn)
             .await?;
 
-        // Historical rows, which can't be created through `Build`.
-        if let Some(db_build_log) = fake.db_build_log {
-            sqlx::query!(
-                "UPDATE builds SET output = $2 WHERE id = $1",
-                build_id.0,
-                db_build_log
-            )
-            .execute(&mut *conn)
-            .await?;
-        }
+        // A historical row, which can't be created through `Build`.
         if fake.rustc_version.is_none() {
             sqlx::query!(
                 "UPDATE builds SET rustc_version = NULL, rustc_nightly_date = NULL WHERE id = $1",
@@ -213,7 +201,7 @@ mod tests {
         assert_eq!(builds.len(), 2);
         assert!(matches!(builds[0].state(), BuildState::InProgress));
         assert!(matches!(builds[1].state(), BuildState::Finished(_)));
-        assert_eq!(builds[1].logs()?.len(), 1);
+        assert_eq!(builds[1].logs().len(), 1);
         Ok(())
     }
 }

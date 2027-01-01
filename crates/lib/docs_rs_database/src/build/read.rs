@@ -20,7 +20,6 @@ struct BuildRow {
     documentation_size: Option<ByteSize>,
     errors: Option<String>,
     error_kind: Option<String>,
-    has_legacy_output: bool,
     logs: LogRows,
 }
 
@@ -37,7 +36,6 @@ const SELECT_BUILDS: &str = r#"
         builds.documentation_size,
         builds.errors,
         builds.error_kind,
-        builds.output IS NOT NULL AS has_legacy_output,
         (
             SELECT array_agg(row(builds_logs.log_filename, builds_logs.success))
             FROM builds_logs
@@ -70,14 +68,13 @@ impl BuildRow {
                 docsrs_version: self.docsrs_version,
                 memory_peak: self.memory_peak,
                 documentation_size: self.documentation_size,
-                has_legacy_output: self.has_legacy_output,
             }),
         };
         Build {
             id: self.id,
             status: self.build_status,
             started_at: self.build_started,
-            logs: Some(BuildLog::from_rows(self.id, self.logs)).filter(|logs| !logs.is_empty()),
+            logs: BuildLog::from_rows(self.id, self.logs),
             state,
         }
     }
@@ -138,7 +135,10 @@ impl Build {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{logs::tests::log, tests::*, *};
+    use super::{
+        super::{logs::tests::log, tests::*, *},
+        *,
+    };
     use crate::{
         Config,
         releases::{initialize_crate, initialize_release},
@@ -150,7 +150,7 @@ mod tests {
     use docs_rs_utils::BUILD_VERSION;
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn typed_reads_preserve_metadata_scope_and_legacy_builds() -> Result<()> {
+    async fn typed_reads_preserve_metadata_and_scope() -> Result<()> {
         let metrics = TestMetrics::new();
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
@@ -174,21 +174,13 @@ mod tests {
         let id = finished.id();
         sqlx::query("INSERT INTO builds_logs (build_id, log_filename, success) VALUES ($1, 'target.txt', false)")
             .bind(id.0).execute(&mut *conn).await?;
-        sqlx::query("UPDATE builds SET output = 'legacy log' WHERE id = $1")
-            .bind(id.0)
-            .execute(&mut *conn)
-            .await?;
 
         let detail = Build::find_for_release(&mut conn, &KRATE, &V0_1, id)
             .await?
             .unwrap();
         assert_eq!(detail.status(), BuildStatus::Success);
         assert_eq!(detail.display_status(), BuildStatus::PartialFailure);
-        assert_eq!(
-            detail.logs()?,
-            [log(detail.id(), "target.txt", Some(false))]
-        );
-        assert!(detail.finished().is_some_and(Finished::has_legacy_output));
+        assert_eq!(detail.logs(), [log(detail.id(), "target.txt", Some(false))]);
         assert!(
             Build::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)
                 .await?
@@ -200,11 +192,6 @@ mod tests {
         assert_eq!(
             builds.iter().map(Build::id).collect::<Vec<_>>(),
             vec![in_progress.id(), id]
-        );
-        assert!(builds[0].fetch_legacy_output(&mut conn).await?.is_none());
-        assert_eq!(
-            builds[1].fetch_legacy_output(&mut conn).await?.unwrap(),
-            "legacy log"
         );
         assert!(matches!(builds[0].state(), BuildState::InProgress));
         assert!(builds[0].duration().is_some());
@@ -310,7 +297,7 @@ mod tests {
             .await?;
         let build = finish(build, &mut conn).await?;
         let reopened = Build::open(&mut conn, build.id()).await?;
-        assert_eq!(reopened.logs()?, [log(build.id(), "target.txt", None)]);
+        assert_eq!(reopened.logs(), [log(build.id(), "target.txt", None)]);
         assert_eq!(reopened.display_status(), BuildStatus::Success);
         Ok(())
     }

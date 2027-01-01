@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{Build, BuildLogKind, Finished};
+use docs_rs_database::build::{Build, BuildLogKind};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
@@ -69,7 +69,7 @@ pub(crate) async fn build_details_handler(
         })?
         .into_version();
 
-    let mut build = Build::find_for_release(&mut conn, params.name(), &version, id)
+    let build = Build::find_for_release(&mut conn, params.name(), &version, id)
         .await?
         .ok_or(AxumNope::BuildNotFound)?;
 
@@ -82,45 +82,32 @@ pub(crate) async fn build_details_handler(
     .await?;
     let params = params.apply_metadata(&metadata);
 
-    let (output, current_filename) = if build.finished().is_some_and(Finished::has_legacy_output) {
-        // legacy case, for old builds the build log was stored in the database.
-        let output = build
-            .fetch_legacy_output(&mut conn)
-            .await?
-            .unwrap_or_default();
-        (output, None)
+    // NOTE: we want to give back the db connection to the pool
+    // before we do the long S3 requests.
+    drop(conn);
+
+    let current_log = if let Some(filename) = &build_params.filename {
+        // if we have a given filename in the URL, we use that one.
+        Some(build.log(filename).ok_or(AxumNope::ResourceNotFound)?)
+    } else if let Some(default_target) = &metadata.default_target {
+        // without a filename in the URL, we try to show the build log
+        // for the default target, if we have one.
+        build.target_log(default_target, BuildLogKind::Html)
     } else {
-        // NOTE: we want to give back the db connection to the pool
-        // before we do the long S3 requests.
-        drop(conn);
-
-        build.load_stored_logs(&storage).await?;
-
-        let current_log = if let Some(filename) = &build_params.filename {
-            // if we have a given filename in the URL, we use that one.
-            Some(build.log(filename)?.ok_or(AxumNope::ResourceNotFound)?)
-        } else if let Some(default_target) = &metadata.default_target {
-            // without a filename in the URL, we try to show the build log
-            // for the default target, if we have one.
-            build.target_log(default_target, BuildLogKind::Html)?
-        } else {
-            // this can only happen when `releases.default_target` is NULL,
-            // which is the case for in-progress builds or builds which errored
-            // before we could determine the target.
-            // For early failures we show the build's error instead.
-            None
-        };
-
-        let output = if let Some(log) = current_log {
-            let blob = log.fetch(&storage).await?;
-            String::from_utf8(blob.content.into()).context("non-utf8 build log")?
-        } else {
-            "".to_string()
-        };
-        let current_filename = current_log.map(|log| log.filename().to_owned());
-
-        (output, current_filename)
+        // this can only happen when `releases.default_target` is NULL,
+        // which is the case for in-progress builds or builds which errored
+        // before we could determine the target.
+        // For early failures we show the build's error instead.
+        None
     };
+
+    let output = if let Some(log) = current_log {
+        let blob = log.fetch(&storage).await?;
+        String::from_utf8(blob.content.into()).context("non-utf8 build log")?
+    } else {
+        String::new()
+    };
+    let current_filename = current_log.map(|log| log.filename().to_owned());
 
     Ok(BuildDetailsPage {
         metadata,
@@ -243,49 +230,6 @@ mod tests {
 
             assert!(info_text.contains("# pre-build errors"), "{}", info_text);
             assert!(info_text.contains("some random error"), "{}", info_text);
-
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn db_build_logs() {
-        async_wrapper(|env| async move {
-            env.fake_release()
-                .await
-                .name("foo")
-                .version("0.1.0")
-                .builds(vec![
-                    FakeBuild::finished()
-                        .no_s3_build_log()
-                        .db_build_log("A build log")
-                        .build(),
-                ])
-                .create()
-                .await?;
-
-            let web = env.web_app().await;
-
-            let page = kuchikiki::parse_html().one(
-                web.get("/crate/foo/0.1.0/builds")
-                    .await?
-                    .error_for_status()?
-                    .text()
-                    .await?,
-            );
-
-            let node = page.select("ul > li a.release").unwrap().next().unwrap();
-            let url = {
-                let attrs = node.attributes.borrow();
-                attrs.get("href").unwrap().to_owned()
-            };
-
-            let page = kuchikiki::parse_html().one(web.get(&url).await?.text().await?);
-            assert!(get_all_log_links(&page).is_empty());
-
-            let log = page.select("pre").unwrap().next().unwrap().text_contents();
-
-            assert!(log.contains("A build log"));
 
             Ok(())
         });
@@ -416,7 +360,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn unregistered_logs_are_only_served_without_registered_ones() -> anyhow::Result<()> {
+    async fn unregistered_logs_are_not_served() -> anyhow::Result<()> {
         let env = TestEnvironment::new().await?;
         let release_id = env
             .fake_release()
@@ -446,21 +390,6 @@ mod tests {
         let page = kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
         assert_eq!(get_all_log_links(&page).len(), 1);
         assert_eq!(web.get(&log_url).await?.status(), 404);
-
-        // older builds don't have any registered logs
-        sqlx::query("DELETE FROM builds_logs WHERE build_id = $1")
-            .bind(build_id.0)
-            .execute(&mut *conn)
-            .await?;
-
-        let page = kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
-        assert_eq!(get_all_log_links(&page).len(), 2);
-        let body = web.assert_success(&log_url).await?.text().await?;
-        assert!(body.contains("unregistered log"));
-        assert_eq!(
-            web.get(&format!("{build_url}/missing.txt")).await?.status(),
-            404
-        );
 
         Ok(())
     }
@@ -505,48 +434,6 @@ mod tests {
         assert!(body.contains("log for other_target"));
 
         Ok(())
-    }
-
-    #[test]
-    fn both_build_logs() {
-        async_wrapper(|env| async move {
-            env.fake_release()
-                .await
-                .name("foo")
-                .version("0.1.0")
-                .builds(vec![
-                    FakeBuild::finished()
-                        .s3_build_log("A build log", true)
-                        .db_build_log("Another build log")
-                        .build(),
-                ])
-                .create()
-                .await?;
-
-            let web = env.web_app().await;
-
-            let page = kuchikiki::parse_html().one(
-                web.assert_success("/crate/foo/0.1.0/builds")
-                    .await?
-                    .text()
-                    .await?,
-            );
-
-            let node = page.select("ul > li a.release").unwrap().next().unwrap();
-            let url = {
-                let attrs = node.attributes.borrow();
-                attrs.get("href").unwrap().to_owned()
-            };
-
-            let page = kuchikiki::parse_html().one(web.get(&url).await?.text().await?);
-
-            let log = page.select("pre").unwrap().next().unwrap().text_contents();
-
-            // Relatively arbitrarily the DB is prioritised
-            assert!(log.contains("Another build log"));
-
-            Ok(())
-        });
     }
 
     #[test_case("42")]

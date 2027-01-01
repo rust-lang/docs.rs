@@ -69,7 +69,7 @@ impl Build<InProgress> {
             id: row.id,
             status: BuildStatus::InProgress,
             started_at: Some(row.build_started.expect("we just inserted it").to_jiff()),
-            logs: None,
+            logs: Vec::new(),
             state: InProgress,
         })
     }
@@ -83,10 +83,10 @@ impl Build<InProgress> {
         log: NewBuildLog,
     ) -> Result<()> {
         let uploaded = log.upload(conn, storage, self.id).await?;
-        let logs = self.logs.get_or_insert_default();
-        logs.retain(|log| log.filename() != uploaded.filename());
-        logs.push(uploaded);
-        logs.sort();
+        self.logs
+            .retain(|log| log.filename() != uploaded.filename());
+        self.logs.push(uploaded);
+        self.logs.sort();
         Ok(())
     }
 
@@ -178,7 +178,6 @@ impl Build<InProgress> {
                 docsrs_version: Some(docsrs_version.to_owned()),
                 memory_peak,
                 documentation_size,
-                has_legacy_output: false,
             },
         })
     }
@@ -291,7 +290,7 @@ mod tests {
             .save(&mut conn)
             .await?;
         assert_eq!(
-            finished.logs()?,
+            finished.logs(),
             [log(finished.id(), "target.txt", Some(false))]
         );
         assert_eq!(finished.state().error, Some(stored_error.clone()));
@@ -301,7 +300,7 @@ mod tests {
         assert_eq!(reopened.id(), finished.id());
         assert_eq!(reopened.status(), finished.status());
         assert_eq!(reopened.started_at, finished.started_at);
-        assert_eq!(reopened.logs()?, finished.logs()?);
+        assert_eq!(reopened.logs(), finished.logs());
         assert_eq!(
             reopened.state(),
             &BuildState::Finished(finished.state().clone())
@@ -638,11 +637,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("injected registration failure"));
-        assert!(build.logs().is_err());
-        assert_eq!(
-            BuildLog::list_stored(&storage, build.id()).await?,
-            [log(build.id(), "target.txt", None)]
-        );
+        assert!(build.logs().is_empty());
         Ok(())
     }
 
@@ -671,16 +666,10 @@ mod tests {
             log(build.id(), "target.txt", Some(true)),
             log(build.id(), "target_json.txt", Some(false)),
         ];
-        assert_eq!(build.logs()?, expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs()?, expected);
-        assert_eq!(
-            build.logs()?[0].fetch(&storage).await?.content,
-            &b"html"[..]
-        );
-        assert_eq!(
-            build.logs()?[1].fetch(&storage).await?.content,
-            &b"json"[..]
-        );
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(build.logs()[0].fetch(&storage).await?.content, &b"html"[..]);
+        assert_eq!(build.logs()[1].fetch(&storage).await?.content, &b"json"[..]);
         Ok(())
     }
 
@@ -698,9 +687,9 @@ mod tests {
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = finish(build, &mut conn).await?;
-        assert_eq!(build.logs()?, expected(build.id()));
+        assert_eq!(build.logs(), expected(build.id()));
         assert_eq!(
-            Build::open(&mut conn, build.id()).await?.logs()?,
+            Build::open(&mut conn, build.id()).await?.logs(),
             expected(build.id())
         );
 
@@ -709,10 +698,10 @@ mod tests {
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = build.fail_early().save(&mut conn).await?;
-        assert_eq!(build.logs()?, expected(build.id()));
+        assert_eq!(build.logs(), expected(build.id()));
         let reopened = Build::open(&mut conn, build.id()).await?;
         assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
-        assert_eq!(reopened.logs()?, expected(build.id()));
+        assert_eq!(reopened.logs(), expected(build.id()));
         Ok(())
     }
 
@@ -731,10 +720,10 @@ mod tests {
                 .await?;
         }
         let expected = [log(build.id(), "target.txt", Some(true))];
-        assert_eq!(build.logs()?, expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs()?, expected);
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         assert_eq!(
-            build.logs()?[0].fetch(&storage).await?.content,
+            build.logs()[0].fetch(&storage).await?.content,
             &b"succeeded"[..]
         );
         Ok(())
@@ -752,8 +741,8 @@ mod tests {
         let logs = ["b", "c", "a"].map(|target| new_log(target, "log", true));
         build.upload_logs(&mut conn, &storage, logs).await?;
         let expected = ["a.txt", "b.txt", "c.txt"].map(|name| log(build.id(), name, Some(true)));
-        assert_eq!(build.logs()?, expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs()?, expected);
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         Ok(())
     }
 

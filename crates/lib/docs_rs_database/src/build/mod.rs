@@ -9,8 +9,6 @@ mod transitions;
 pub use logs::{BuildLog, BuildLogKind, NewBuildLog};
 
 use self::logs::build_log_filename;
-use anyhow::{Context as _, Result};
-use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildError, BuildId, BuildStatus, ByteSize, Duration, RustcVersion};
 use jiff::Timestamp;
 
@@ -53,8 +51,6 @@ pub struct Finished {
     docsrs_version: Option<String>,
     memory_peak: Option<ByteSize>,
     documentation_size: Option<ByteSize>,
-    /// Old builds stored their output in the database, see [`Build::fetch_legacy_output`].
-    has_legacy_output: bool,
 }
 
 impl Finished {
@@ -68,10 +64,6 @@ impl Finished {
 
     pub fn memory_peak(&self) -> Option<ByteSize> {
         self.memory_peak
-    }
-
-    pub fn has_legacy_output(&self) -> bool {
-        self.has_legacy_output
     }
 }
 
@@ -95,8 +87,7 @@ pub struct Build<State = BuildState> {
     id: BuildId,
     status: BuildStatus,
     started_at: Option<Timestamp>,
-    /// `None` without registered logs, older builds can still have some in the storage.
-    logs: Option<Vec<BuildLog>>,
+    logs: Vec<BuildLog>,
     state: State,
 }
 
@@ -112,7 +103,7 @@ impl Build {
     /// Target failures only downgrade a successful build, never an existing failure.
     pub fn display_status(&self) -> BuildStatus {
         let failed_target = |log: &BuildLog| log.successful() == Some(false);
-        if self.status == BuildStatus::Success && self.logs.iter().flatten().any(failed_target) {
+        if self.status == BuildStatus::Success && self.logs.iter().any(failed_target) {
             BuildStatus::PartialFailure
         } else {
             self.status
@@ -161,60 +152,27 @@ impl<State> Build<State> {
         self.status
     }
 
-    /// An error when no logs are registered and [`Self::load_stored_logs`] wasn't called.
-    pub fn logs(&self) -> Result<&[BuildLog]> {
-        self.logs
-            .as_deref()
-            .context("build has no registered logs, call `load_stored_logs` first")
+    pub fn logs(&self) -> &[BuildLog] {
+        &self.logs
     }
 
-    /// Fails like [`Self::logs`], `None` for an unknown filename.
-    pub fn log(&self, filename: &str) -> Result<Option<&BuildLog>> {
-        Ok(self.logs()?.iter().find(|log| log.filename() == filename))
+    pub fn log(&self, filename: &str) -> Option<&BuildLog> {
+        self.logs.iter().find(|log| log.filename() == filename)
     }
 
-    pub fn target_log(&self, target: &str, kind: BuildLogKind) -> Result<Option<&BuildLog>> {
+    pub fn target_log(&self, target: &str, kind: BuildLogKind) -> Option<&BuildLog> {
         self.log(&build_log_filename(target, kind))
-    }
-
-    /// Older builds have no logs registered in the database, look for them in the storage.
-    pub async fn load_stored_logs(&mut self, storage: &AsyncStorage) -> Result<()> {
-        if self.logs.is_none() {
-            self.logs = Some(BuildLog::list_stored(storage, self.id).await?);
-        }
-        Ok(())
     }
 
     pub fn state(&self) -> &State {
         &self.state
-    }
-
-    /// Not part of the loaded build, since it can be large.
-    pub async fn fetch_legacy_output(
-        &self,
-        conn: &mut sqlx::PgConnection,
-    ) -> Result<Option<String>> {
-        Ok(
-            sqlx::query_scalar!("SELECT output FROM builds WHERE id = $1", self.id as _)
-                .fetch_optional(conn)
-                .await?
-                .flatten(),
-        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{logs::tests::log, *};
-    use crate::{
-        Config,
-        releases::{initialize_crate, initialize_release},
-        testing::TestDatabase,
-    };
-    use docs_rs_config::AppConfig as _;
-    use docs_rs_opentelemetry::testing::TestMetrics;
-    use docs_rs_storage::{StorageKind, testing::TestStorage};
-    use docs_rs_types::testing::{KRATE, V0_1};
+    use anyhow::Result;
     use jiff::SignedDuration;
 
     pub(super) const RUSTC_VERSION: &str = "rustc 1.84.0-nightly (e7c0d2750 2024-10-15)";
@@ -228,7 +186,7 @@ mod tests {
             id: BuildId(1),
             status,
             started_at: Some(seconds(1_000)),
-            logs: None,
+            logs: Vec::new(),
             state,
         }
     }
@@ -241,7 +199,6 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
-            has_legacy_output: false,
         }
     }
 
@@ -328,7 +285,7 @@ mod tests {
                 BuildStatus::PartialFailure,
             ] {
                 let mut build = snapshot(status, BuildState::Finished(finished_state()));
-                build.logs = Some(logs.clone());
+                build.logs = logs.clone();
                 let expected = if status == BuildStatus::Success && has_failed_targets {
                     BuildStatus::PartialFailure
                 } else {
@@ -372,62 +329,5 @@ mod tests {
         );
         build.started_at = None;
         assert_eq!(build.duration_at(started_at), None);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn unregistered_logs_have_to_be_loaded() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let started = Build::start(release_id).save(&mut conn).await?;
-        assert!(started.logs().is_err());
-
-        let mut build = Build::open(&mut conn, started.id()).await?;
-        assert_eq!(build.logs, started.logs);
-        assert!(build.logs().is_err());
-        assert!(build.log("target.txt").is_err());
-
-        // nothing found is a valid result
-        build.load_stored_logs(&storage).await?;
-        assert!(build.logs()?.is_empty());
-        assert!(build.log("target.txt")?.is_none());
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn legacy_output_is_fetched_on_demand() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(release_id).save(&mut conn).await?;
-        sqlx::query("UPDATE builds SET output = 'legacy log' WHERE id = $1")
-            .bind(build.id().0)
-            .execute(&mut *conn)
-            .await?;
-        let legacy = Build::open(&mut conn, build.id()).await?;
-        assert_eq!(
-            legacy.fetch_legacy_output(&mut conn).await?.unwrap(),
-            "legacy log"
-        );
-        // Content is read at fetch time, not carried by the build snapshot.
-        sqlx::query("UPDATE builds SET output = 'updated log' WHERE id = $1")
-            .bind(build.id().0)
-            .execute(&mut *conn)
-            .await?;
-        assert_eq!(
-            legacy.fetch_legacy_output(&mut conn).await?.unwrap(),
-            "updated log"
-        );
-        sqlx::query("UPDATE builds SET output = NULL WHERE id = $1")
-            .bind(build.id().0)
-            .execute(&mut *conn)
-            .await?;
-        assert!(legacy.fetch_legacy_output(&mut conn).await?.is_none());
-        Ok(())
     }
 }

@@ -1,7 +1,6 @@
 use anyhow::Result;
 use docs_rs_storage::{AsyncStorage, Blob};
 use docs_rs_types::BuildId;
-use futures_util::TryStreamExt as _;
 use std::cmp::Ordering;
 
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
@@ -137,29 +136,6 @@ impl BuildLog {
         logs
     }
 
-    /// Find the logs of older builds, which aren't registered in the database.
-    pub(super) async fn list_stored(
-        storage: &AsyncStorage,
-        build_id: BuildId,
-    ) -> Result<Vec<Self>> {
-        let prefix = build_log_storage_path(build_id, "");
-        let mut logs: Vec<_> = storage
-            .list_prefix(&prefix)
-            .await
-            .map_ok(|path| Self {
-                build_id,
-                filename: path
-                    .strip_prefix(&prefix)
-                    .expect("storage lists only keys under the requested prefix")
-                    .into(),
-                successful: None,
-            })
-            .try_collect()
-            .await?;
-        logs.sort();
-        Ok(logs)
-    }
-
     pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
         storage.get(&self.storage_path()).await
     }
@@ -245,7 +221,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn stored_logs_can_be_listed_and_fetched() -> Result<()> {
+    async fn stored_logs_can_be_fetched() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let build_id = BuildId(1);
@@ -257,10 +233,6 @@ pub(super) mod tests {
                 )
                 .await?;
         }
-        assert_eq!(
-            BuildLog::list_stored(&storage, build_id).await?,
-            [log(build_id, "a.txt", None), log(build_id, "b.txt", None)]
-        );
         assert_eq!(
             log(build_id, "a.txt", None).fetch(&storage).await?.content,
             &b"a.txt"[..]
