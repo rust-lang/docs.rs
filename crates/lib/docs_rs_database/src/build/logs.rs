@@ -94,7 +94,7 @@ impl Ord for BuildLog {
     fn cmp(&self, other: &Self) -> Ordering {
         self.filename
             .cmp(&other.filename)
-            .then_with(|| self.build_id.0.cmp(&other.build_id.0))
+            .then_with(|| self.build_id.cmp(&other.build_id))
             // only to agree with `Eq`
             .then_with(|| self.successful.cmp(&other.successful))
     }

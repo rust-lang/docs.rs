@@ -3,7 +3,9 @@ use std::{fmt, str::FromStr};
 
 macro_rules! decl_id {
     ($name:ident, $inner:ty) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, sqlx::Type,
+        )]
         #[sqlx(transparent)]
         pub struct $name(pub $inner);
 
