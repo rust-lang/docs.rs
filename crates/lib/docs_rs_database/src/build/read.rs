@@ -14,6 +14,7 @@ struct BuildRow {
     build_started: Option<Timestamp>,
     #[sqlx(try_from = "NullableTimestamp")]
     build_finished: Option<Timestamp>,
+    build_server: Option<String>,
     rustc_version: Option<RustcVersion>,
     docsrs_version: Option<String>,
     memory_peak: Option<ByteSize>,
@@ -30,6 +31,7 @@ const SELECT_BUILDS: &str = r#"
         builds.build_status,
         builds.build_started,
         builds.build_finished,
+        builds.build_server,
         builds.rustc_version,
         builds.docsrs_version,
         builds.memory_peak,
@@ -74,6 +76,7 @@ impl BuildRow {
             id: self.id,
             status: self.build_status,
             started_at: self.build_started,
+            build_server: self.build_server,
             logs: BuildLog::from_rows(self.id, self.logs),
             state,
         }

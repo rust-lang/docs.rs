@@ -68,6 +68,7 @@ impl Build<InProgress> {
             id: row.id,
             status: BuildStatus::InProgress,
             started_at: Some(row.build_started.expect("we just inserted it").to_jiff()),
+            build_server: Some(build_server),
             logs: Vec::new(),
             state: InProgress,
         })
@@ -169,6 +170,7 @@ impl Build<InProgress> {
             id: self.id,
             status,
             started_at: self.started_at,
+            build_server: self.build_server,
             logs: self.logs,
             state: Finished {
                 error,
@@ -216,6 +218,7 @@ impl Build<InProgress> {
             id: self.id,
             status: BuildStatus::Failure,
             started_at: self.started_at,
+            build_server: self.build_server,
             logs: self.logs,
             state: EarlyFailure {
                 finished_at: Some(row.build_finished.expect("we just set it").to_jiff()),
@@ -446,46 +449,22 @@ mod tests {
         let (_db, mut conn, release_id) = test_release().await?;
 
         let build = Build::start(release_id).save(&mut conn).await?;
-        let build_id = build.id();
+        assert_eq!(build.build_server(), hostname::get()?.to_str());
 
-        let id = sqlx::query_scalar!(
-            r#"SELECT id as "id: BuildId" FROM builds WHERE rid = $1"#,
-            release_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(build_id, id);
-
-        let another_build_id = Build::start(release_id).save(&mut conn).await?.id();
-        assert_ne!(build_id, another_build_id);
-
-        let build_server = sqlx::query_scalar!(
-            "SELECT build_server FROM builds WHERE id = $1",
-            another_build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(build_server.as_deref(), hostname::get()?.to_str());
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::InProgress));
+        assert_eq!(reopened.started_at, build.started_at);
+        assert_eq!(reopened.build_server(), build.build_server());
 
         // the configured name is kept when the build finishes
         let named = Build::start(release_id)
             .build_server("builder-1")
             .save(&mut conn)
-            .await?
-            .finish()
-            .rustc_version(&RUSTC_VERSION.parse()?)
-            .docsrs_version("docsrs_version")
-            .successful(true)
-            .save(&mut conn)
             .await?;
-        let build_server = sqlx::query_scalar!(
-            "SELECT build_server FROM builds WHERE id = $1",
-            named.id().0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(build_server.as_deref(), Some("builder-1"));
+        let named = finish(named, &mut conn).await?;
+        assert_eq!(named.build_server(), Some("builder-1"));
+        let reopened = Build::open(&mut conn, named.id()).await?;
+        assert_eq!(reopened.build_server(), Some("builder-1"));
 
         Ok(())
     }

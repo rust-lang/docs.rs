@@ -87,6 +87,7 @@ pub struct Build<State = BuildState> {
     id: BuildId,
     status: BuildStatus,
     started_at: Option<Timestamp>,
+    build_server: Option<String>,
     logs: Vec<BuildLog>,
     state: State,
 }
@@ -152,6 +153,10 @@ impl<State> Build<State> {
         self.status
     }
 
+    pub fn build_server(&self) -> Option<&str> {
+        self.build_server.as_deref()
+    }
+
     pub fn logs(&self) -> &[BuildLog] {
         &self.logs
     }
@@ -198,6 +203,7 @@ mod tests {
             id: BuildId(1),
             status,
             started_at: started_at.map(seconds),
+            build_server: None,
             logs: Vec::new(),
             state,
         }
