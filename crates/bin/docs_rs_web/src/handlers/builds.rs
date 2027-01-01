@@ -20,7 +20,7 @@ use constant_time_eq::constant_time_eq;
 use docs_rs_build_limits::Limits;
 use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_context::Context;
-use docs_rs_database::build::{Build, BuildState};
+use docs_rs_database::build::Build;
 use docs_rs_types::{BuildStatus, KrateName, Priority, Version};
 use http::StatusCode;
 use std::sync::Arc;

@@ -233,15 +233,27 @@ impl Build {
         }
     }
 
-    pub fn rustc_version(&self) -> Option<&RustcVersion> {
+    fn finished(&self) -> Option<&Finished> {
         match &self.state {
-            BuildState::Finished(state) => state.rustc_version.as_ref(),
+            BuildState::Finished(state) => Some(state),
             BuildState::InProgress | BuildState::EarlyFailure(_) => None,
         }
     }
 
+    pub fn rustc_version(&self) -> Option<&RustcVersion> {
+        self.finished()?.rustc_version.as_ref()
+    }
+
+    pub fn docsrs_version(&self) -> Option<&str> {
+        self.finished()?.docsrs_version.as_deref()
+    }
+
+    pub fn memory_peak(&self) -> Option<ByteSize> {
+        self.finished()?.memory_peak
+    }
+
     pub fn has_legacy_output(&self) -> bool {
-        matches!(&self.state, BuildState::Finished(state) if state.has_legacy_output)
+        self.finished().is_some_and(|state| state.has_legacy_output)
     }
 
     fn finished_at(&self) -> Option<Timestamp> {
@@ -261,7 +273,7 @@ impl Build {
     }
 
     /// Compute elapsed time at a supplied instant for in-progress builds.
-    pub fn duration_at(&self, now: Timestamp) -> Option<Duration> {
+    fn duration_at(&self, now: Timestamp) -> Option<Duration> {
         let end = match &self.state {
             BuildState::InProgress => now,
             _ => self.finished_at()?,
@@ -277,10 +289,6 @@ impl<State> Build<State> {
 
     pub fn status(&self) -> BuildStatus {
         self.status
-    }
-
-    pub fn started_at(&self) -> Option<Timestamp> {
-        self.started_at
     }
 
     /// Empty for older builds, whose logs can only be found via [`BuildLog::list_stored`].
@@ -732,7 +740,7 @@ mod tests {
         let reopened = Build::open(&mut conn, finished.id()).await?;
         assert_eq!(reopened.id(), finished.id());
         assert_eq!(reopened.status(), finished.status());
-        assert_eq!(reopened.started_at(), finished.started_at());
+        assert_eq!(reopened.started_at, finished.started_at);
         assert_eq!(reopened.logs(), finished.logs());
         assert_eq!(
             reopened.state(),
@@ -791,7 +799,7 @@ mod tests {
             Some("docs.rs test")
         );
         assert!(finished.state().finished_at.is_some());
-        assert!(finished.started_at().is_some());
+        assert!(finished.started_at.is_some());
         let id = finished.id();
         sqlx::query("INSERT INTO builds_logs (build_id, log_filename, success) VALUES ($1, 'target.txt', false)")
             .bind(id.0).execute(&mut *conn).await?;
