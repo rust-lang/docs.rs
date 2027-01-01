@@ -23,7 +23,7 @@ impl ReleaseBuildStatus {
                  build_status as "build_status: BuildStatus"
              FROM release_build_status
              WHERE rid = $1"#,
-            release_id.0,
+            release_id as _,
         )
         .fetch_optional(&mut *conn)
         .await?)
@@ -72,7 +72,7 @@ impl ReleaseBuildStatus {
                      FROM releases
                      WHERE releases.id = release_build_status.rid
                  ) as "crate_id!: CrateId""#,
-            release_id.0,
+            release_id as _,
         )
         .fetch_one(&mut *conn)
         .await?;
