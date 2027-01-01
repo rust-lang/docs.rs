@@ -46,12 +46,11 @@ fn build_log_storage_path(build_id: BuildId, filename: &str) -> String {
 
 /// A target log to upload and register.
 #[derive(bon::Builder)]
+#[builder(on(String, into))]
 pub struct NewBuildLog {
-    #[builder(into)]
     target: String,
     #[builder(default)]
     kind: BuildLogKind,
-    #[builder(into)]
     log: String,
     successful: bool,
 }

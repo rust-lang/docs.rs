@@ -108,7 +108,7 @@ impl Build<InProgress> {
     pub async fn finish(
         self,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
-        #[builder(into)] rustc_version: &RustcVersion,
+        rustc_version: &RustcVersion,
         #[builder(into, default = format!("docsrs {BUILD_VERSION}"))] docsrs_version: String,
         successful: bool,
         documentation_size: Option<ByteSize>,
