@@ -415,101 +415,96 @@ mod tests {
         });
     }
 
-    #[test]
-    fn unregistered_logs_are_only_served_without_registered_ones() {
-        async_wrapper(|env| async move {
-            let release_id = env
-                .fake_release()
-                .await
-                .name("foo")
-                .version("0.1.0")
-                .builds(vec![
-                    FakeBuild::finished()
-                        .s3_build_log("A build log", true)
-                        .build(),
-                ])
-                .create()
-                .await?;
-            let mut conn = env.async_conn().await?;
-            let build_id = build_ids_for_release(&mut conn, release_id).await[0];
-            env.storage()?
-                .store_one(
-                    format!("build-logs/{build_id}/unregistered.txt"),
-                    "unregistered log",
-                )
-                .await?;
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unregistered_logs_are_only_served_without_registered_ones() -> anyhow::Result<()> {
+        let env = TestEnvironment::new().await?;
+        let release_id = env
+            .fake_release()
+            .await
+            .name("foo")
+            .version("0.1.0")
+            .builds(vec![
+                FakeBuild::finished()
+                    .s3_build_log("A build log", true)
+                    .build(),
+            ])
+            .create()
+            .await?;
+        let mut conn = env.async_conn().await?;
+        let build_id = build_ids_for_release(&mut conn, release_id).await[0];
+        env.storage()?
+            .store_one(
+                format!("build-logs/{build_id}/unregistered.txt"),
+                "unregistered log",
+            )
+            .await?;
 
-            let web = env.web_app().await;
-            let build_url = format!("/crate/foo/0.1.0/builds/{build_id}");
-            let log_url = format!("{build_url}/unregistered.txt");
+        let web = env.web_app().await;
+        let build_url = format!("/crate/foo/0.1.0/builds/{build_id}");
+        let log_url = format!("{build_url}/unregistered.txt");
 
-            let page =
-                kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
-            assert_eq!(get_all_log_links(&page).len(), 1);
-            assert_eq!(web.get(&log_url).await?.status(), 404);
+        let page = kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
+        assert_eq!(get_all_log_links(&page).len(), 1);
+        assert_eq!(web.get(&log_url).await?.status(), 404);
 
-            // older builds don't have any registered logs
-            sqlx::query("DELETE FROM builds_logs WHERE build_id = $1")
-                .bind(build_id.0)
-                .execute(&mut *conn)
-                .await?;
+        // older builds don't have any registered logs
+        sqlx::query("DELETE FROM builds_logs WHERE build_id = $1")
+            .bind(build_id.0)
+            .execute(&mut *conn)
+            .await?;
 
-            let page =
-                kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
-            assert_eq!(get_all_log_links(&page).len(), 2);
-            let body = web.assert_success(&log_url).await?.text().await?;
-            assert!(body.contains("unregistered log"));
-            assert_eq!(
-                web.get(&format!("{build_url}/missing.txt")).await?.status(),
-                404
-            );
+        let page = kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
+        assert_eq!(get_all_log_links(&page).len(), 2);
+        let body = web.assert_success(&log_url).await?.text().await?;
+        assert!(body.contains("unregistered log"));
+        assert_eq!(
+            web.get(&format!("{build_url}/missing.txt")).await?.status(),
+            404
+        );
 
-            Ok(())
-        });
+        Ok(())
     }
 
-    #[test]
-    fn in_progress_build_shows_uploaded_logs() {
-        async_wrapper(|env| async move {
-            let release_id = env
-                .fake_release()
-                .await
-                .name("foo")
-                .version("0.1.0")
-                .create()
-                .await?;
-            let mut conn = env.async_conn().await?;
-            let mut build = Build::start(release_id).save(&mut conn).await?;
-            for (target, successful) in [("other_target", true), ("failed_target", false)] {
-                let log = NewBuildLog::builder()
-                    .target(target)
-                    .log(format!("log for {target}"))
-                    .successful(successful)
-                    .build();
-                build.upload_log(&mut conn, env.storage()?, log).await?;
-            }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn in_progress_build_shows_uploaded_logs() -> anyhow::Result<()> {
+        let env = TestEnvironment::new().await?;
+        let release_id = env
+            .fake_release()
+            .await
+            .name("foo")
+            .version("0.1.0")
+            .create()
+            .await?;
+        let mut conn = env.async_conn().await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        for (target, successful) in [("other_target", true), ("failed_target", false)] {
+            let log = NewBuildLog::builder()
+                .target(target)
+                .log(format!("log for {target}"))
+                .successful(successful)
+                .build();
+            build.upload_log(&mut conn, env.storage()?, log).await?;
+        }
 
-            let web = env.web_app().await;
-            let build_url = format!("/crate/foo/0.1.0/builds/{}", build.id());
-            let page =
-                kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
-            assert_eq!(
-                get_all_log_links(&page),
-                ["failed_target.txt", "other_target.txt"]
-                    .map(|name| (name.to_owned(), format!("{build_url}/{name}")))
-            );
-            assert_eq!(page.select("ul > li .fa-xmark").unwrap().count(), 1);
-            assert_eq!(page.select("ul > li .fa-check").unwrap().count(), 1);
+        let web = env.web_app().await;
+        let build_url = format!("/crate/foo/0.1.0/builds/{}", build.id());
+        let page = kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
+        assert_eq!(
+            get_all_log_links(&page),
+            ["failed_target.txt", "other_target.txt"]
+                .map(|name| (name.to_owned(), format!("{build_url}/{name}")))
+        );
+        assert_eq!(page.select("ul > li .fa-xmark").unwrap().count(), 1);
+        assert_eq!(page.select("ul > li .fa-check").unwrap().count(), 1);
 
-            let body = web
-                .assert_success(&format!("{build_url}/other_target.txt"))
-                .await?
-                .text()
-                .await?;
-            assert!(body.contains("log for other_target"));
+        let body = web
+            .assert_success(&format!("{build_url}/other_target.txt"))
+            .await?
+            .text()
+            .await?;
+        assert!(body.contains("log for other_target"));
 
-            Ok(())
-        });
+        Ok(())
     }
 
     #[test]
