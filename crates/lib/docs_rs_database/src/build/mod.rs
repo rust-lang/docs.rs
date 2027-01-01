@@ -138,10 +138,7 @@ const SELECT_BUILDS: &str = r#"
         builds.error_kind,
         builds.output IS NOT NULL AS has_legacy_output,
         (
-            SELECT array_agg(
-                row(builds_logs.log_filename, builds_logs.success)
-                ORDER BY builds_logs.log_filename
-            )
+            SELECT array_agg(row(builds_logs.log_filename, builds_logs.success))
             FROM builds_logs
             WHERE builds_logs.build_id = builds.id
         ) AS logs
