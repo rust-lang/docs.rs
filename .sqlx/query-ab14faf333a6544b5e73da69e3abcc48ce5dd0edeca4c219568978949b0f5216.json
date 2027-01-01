@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             errors = $4,\n             documentation_size = $5,\n             documentation_file_count = $10,\n             rustc_nightly_date = $6,\n             build_finished = NOW(),\n             error_kind = $7,\n             memory_peak = $8\n         WHERE\n            id = $9\n         RETURNING\n            rid as \"rid: ReleaseId\",\n            build_finished,\n            output IS NOT NULL as \"has_legacy_output!\",\n            (\n                SELECT array_agg(row(l.log_filename, l.success) ORDER BY l.log_filename)\n                FROM builds_logs l WHERE l.build_id = builds.id\n            ) as \"logs: Vec<(String, Option<bool>)>\" ",
+  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             errors = $4,\n             documentation_size = $5,\n             documentation_file_count = $10,\n             rustc_nightly_date = $6,\n             build_finished = NOW(),\n             error_kind = $7,\n             memory_peak = $8\n         WHERE\n            id = $9\n         RETURNING\n            rid as \"rid: ReleaseId\",\n            build_finished,\n            output IS NOT NULL as \"has_legacy_output!\" ",
   "describe": {
     "columns": [
       {
@@ -29,12 +29,6 @@
         "ordinal": 2,
         "name": "has_legacy_output!",
         "type_info": "Bool",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 3,
-        "name": "logs: Vec<(String, Option<bool>)>",
-        "type_info": "RecordArray",
         "origin": "Expression"
       }
     ],
@@ -67,9 +61,8 @@
     "nullable": [
       false,
       true,
-      null,
       null
     ]
   },
-  "hash": "69a9cc0ccf4f0f1d96b7769a2fb91f99a1fdb4a0cf354e00d27b099bb2042293"
+  "hash": "ab14faf333a6544b5e73da69e3abcc48ce5dd0edeca4c219568978949b0f5216"
 }

@@ -20,10 +20,7 @@ use jiff_sqlx::ToSqlx as _;
 use tracing::debug;
 
 #[derive(Debug)]
-pub struct InProgress {
-    /// Uploaded by this handle, [`Build::finish`] saves them in the database.
-    logs: Vec<BuildLog>,
-}
+pub struct InProgress;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
@@ -35,8 +32,6 @@ pub struct Finished {
     pub docsrs_version: Option<String>,
     pub memory_peak: Option<ByteSize>,
     pub documentation_size: Option<ByteSize>,
-    /// Empty for older builds, whose logs can only be found via [`Build::stored_logs`].
-    pub logs: Vec<BuildLog>,
     /// Old builds stored their output in the database, see [`Build::fetch_legacy_output`].
     pub has_legacy_output: bool,
 }
@@ -85,6 +80,7 @@ pub struct Build<State = BuildState> {
     id: BuildId,
     status: BuildStatus,
     started_at: Option<Timestamp>,
+    logs: Vec<BuildLog>,
     state: State,
 }
 
@@ -136,11 +132,8 @@ impl BuildRow {
     fn into_build(self) -> Result<Build> {
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
-        // Older builds could fail after publishing their logs, without storing versions.
-        let logs = logs_from_rows(self.logs);
         let early_failure = self.rustc_version.is_none()
             && self.docsrs_version.is_none()
-            && logs.is_empty()
             && !self.has_legacy_output;
         let state = match (self.build_status, early_failure) {
             (BuildStatus::InProgress, _) if self.build_finished.is_none() => BuildState::InProgress,
@@ -157,7 +150,6 @@ impl BuildRow {
                 docsrs_version: self.docsrs_version,
                 memory_peak: self.memory_peak,
                 documentation_size: self.documentation_size,
-                logs,
                 has_legacy_output: self.has_legacy_output,
             }),
             _ => {
@@ -171,6 +163,7 @@ impl BuildRow {
             id: self.id,
             status: self.build_status,
             started_at: self.build_started,
+            logs: logs_from_rows(self.logs),
             state,
         })
     }
@@ -240,7 +233,8 @@ impl Build {
             id: self.id,
             status: self.status,
             started_at: self.started_at,
-            state: InProgress { logs: Vec::new() },
+            logs: self.logs,
+            state: InProgress,
         })
     }
 
@@ -262,14 +256,11 @@ impl Build {
 
     /// Target failures only downgrade a successful build, never an existing failure.
     pub fn display_status(&self) -> BuildStatus {
-        match &self.state {
-            BuildState::Finished(state)
-                if self.status == BuildStatus::Success
-                    && state.logs.iter().any(|log| log.successful() == Some(false)) =>
-            {
-                BuildStatus::PartialFailure
-            }
-            _ => self.status,
+        let failed_target = |log: &BuildLog| log.successful() == Some(false);
+        if self.status == BuildStatus::Success && self.logs.iter().any(failed_target) {
+            BuildStatus::PartialFailure
+        } else {
+            self.status
         }
     }
 
@@ -277,13 +268,6 @@ impl Build {
         match &self.state {
             BuildState::Finished(state) => state.rustc_version.as_ref(),
             BuildState::InProgress | BuildState::EarlyFailure(_) => None,
-        }
-    }
-
-    pub fn logs(&self) -> &[BuildLog] {
-        match &self.state {
-            BuildState::Finished(state) => &state.logs,
-            BuildState::InProgress | BuildState::EarlyFailure(_) => &[],
         }
     }
 
@@ -328,6 +312,11 @@ impl<State> Build<State> {
 
     pub fn started_at(&self) -> Option<Timestamp> {
         self.started_at
+    }
+
+    /// Empty for older builds, whose logs can only be found via [`Self::stored_logs`].
+    pub fn logs(&self) -> &[BuildLog] {
+        &self.logs
     }
 
     pub fn state(&self) -> &State {
@@ -418,14 +407,17 @@ impl Build<InProgress> {
             id: row.id,
             status: BuildStatus::InProgress,
             started_at: row.build_started.map(|ts| ts.to_jiff()),
-            state: InProgress { logs: Vec::new() },
+            logs: Vec::new(),
+            state: InProgress,
         })
     }
 
-    /// Upload up to eight logs concurrently. Successful uploads are kept even when
-    /// others fail, a repeated upload replaces the earlier one.
+    /// Upload up to eight logs concurrently, then register them in the database.
+    /// Successful uploads are registered even when others fail, a repeated upload
+    /// replaces the earlier one.
     pub async fn upload_logs(
         &mut self,
+        conn: &mut sqlx::PgConnection,
         storage: &AsyncStorage,
         logs: impl IntoIterator<Item = NewBuildLog>,
     ) -> Result<()> {
@@ -440,16 +432,33 @@ impl Build<InProgress> {
         }))
         .await;
 
+        let mut uploaded = Vec::new();
         let mut result = Ok(());
         for upload in uploads {
             match upload {
-                Ok(log) => {
-                    self.state.logs.retain(|old| old.filename != log.filename);
-                    self.state.logs.push(log);
-                }
+                Ok(log) => uploaded.push(log),
                 Err(err) => result = result.and(Err(err)),
             }
         }
+
+        let (filenames, successes): (Vec<_>, Vec<_>) = uploaded
+            .iter()
+            .map(|log| (log.filename.clone(), log.successful))
+            .unzip();
+        sqlx::query!(
+            "INSERT INTO builds_logs(build_id, log_filename, success)
+         SELECT $1, * FROM UNNEST($2::text[], $3::bool[])
+         ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
+            self.id as _,
+            &filenames as &[String],
+            &successes as &[Option<bool>],
+        )
+        .execute(conn)
+        .await?;
+
+        self.logs.retain(|log| !filenames.contains(&log.filename));
+        self.logs.extend(uploaded);
+        self.logs.sort_by(|a, b| a.filename.cmp(&b.filename));
         result
     }
 
@@ -484,23 +493,6 @@ impl Build<InProgress> {
             .transpose()
             .context("documentation file count exceeds PostgreSQL BIGINT range")?;
 
-        let (filenames, successes): (Vec<_>, Vec<_>) = self
-            .state
-            .logs
-            .into_iter()
-            .map(|log| (log.filename, log.successful))
-            .unzip();
-        sqlx::query!(
-            "INSERT INTO builds_logs(build_id, log_filename, success)
-         SELECT $1, * FROM UNNEST($2::text[], $3::bool[])
-         ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
-            self.id as _,
-            &filenames as &[String],
-            &successes as &[Option<bool>],
-        )
-        .execute(&mut *conn)
-        .await?;
-
         let row = sqlx::query!(
             r#"UPDATE builds
          SET
@@ -519,11 +511,7 @@ impl Build<InProgress> {
          RETURNING
             rid as "rid: ReleaseId",
             build_finished,
-            output IS NOT NULL as "has_legacy_output!",
-            (
-                SELECT array_agg(row(l.log_filename, l.success) ORDER BY l.log_filename)
-                FROM builds_logs l WHERE l.build_id = builds.id
-            ) as "logs: Vec<(String, Option<bool>)>" "#,
+            output IS NOT NULL as "has_legacy_output!" "#,
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
@@ -545,6 +533,7 @@ impl Build<InProgress> {
             id: self.id,
             status,
             started_at: self.started_at,
+            logs: self.logs,
             state: Finished {
                 errors: error.as_ref().map(|err| err.to_string()),
                 error_kind: error.as_ref().map(|err| err.kind().to_owned()),
@@ -553,7 +542,6 @@ impl Build<InProgress> {
                 docsrs_version: Some(docsrs_version.to_owned()),
                 memory_peak,
                 documentation_size,
-                logs: logs_from_rows(row.logs),
                 has_legacy_output: row.has_legacy_output,
             },
         })
@@ -598,6 +586,7 @@ impl Build<InProgress> {
             id: self.id,
             status: BuildStatus::Failure,
             started_at: self.started_at,
+            logs: self.logs,
             state: EarlyFailure {
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
                 errors: error.as_ref().map(|err| err.to_string()),
@@ -653,6 +642,7 @@ mod tests {
             id: BuildId(1),
             status,
             started_at: Some(seconds(1_000)),
+            logs: Vec::new(),
             state,
         }
     }
@@ -666,7 +656,6 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
-            logs: Vec::new(),
             has_legacy_output: false,
         }
     }
@@ -733,13 +722,8 @@ mod tests {
                 BuildStatus::Failure,
                 BuildStatus::PartialFailure,
             ] {
-                let build = snapshot(
-                    status,
-                    BuildState::Finished(Finished {
-                        logs: logs.clone(),
-                        ..finished_state()
-                    }),
-                );
+                let mut build = snapshot(status, BuildState::Finished(finished_state()));
+                build.logs = logs.clone();
                 let expected = if status == BuildStatus::Success && has_failed_targets {
                     BuildStatus::PartialFailure
                 } else {
@@ -777,6 +761,7 @@ mod tests {
         let mut build = Build::start(&mut conn, release_id, None).await?;
         build
             .upload_logs(
+                &mut conn,
                 &storage,
                 [NewBuildLog::builder()
                     .target("target")
@@ -800,7 +785,7 @@ mod tests {
             .error(&error)
             .save(&mut conn)
             .await?;
-        assert_eq!(finished.state().logs, [log("target.txt", Some(false))]);
+        assert_eq!(finished.logs(), [log("target.txt", Some(false))]);
         assert_eq!(
             finished.state().errors.as_deref(),
             Some("build error: failure")
@@ -825,6 +810,7 @@ mod tests {
         assert_eq!(reopened.id(), finished.id());
         assert_eq!(reopened.status(), finished.status());
         assert_eq!(reopened.started_at(), finished.started_at());
+        assert_eq!(reopened.logs(), finished.logs());
         assert_eq!(
             reopened.state(),
             &BuildState::Finished(finished.state().clone())
@@ -961,34 +947,25 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn failure_with_logs_or_legacy_output_is_not_early() -> Result<()> {
+    async fn failure_with_legacy_output_is_not_early() -> Result<()> {
         let metrics = TestMetrics::new();
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        for sql in [
-            "INSERT INTO builds_logs (build_id, log_filename, success) VALUES ($1, 'a.txt', NULL)",
-            "UPDATE builds SET output = 'legacy log' WHERE id = $1",
-        ] {
-            let build = Build::start(&mut conn, release_id, None)
-                .await?
-                .fail_early()
-                .save(&mut conn)
-                .await?;
-            sqlx::query(sql)
-                .bind(build.id().0)
-                .execute(&mut *conn)
-                .await?;
-            let build = Build::open(&mut conn, build.id()).await?;
-            assert!(matches!(build.state(), BuildState::Finished(_)));
-            assert_eq!(build.status(), BuildStatus::Failure);
-            if build.has_legacy_output() {
-                assert!(build.logs().is_empty());
-            } else {
-                assert_eq!(build.logs(), [log("a.txt", None)]);
-            }
-        }
+        let build = Build::start(&mut conn, release_id, None)
+            .await?
+            .fail_early()
+            .save(&mut conn)
+            .await?;
+        sqlx::query("UPDATE builds SET output = 'legacy log' WHERE id = $1")
+            .bind(build.id().0)
+            .execute(&mut *conn)
+            .await?;
+        let build = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(build.state(), BuildState::Finished(_)));
+        assert!(build.has_legacy_output());
+        assert_eq!(build.status(), BuildStatus::Failure);
         Ok(())
     }
 

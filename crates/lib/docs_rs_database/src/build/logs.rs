@@ -90,7 +90,7 @@ pub(super) mod tests {
     use super::*;
     use crate::{
         Config,
-        build::{Build, Finished, InProgress},
+        build::{Build, BuildState, Finished, InProgress},
         releases::{initialize_crate, initialize_release},
         testing::TestDatabase,
     };
@@ -192,7 +192,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn failed_log_registration_rolls_back_finish() -> Result<()> {
+    async fn failed_registration_is_an_error_and_keeps_no_log() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
@@ -200,19 +200,17 @@ pub(super) mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let mut build = Build::start(&mut conn, release_id, None).await?;
-        build
-            .upload_logs(&storage, [new_log("target", "log", true)])
-            .await?;
-        let id = build.id();
         sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
         sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
-        let error = finish(build, &mut conn).await.unwrap_err();
+        let error = build
+            .upload_logs(&mut conn, &storage, [new_log("target", "log", true)])
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("injected registration failure"));
-        assert!(
-            Build::open(&mut conn, id)
-                .await?
-                .into_in_progress()
-                .is_some()
+        assert!(build.logs().is_empty());
+        assert_eq!(
+            build.stored_logs(&storage).await?,
+            [log("target.txt", None)]
         );
         Ok(())
     }
@@ -272,7 +270,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn finish_saves_successful_uploads_when_others_fail() -> Result<()> {
+    async fn successful_uploads_are_registered_when_others_fail() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
@@ -291,21 +289,13 @@ pub(super) mod tests {
                 .successful(false)
                 .build(),
         ];
-        assert!(build.upload_logs(&storage, logs).await.is_err());
-        assert!(Build::open(&mut conn, build.id()).await?.logs().is_empty());
-
-        let build = finish(build, &mut conn).await?;
-        assert_eq!(
-            build.state().logs,
-            [
-                log("target.txt", Some(true)),
-                log("target_json.txt", Some(false))
-            ]
-        );
-        assert_eq!(
-            Build::open(&mut conn, build.id()).await?.logs(),
-            build.state().logs
-        );
+        assert!(build.upload_logs(&mut conn, &storage, logs).await.is_err());
+        let expected = [
+            log("target.txt", Some(true)),
+            log("target_json.txt", Some(false)),
+        ];
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         assert_eq!(
             build.fetch_log(&storage, "target.txt").await?.content,
             &b"html"[..]
@@ -314,6 +304,35 @@ pub(super) mod tests {
             build.fetch_log(&storage, "target_json.txt").await?.content,
             &b"json"[..]
         );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_are_kept_by_both_transitions() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let expected = [log("target.txt", Some(true))];
+        build
+            .upload_logs(&mut conn, &storage, [new_log("target", "log", true)])
+            .await?;
+        let build = finish(build, &mut conn).await?;
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+
+        let mut build = Build::start(&mut conn, release_id, None).await?;
+        build
+            .upload_logs(&mut conn, &storage, [new_log("target", "log", true)])
+            .await?;
+        let build = build.fail_early().save(&mut conn).await?;
+        assert_eq!(build.logs(), expected);
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
+        assert_eq!(reopened.logs(), expected);
         Ok(())
     }
 
@@ -328,11 +347,16 @@ pub(super) mod tests {
         let mut build = Build::start(&mut conn, release_id, None).await?;
         for (content, successful) in [("failed", false), ("succeeded", true)] {
             build
-                .upload_logs(&storage, [new_log("target", content, successful)])
+                .upload_logs(
+                    &mut conn,
+                    &storage,
+                    [new_log("target", content, successful)],
+                )
                 .await?;
         }
-        let build = finish(build, &mut conn).await?;
-        assert_eq!(build.state().logs, [log("target.txt", Some(true))]);
+        let expected = [log("target.txt", Some(true))];
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         assert_eq!(
             build.fetch_log(&storage, "target.txt").await?.content,
             &b"succeeded"[..]

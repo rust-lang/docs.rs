@@ -213,6 +213,7 @@ impl FakeBuild {
             } else {
                 build
                     .upload_logs(
+                        &mut *conn,
                         storage,
                         [NewBuildLog::builder()
                             .target(default_target)
@@ -235,6 +236,7 @@ impl FakeBuild {
             } else {
                 build
                     .upload_logs(
+                        &mut *conn,
                         storage,
                         [NewBuildLog::builder()
                             .target(target)

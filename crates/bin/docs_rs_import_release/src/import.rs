@@ -180,6 +180,7 @@ async fn import_test_release_inner(
     info!("uploading fake build logs");
     build
         .upload_logs(
+            &mut *conn,
             storage,
             all_targets.iter().map(|target| {
                 NewBuildLog::builder()
