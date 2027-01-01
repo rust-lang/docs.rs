@@ -28,7 +28,8 @@ use docs_rs_storage::{
     source_archive_path,
 };
 use docs_rs_types::{
-    BuildStatus, ByteSize, CompressionAlgorithm, CrateId, KrateName, ReleaseId, Version,
+    BuildStatus, ByteSize, CompressionAlgorithm, CrateId, KrateName, ReleaseId, RustcVersion,
+    Version,
 };
 use docs_rs_utils::{Handle, RUSTDOC_STATIC_STORAGE_PREFIX, spawn_blocking};
 use futures_util::future::try_join_all;
@@ -109,6 +110,7 @@ impl Drop for RustwideBuilder {
 /// Completed build and source data needed to publish a release.
 /// Publish before another build cleans up the environment's artifact directory.
 struct BuiltRelease {
+    rustc_version: RustcVersion,
     result: ReleaseBuildResult,
     statistics: SandboxStatistics,
     source_dir: tempfile::TempDir,
@@ -370,6 +372,7 @@ impl RustwideBuilder {
     fn build_release(&mut self, name: &KrateName, version: &Version) -> Result<BuiltRelease> {
         info!("building package {} {}", name, version);
 
+        let rustc_version = self.environment.rustc_version()?;
         let limits = self.get_limits(name)?;
         let krate = Crate::sparse_registry(
             self.registry_config.sparse_index_host.clone(),
@@ -397,6 +400,7 @@ impl RustwideBuilder {
         let full_build_result = fetched.run(|build| Ok(build.build_docs()))?;
 
         Ok(BuiltRelease {
+            rustc_version,
             statistics: full_build_result.statistics().clone(),
             result: full_build_result.into_inner(),
             source_dir,
@@ -417,22 +421,12 @@ impl RustwideBuilder {
         release: BuiltRelease,
     ) -> Result<(Build<Finished>, BuildPackageSummary)> {
         let BuiltRelease {
+            rustc_version,
             result: release_build_result,
             statistics: build_statistics,
             source_dir,
             source_stats,
         } = release;
-        let rustc_version = match self.environment.rustc_version() {
-            Ok(version) => version,
-            Err(err) => {
-                let error = RustwideBuildError::Other(err);
-                self.runtime.block_on(async {
-                    let mut conn = self.db.get_async().await?;
-                    build.fail_early().error(&error).save(&mut conn).await
-                })?;
-                return Err(error.into());
-            }
-        };
         let docsrs_version = format!("docsrs {BUILDER_VERSION}");
         let build_succeeded = release_build_result.build_succeeded();
         let memory_peak = build_statistics.memory_peak_bytes().map(ByteSize::b);

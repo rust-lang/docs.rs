@@ -541,6 +541,7 @@ fn regeneration_failure_does_not_request_queue_reattempt() -> Result<()> {
         Ok(build.build_docs())
     })?;
     let release = BuiltRelease {
+        rustc_version: builder.environment.rustc_version()?,
         statistics: full_build_result.statistics().clone(),
         result: full_build_result.into_inner(),
         source_dir,
