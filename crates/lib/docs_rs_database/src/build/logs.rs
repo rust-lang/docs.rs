@@ -72,8 +72,9 @@ impl NewBuildLog {
         sqlx::query!(
             "INSERT INTO builds_logs(build_id, log_filename, success)
              VALUES ($1, $2, $3)
-             ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
-            build_id.0,
+             ON CONFLICT (build_id, log_filename)
+             DO UPDATE SET success = EXCLUDED.success",
+            build_id as _,
             uploaded.filename,
             uploaded.successful,
         )
