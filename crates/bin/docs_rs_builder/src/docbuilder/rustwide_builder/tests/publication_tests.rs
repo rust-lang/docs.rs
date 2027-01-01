@@ -41,24 +41,16 @@ fn publish_release(
     name: &KrateName,
     release: BuiltRelease,
 ) -> Result<BuildPackageSummary> {
-    let (crate_id, release_id, build) = env.runtime().block_on(async {
+    let (crate_id, release_id, mut build) = env.runtime().block_on(async {
         let mut conn = env.pool()?.get_async().await?;
         let crate_id = initialize_crate(&mut conn, name).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let build = Build::start(release_id).save(&mut conn).await?;
         Ok::<_, Error>((crate_id, release_id, build))
     })?;
-    let (finished, summary) =
-        builder.publish_release(name, &V0_1, crate_id, release_id, build, release)?;
-    assert_eq!(
-        finished.status(),
-        if summary.successful {
-            BuildStatus::Success
-        } else {
-            BuildStatus::Failure
-        }
-    );
-    Ok(summary)
+    let rustc_version = release.rustc_version.clone();
+    let result = builder.publish_release(name, &V0_1, crate_id, release_id, &mut build, release);
+    builder.finish_package_build(build, &rustc_version, None, result)
 }
 
 #[test]

@@ -7,7 +7,7 @@ use docs_rs_cargo_metadata::MetadataPackage;
 use docs_rs_context::Context;
 use docs_rs_database::{
     Pool,
-    build::{Build, BuildLogKind, Finished, InProgress, NewBuildLog, StoredError},
+    build::{Build, BuildLogKind, InProgress, NewBuildLog, StoredError},
     build_servers::BuildServerReport,
     releases::{
         add_doc_coverage, fetch_release_build_status, finish_release, initialize_crate,
@@ -115,6 +115,13 @@ struct BuiltRelease {
     statistics: SandboxStatistics,
     source_dir: tempfile::TempDir,
     source_stats: ArchiveStatistics,
+}
+
+/// What's left to store in the build after publishing its release.
+struct PublishedRelease {
+    successful: bool,
+    documentation_stats: Option<ArchiveStatistics>,
+    error: Option<StoredError>,
 }
 
 impl RustwideBuilder {
@@ -338,7 +345,7 @@ impl RustwideBuilder {
             });
         }
 
-        let (crate_id, release_id, build) = self.runtime.block_on(async {
+        let (crate_id, release_id, mut build) = self.runtime.block_on(async {
             let mut conn = self.db.get_async().await?;
             let crate_id = initialize_crate(&mut conn, name).await?;
             let release_id = initialize_release(&mut conn, crate_id, version).await?;
@@ -349,23 +356,68 @@ impl RustwideBuilder {
             Ok::<_, Error>((crate_id, release_id, build))
         })?;
 
-        match self.build_release(name, version) {
-            Ok(release) => self
-                .publish_release(name, version, crate_id, release_id, build, release)
-                .map(|(_, summary)| summary),
-            Err(err) => self.runtime.block_on(async {
-                let mut conn = self.db.get_async().await?;
-                build
-                    .fail_early()
-                    .error(&RustwideBuildError::Other(err))
-                    .save(&mut conn)
-                    .await?;
-                Ok(BuildPackageSummary {
-                    successful: false,
-                    should_reattempt: true,
-                })
-            }),
-        }
+        let release = match self.build_release(name, version) {
+            Ok(release) => release,
+            Err(err) => {
+                return self.runtime.block_on(async {
+                    let mut conn = self.db.get_async().await?;
+                    build
+                        .fail_early()
+                        .error(&RustwideBuildError::Other(err))
+                        .save(&mut conn)
+                        .await?;
+                    Ok(BuildPackageSummary {
+                        successful: false,
+                        should_reattempt: true,
+                    })
+                });
+            }
+        };
+
+        let rustc_version = release.rustc_version.clone();
+        let memory_peak = release.statistics.memory_peak_bytes().map(ByteSize::b);
+        let result = self.publish_release(name, version, crate_id, release_id, &mut build, release);
+        self.finish_package_build(build, &rustc_version, memory_peak, result)
+    }
+
+    fn finish_package_build(
+        &self,
+        build: Build<InProgress>,
+        rustc_version: &RustcVersion,
+        memory_peak: Option<ByteSize>,
+        result: Result<PublishedRelease>,
+    ) -> Result<BuildPackageSummary> {
+        let should_reattempt = result.is_err();
+        // NOTE: this might hide some errors from us, while only surfacing them in the build
+        // result.
+        // At some point we might introduce a special error type which additionally reports
+        // to sentry.
+        let published = result.unwrap_or_else(|err| PublishedRelease {
+            successful: false,
+            documentation_stats: None,
+            error: Some(StoredError::from(&RustwideBuildError::Other(err))),
+        });
+        let successful = published.successful;
+        let stats = published.documentation_stats;
+
+        self.runtime.block_on(async {
+            let mut conn = self.db.get_async().await?;
+            build
+                .finish()
+                .rustc_version(rustc_version)
+                .successful(successful)
+                .maybe_documentation_size(stats.as_ref().map(|s| s.original_size))
+                .maybe_documentation_file_count(stats.as_ref().map(|s| s.file_count))
+                .maybe_memory_peak(memory_peak)
+                .maybe_error(published.error)
+                .save(&mut conn)
+                .await
+        })?;
+
+        Ok(BuildPackageSummary {
+            successful,
+            should_reattempt,
+        })
     }
 
     #[instrument(skip(self))]
@@ -417,228 +469,195 @@ impl RustwideBuilder {
         version: &Version,
         crate_id: CrateId,
         release_id: ReleaseId,
-        mut build: Build<InProgress>,
+        build: &mut Build<InProgress>,
         release: BuiltRelease,
-    ) -> Result<(Build<Finished>, BuildPackageSummary)> {
+    ) -> Result<PublishedRelease> {
         let BuiltRelease {
-            rustc_version,
             result: release_build_result,
-            statistics: build_statistics,
             source_dir,
             source_stats,
+            ..
         } = release;
+        let local_storage = tempfile::tempdir_in(&self.config.temp_dir)?;
+        let mut algs = HashSet::from([source_stats.alg]);
+        let cargo_metadata = release_build_result.cargo_metadata();
+
+        if release_build_result
+            .targets()
+            .any(|t| t.regenerate_lockfile().is_some())
+        {
+            self.builder_metrics.lockfile_regenerated.add(1, &[]);
+        }
+
         let build_succeeded = release_build_result.build_succeeded();
-        let memory_peak = build_statistics.memory_peak_bytes().map(ByteSize::b);
-        let build_error = release_build_result
-            .default_target()
-            .documentation()
-            .as_inner()
-            .err()
-            .map(StoredError::from);
-        let mut documentation_stats = None;
-        let result = (|| -> Result<()> {
-            let local_storage = tempfile::tempdir_in(&self.config.temp_dir)?;
-            let mut algs = HashSet::from([source_stats.alg]);
-            let cargo_metadata = release_build_result.cargo_metadata();
+        let has_docs = release_build_result.has_docs();
+        let default_target = release_build_result.default_target().target().to_string();
 
-            if release_build_result
-                .targets()
-                .any(|t| t.regenerate_lockfile().is_some())
-            {
-                self.builder_metrics.lockfile_regenerated.add(1, &[]);
-            }
+        let mut successful_targets = Vec::new();
+        let documentation_stats = if has_docs {
+            copy_target_docs(release_build_result.default_target(), local_storage.path())?;
+            successful_targets.push(default_target.clone());
 
-            let has_docs = release_build_result.has_docs();
-            let default_target = release_build_result.default_target().target().to_string();
-
-            let mut successful_targets = Vec::new();
-            documentation_stats = if has_docs {
-                copy_target_docs(release_build_result.default_target(), local_storage.path())?;
-                successful_targets.push(default_target.clone());
-
-                for target in release_build_result.other_targets() {
-                    if target.documentation_succeeded() {
-                        copy_target_docs(target, local_storage.path())?;
-                        successful_targets.push(target.target().to_string());
-                    }
-                }
-
-                let doc_stats = self.runtime.block_on(self.storage.store_all_in_archive(
-                    &rustdoc_archive_path(name, version),
-                    local_storage.path(),
-                ))?;
-                self.builder_metrics
-                    .record_documentation_size(doc_stats.original_size);
-                algs.insert(doc_stats.alg);
-                Some(doc_stats)
-            } else {
-                None
-            };
-
-            info!("uploading build logs...");
-
-            // NOTE: right now we only upload logs for the html build & the json build.
-            // The new library also collects logs from all other steps, I didn't dig into
-            // if these would be useful for crate developers at all, and leave them as they
-            // are right now.
-            let logs = release_build_result.targets().flat_map(|target| {
-                let (html, json) = (target.documentation(), target.rustdoc_json());
-                let html_ok = target.documentation_succeeded();
-
-                [
-                    (BuildLogKind::Html, html.log(), html_ok),
-                    (BuildLogKind::Json, json.log(), json.is_ok()),
-                ]
-                .into_iter()
-                .filter_map(move |(kind, log, successful)| {
-                    let Some(log) = log else {
-                        error!(build_target = target.target(), ?kind, "missing build log");
-                        return None;
-                    };
-                    Some(
-                        NewBuildLog::builder()
-                            .kind(kind)
-                            .log(log)
-                            .target(target.target())
-                            .successful(successful)
-                            .build(),
-                    )
-                })
-            });
-
-            let mut async_conn = self.runtime.block_on(self.db.get_async())?;
-            self.runtime
-                .block_on(build.upload_logs(&mut async_conn, &self.storage, logs))?;
-
-            self.publish_json(name, version, &release_build_result);
-
-            if build_succeeded {
-                self.builder_metrics.successful_builds.add(1, &[]);
-            } else if cargo_metadata.root().is_library() {
-                self.builder_metrics.failed_builds.add(1, &[]);
-            } else {
-                self.builder_metrics.non_library_builds.add(1, &[]);
-            }
-
-            let release_data = match self
-                .runtime
-                .block_on(self.registry_api.get_release_data(name, version))
-            {
-                Ok(data) => data,
-                Err(err) => {
-                    error!(%name, %version, ?err, "could not fetch releases-data");
-                    None
+            for target in release_build_result.other_targets() {
+                if target.documentation_succeeded() {
+                    copy_target_docs(target, local_storage.path())?;
+                    successful_targets.push(target.target().to_string());
                 }
             }
-            .unwrap_or_else(ReleaseData::dummy);
 
-            let cargo_metadata = cargo_metadata.root();
-            let repository = self.get_repo(cargo_metadata)?;
-            let current_release_build_status = self
-                .runtime
-                .block_on(fetch_release_build_status(&mut async_conn, release_id))?;
-
-            if !build_succeeded && current_release_build_status == Some(BuildStatus::Success) {
-                info!(
-                    "build was unsuccessful, but the release was already successfully built in the past. Skipping release record update."
-                );
-                return Ok(());
-            }
-
-            let has_examples = source_dir.path().join("examples").is_dir();
-            self.runtime.block_on(finish_release(
-                &mut async_conn,
-                crate_id,
-                release_id,
-                cargo_metadata,
-                source_dir.path(),
-                &default_target,
-                successful_targets,
-                &release_data,
-                has_docs,
-                has_examples,
-                algs,
-                repository,
-                source_stats.original_size,
-                source_stats.file_count,
+            let doc_stats = self.runtime.block_on(self.storage.store_all_in_archive(
+                &rustdoc_archive_path(name, version),
+                local_storage.path(),
             ))?;
-
-            if let Some(repository_id) = repository {
-                self.runtime.block_on(workspaces::update_repository_stats(
-                    &mut async_conn,
-                    repository_id,
-                ))?;
-            }
-
-            if let Ok(Some(doc_coverage)) =
-                release_build_result.default_target().coverage().as_inner()
-            {
-                self.runtime.block_on(add_doc_coverage(
-                    &mut async_conn,
-                    release_id,
-                    *doc_coverage,
-                ))?;
-            }
-
-            match self
-                .runtime
-                .block_on(self.registry_api.get_crate_data(name))
-            {
-                Ok(crate_data) => self.runtime.block_on(update_crate_data_in_database(
-                    &mut async_conn,
-                    name,
-                    &crate_data,
-                ))?,
-                Err(err) => {
-                    error!(%name, %version, ?err, "could not fetch crate & owner data");
-                }
-            }
-
-            if build_succeeded {
-                for prefix in &["rustdoc", "sources"] {
-                    let prefix = format!("{prefix}/{name}/{version}/");
-                    debug!("cleaning old storage folder {}", prefix);
-                    self.blocking_storage.delete_prefix(&prefix)?;
-                }
-            }
-
-            self.runtime.block_on(async move {
-                drop(async_conn);
-            });
-            local_storage.close()?;
-            Ok(())
-        })();
-
-        let (successful, should_reattempt, error) = match result {
-            Ok(()) => (build_succeeded, false, build_error),
-            Err(err) => (
-                false,
-                true,
-                Some(StoredError::from(&RustwideBuildError::Other(err))),
-            ),
+            self.builder_metrics
+                .record_documentation_size(doc_stats.original_size);
+            algs.insert(doc_stats.alg);
+            Some(doc_stats)
+        } else {
+            None
         };
 
-        let finished_build = self.runtime.block_on(async {
-            let mut conn = self.db.get_async().await?;
-            build
-                .finish()
-                .rustc_version(&rustc_version)
-                .successful(successful)
-                .maybe_documentation_size(documentation_stats.as_ref().map(|s| s.original_size))
-                .maybe_documentation_file_count(documentation_stats.as_ref().map(|s| s.file_count))
-                .maybe_memory_peak(memory_peak)
-                .maybe_error(error)
-                .save(&mut conn)
-                .await
-        })?;
+        info!("uploading build logs...");
 
-        Ok((
-            finished_build,
-            BuildPackageSummary {
-                successful,
-                should_reattempt,
-            },
-        ))
+        // NOTE: right now we only upload logs for the html build & the json build.
+        // The new library also collects logs from all other steps, I didn't dig into
+        // if these would be useful for crate developers at all, and leave them as they
+        // are right now.
+        let mut async_conn = self.runtime.block_on(self.db.get_async())?;
+        for target in release_build_result.targets() {
+            let (html, json) = (target.documentation(), target.rustdoc_json());
+            for (kind, log, successful) in [
+                (
+                    BuildLogKind::Html,
+                    html.log(),
+                    target.documentation_succeeded(),
+                ),
+                (BuildLogKind::Json, json.log(), json.is_ok()),
+            ] {
+                let Some(log) = log else {
+                    error!(
+                        build_target = target.target(),
+                        ?kind,
+                        successful,
+                        "missing build log"
+                    );
+                    continue;
+                };
+                let log = NewBuildLog::builder()
+                    .target(target.target())
+                    .kind(kind)
+                    .log(log)
+                    .successful(successful)
+                    .build();
+                self.runtime
+                    .block_on(build.upload_log(&mut async_conn, &self.storage, log))?;
+            }
+        }
+
+        self.publish_json(name, version, &release_build_result);
+
+        let published = PublishedRelease {
+            successful: build_succeeded,
+            documentation_stats,
+            error: release_build_result
+                .default_target()
+                .documentation()
+                .as_inner()
+                .err()
+                .map(StoredError::from),
+        };
+
+        if build_succeeded {
+            self.builder_metrics.successful_builds.add(1, &[]);
+        } else if cargo_metadata.root().is_library() {
+            self.builder_metrics.failed_builds.add(1, &[]);
+        } else {
+            self.builder_metrics.non_library_builds.add(1, &[]);
+        }
+
+        let release_data = match self
+            .runtime
+            .block_on(self.registry_api.get_release_data(name, version))
+        {
+            Ok(data) => data,
+            Err(err) => {
+                error!(%name, %version, ?err, "could not fetch releases-data");
+                None
+            }
+        }
+        .unwrap_or_else(ReleaseData::dummy);
+
+        let cargo_metadata = cargo_metadata.root();
+        let repository = self.get_repo(cargo_metadata)?;
+        let current_release_build_status = self
+            .runtime
+            .block_on(fetch_release_build_status(&mut async_conn, release_id))?;
+
+        if !build_succeeded && current_release_build_status == Some(BuildStatus::Success) {
+            info!(
+                "build was unsuccessful, but the release was already successfully built in the past. Skipping release record update."
+            );
+            return Ok(published);
+        }
+
+        let has_examples = source_dir.path().join("examples").is_dir();
+        self.runtime.block_on(finish_release(
+            &mut async_conn,
+            crate_id,
+            release_id,
+            cargo_metadata,
+            source_dir.path(),
+            &default_target,
+            successful_targets,
+            &release_data,
+            has_docs,
+            has_examples,
+            algs,
+            repository,
+            source_stats.original_size,
+            source_stats.file_count,
+        ))?;
+
+        if let Some(repository_id) = repository {
+            self.runtime.block_on(workspaces::update_repository_stats(
+                &mut async_conn,
+                repository_id,
+            ))?;
+        }
+
+        if let Ok(Some(doc_coverage)) = release_build_result.default_target().coverage().as_inner()
+        {
+            self.runtime
+                .block_on(add_doc_coverage(&mut async_conn, release_id, *doc_coverage))?;
+        }
+
+        match self
+            .runtime
+            .block_on(self.registry_api.get_crate_data(name))
+        {
+            Ok(crate_data) => self.runtime.block_on(update_crate_data_in_database(
+                &mut async_conn,
+                name,
+                &crate_data,
+            ))?,
+            Err(err) => {
+                error!(%name, %version, ?err, "could not fetch crate & owner data");
+            }
+        }
+
+        if build_succeeded {
+            for prefix in &["rustdoc", "sources"] {
+                let prefix = format!("{prefix}/{name}/{version}/");
+                debug!("cleaning old storage folder {}", prefix);
+                self.blocking_storage.delete_prefix(&prefix)?;
+            }
+        }
+
+        self.runtime.block_on(async move {
+            drop(async_conn);
+        });
+        local_storage.close()?;
+        Ok(published)
     }
 
     #[instrument(skip(self, release))]
