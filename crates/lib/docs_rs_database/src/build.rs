@@ -137,14 +137,14 @@ impl BuildError for CompletionError {
 
 /// State of a build loaded from the database, only known at runtime.
 #[derive(Debug, Clone, PartialEq)]
-pub enum AnyState {
+pub enum BuildState {
     InProgress,
     Finished(Finished),
     EarlyFailure(EarlyFailure),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Build<State = AnyState> {
+pub struct Build<State = BuildState> {
     id: BuildId,
     started_at: Option<Timestamp>,
     state: State,
@@ -197,13 +197,13 @@ impl BuildRow {
         // completion timestamps describe when either kind of attempt ended.
         let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
         let state = match (self.build_status, early_failure) {
-            (BuildStatus::InProgress, _) if self.build_finished.is_none() => AnyState::InProgress,
-            (BuildStatus::Failure, true) => AnyState::EarlyFailure(EarlyFailure {
+            (BuildStatus::InProgress, _) if self.build_finished.is_none() => BuildState::InProgress,
+            (BuildStatus::Failure, true) => BuildState::EarlyFailure(EarlyFailure {
                 finished_at: self.build_finished,
                 errors: self.errors,
                 error_kind: self.error_kind,
             }),
-            (status, _) if status != BuildStatus::InProgress => AnyState::Finished(Finished {
+            (status, _) if status != BuildStatus::InProgress => BuildState::Finished(Finished {
                 status,
                 errors: self.errors,
                 error_kind: self.error_kind,
@@ -289,7 +289,7 @@ impl Build {
 
     /// Get the handle for completing the build, if it is still in progress.
     pub fn into_in_progress(self) -> Option<Build<InProgress>> {
-        matches!(self.state, AnyState::InProgress).then_some(Build {
+        matches!(self.state, BuildState::InProgress).then_some(Build {
             id: self.id,
             started_at: self.started_at,
             state: InProgress,
@@ -298,32 +298,32 @@ impl Build {
 
     pub fn errors(&self) -> Option<&str> {
         match &self.state {
-            AnyState::InProgress => None,
-            AnyState::Finished(state) => state.errors.as_deref(),
-            AnyState::EarlyFailure(state) => state.errors.as_deref(),
+            BuildState::InProgress => None,
+            BuildState::Finished(state) => state.errors.as_deref(),
+            BuildState::EarlyFailure(state) => state.errors.as_deref(),
         }
     }
 
     pub fn error_kind(&self) -> Option<&str> {
         match &self.state {
-            AnyState::InProgress => None,
-            AnyState::Finished(state) => state.error_kind.as_deref(),
-            AnyState::EarlyFailure(state) => state.error_kind.as_deref(),
+            BuildState::InProgress => None,
+            BuildState::Finished(state) => state.error_kind.as_deref(),
+            BuildState::EarlyFailure(state) => state.error_kind.as_deref(),
         }
     }
 
     pub fn status(&self) -> BuildStatus {
         match &self.state {
-            AnyState::InProgress => BuildStatus::InProgress,
-            AnyState::EarlyFailure(_) => BuildStatus::Failure,
-            AnyState::Finished(state) => state.status,
+            BuildState::InProgress => BuildStatus::InProgress,
+            BuildState::EarlyFailure(_) => BuildStatus::Failure,
+            BuildState::Finished(state) => state.status,
         }
     }
 
     /// Target failures only downgrade a successful build, never an existing failure.
     pub fn display_status(&self) -> BuildStatus {
         match &self.state {
-            AnyState::Finished(state)
+            BuildState::Finished(state)
                 if state.status == BuildStatus::Success && state.has_failed_targets =>
             {
                 BuildStatus::PartialFailure
@@ -334,16 +334,16 @@ impl Build {
 
     pub fn rustc_version(&self) -> Option<&RustcVersion> {
         match &self.state {
-            AnyState::Finished(state) => state.rustc_version.as_ref(),
-            AnyState::InProgress | AnyState::EarlyFailure(_) => None,
+            BuildState::Finished(state) => state.rustc_version.as_ref(),
+            BuildState::InProgress | BuildState::EarlyFailure(_) => None,
         }
     }
 
     fn finished_at(&self) -> Option<Timestamp> {
         match &self.state {
-            AnyState::InProgress => None,
-            AnyState::Finished(state) => state.finished_at,
-            AnyState::EarlyFailure(state) => state.finished_at,
+            BuildState::InProgress => None,
+            BuildState::Finished(state) => state.finished_at,
+            BuildState::EarlyFailure(state) => state.finished_at,
         }
     }
 
@@ -358,7 +358,7 @@ impl Build {
     /// Compute elapsed time at a supplied instant for in-progress builds.
     pub fn duration_at(&self, now: Timestamp) -> Option<Duration> {
         let end = match &self.state {
-            AnyState::InProgress => now,
+            BuildState::InProgress => now,
             _ => self.finished_at()?,
         };
         end.duration_since(self.started_at?).try_into().ok()
@@ -741,7 +741,7 @@ mod tests {
         Timestamp::from_second(second).unwrap()
     }
 
-    fn snapshot(state: AnyState) -> Build {
+    fn snapshot(state: BuildState) -> Build {
         Build {
             id: BuildId(1),
             started_at: Some(seconds(1_000)),
@@ -816,7 +816,7 @@ mod tests {
     fn finished_duration_uses_completion_not_now() {
         let now = seconds(0);
         let finished_at = |finished_at| {
-            snapshot(AnyState::Finished(Finished {
+            snapshot(BuildState::Finished(Finished {
                 finished_at,
                 ..finished_state(BuildStatus::Success)
             }))
@@ -830,7 +830,7 @@ mod tests {
         assert_eq!(build.duration_at(now), None);
         assert_eq!(finished_at(None).duration_at(now), None);
         assert_eq!(finished_at(Some(seconds(999))).duration_at(now), None);
-        let early = snapshot(AnyState::EarlyFailure(EarlyFailure {
+        let early = snapshot(BuildState::EarlyFailure(EarlyFailure {
             finished_at: None,
             errors: None,
             error_kind: None,
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn early_failure_duration_uses_completion_time() {
         let finished_at = Some(seconds(1_042));
-        let build = snapshot(AnyState::EarlyFailure(EarlyFailure {
+        let build = snapshot(BuildState::EarlyFailure(EarlyFailure {
             finished_at,
             errors: None,
             error_kind: None,
@@ -882,7 +882,7 @@ mod tests {
                 BuildStatus::Failure,
                 BuildStatus::PartialFailure,
             ] {
-                let build = snapshot(AnyState::Finished(Finished {
+                let build = snapshot(BuildState::Finished(Finished {
                     has_failed_targets,
                     ..finished_state(status)
                 }));
@@ -895,11 +895,11 @@ mod tests {
             }
         }
         assert_eq!(
-            snapshot(AnyState::InProgress).display_status(),
+            snapshot(BuildState::InProgress).display_status(),
             BuildStatus::InProgress
         );
         assert_eq!(
-            snapshot(AnyState::EarlyFailure(EarlyFailure {
+            snapshot(BuildState::EarlyFailure(EarlyFailure {
                 finished_at: None,
                 errors: None,
                 error_kind: None,
@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(reopened.started_at(), finished.started_at());
         assert_eq!(
             reopened.state(),
-            &AnyState::Finished(finished.state().clone())
+            &BuildState::Finished(finished.state().clone())
         );
         let early = Build::start(&mut conn, release_id, None)
             .await?
@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn in_progress_duration_at() {
         let started_at = seconds(1_000);
-        let mut build = snapshot(AnyState::InProgress);
+        let mut build = snapshot(BuildState::InProgress);
         assert_eq!(
             build.duration_at(started_at + SignedDuration::from_secs(42)),
             Some(std::time::Duration::from_secs(42).into())
@@ -1153,7 +1153,7 @@ mod tests {
         assert_eq!(detail.status(), BuildStatus::Success);
         assert_eq!(detail.display_status(), BuildStatus::PartialFailure);
         assert!(
-            matches!(detail.state(), AnyState::Finished(finished) if finished.has_failed_targets)
+            matches!(detail.state(), BuildState::Finished(finished) if finished.has_failed_targets)
         );
         assert!(
             Build::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)
@@ -1172,14 +1172,14 @@ mod tests {
             builds[1].fetch_legacy_output(&mut conn).await?.unwrap(),
             "legacy log"
         );
-        assert!(matches!(builds[0].state(), AnyState::InProgress));
+        assert!(matches!(builds[0].state(), BuildState::InProgress));
         assert!(builds[0].duration().is_some());
 
         // Successful historical rows need not have either lifecycle timestamp.
         sqlx::query("UPDATE builds SET build_started = NULL, build_finished = NULL, rustc_version = NULL WHERE id = $1")
             .bind(id.0).execute(&mut *conn).await?;
         let legacy = Build::open(&mut conn, id).await?;
-        assert!(matches!(legacy.state(), AnyState::Finished(_)));
+        assert!(matches!(legacy.state(), BuildState::Finished(_)));
         assert!(legacy.build_time().is_none());
         assert!(legacy.duration().is_none());
         Ok(())
@@ -1278,7 +1278,7 @@ mod tests {
             .await?;
         assert!(stale.fail_early().save(&mut conn).await.is_err());
         let finished = Build::open(&mut conn, id).await?;
-        assert!(matches!(finished.state(), AnyState::Finished(_)));
+        assert!(matches!(finished.state(), BuildState::Finished(_)));
         assert_eq!(finished.status(), BuildStatus::Success);
         Ok(())
     }
@@ -1300,7 +1300,7 @@ mod tests {
         assert!(reopened.duration().is_some());
         assert!(matches!(
             Build::open(&mut conn, early.id()).await?.state(),
-            AnyState::EarlyFailure(_)
+            BuildState::EarlyFailure(_)
         ));
         // Historical failures remain early even without a known end time.
         sqlx::query("UPDATE builds SET build_finished = NULL WHERE id = $1")
@@ -1308,7 +1308,7 @@ mod tests {
             .execute(&mut *conn)
             .await?;
         let historical = Build::open(&mut conn, early.id()).await?;
-        assert!(matches!(historical.state(), AnyState::EarlyFailure(_)));
+        assert!(matches!(historical.state(), BuildState::EarlyFailure(_)));
         assert!(historical.duration().is_none());
         let finished = Build::start(&mut conn, release_id, None)
             .await?
@@ -1320,7 +1320,7 @@ mod tests {
             .await?;
         assert!(matches!(
             Build::open(&mut conn, finished.id()).await?.state(),
-            AnyState::Finished(_)
+            BuildState::Finished(_)
         ));
         Ok(())
     }

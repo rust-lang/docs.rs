@@ -284,7 +284,7 @@ mod tests {
     use docs_rs_config::AppConfig as _;
     use docs_rs_database::{
         Config,
-        build::AnyState,
+        build::BuildState,
         releases::{initialize_crate, initialize_release},
         testing::TestDatabase,
     };
@@ -322,9 +322,9 @@ mod tests {
                 .create(&mut conn, &storage, release_id, "x86_64-unknown-linux-gnu")
                 .await?;
             assert!(match index {
-                0 | 1 => matches!(build.state(), AnyState::Finished(_)),
-                2 | 3 => matches!(build.state(), AnyState::EarlyFailure(_)),
-                4 => matches!(build.state(), AnyState::InProgress),
+                0 | 1 => matches!(build.state(), BuildState::Finished(_)),
+                2 | 3 => matches!(build.state(), BuildState::EarlyFailure(_)),
+                4 => matches!(build.state(), BuildState::InProgress),
                 _ => unreachable!(),
             });
         }

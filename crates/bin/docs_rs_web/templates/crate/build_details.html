@@ -76,7 +76,7 @@
                     {%- endif -%}
 
                     {%- match build.state() -%}
-                    {%- when AnyState::Finished(finished) -%}
+                    {%- when BuildState::Finished(finished) -%}
                     {%- if let Some(rustc_version) = finished.rustc_version -%}
                         <p>
                         # rustc version

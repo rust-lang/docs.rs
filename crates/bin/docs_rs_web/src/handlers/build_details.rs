@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{AnyState, Build, BuildLog, BuildLogKind, build_log_filename};
+use docs_rs_database::build::{Build, BuildLog, BuildLogKind, BuildState, build_log_filename};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
