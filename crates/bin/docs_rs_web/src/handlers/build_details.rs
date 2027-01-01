@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{Build, BuildLog, BuildLogKind, build_log_filename};
+use docs_rs_database::build::{Build, BuildLogKind, build_log_filename};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
@@ -23,7 +23,6 @@ struct BuildDetailsPage {
     metadata: MetaData,
     build: Build,
     output: String,
-    logs: Vec<BuildLog>,
     current_filename: Option<String>,
     params: RustdocParams,
 }
@@ -70,7 +69,7 @@ pub(crate) async fn build_details_handler(
         })?
         .into_version();
 
-    let build = Build::find_for_release(&mut conn, params.name(), &version, id)
+    let mut build = Build::find_for_release(&mut conn, params.name(), &version, id)
         .await?
         .ok_or(AxumNope::BuildNotFound)?;
 
@@ -83,35 +82,27 @@ pub(crate) async fn build_details_handler(
     .await?;
     let params = params.apply_metadata(&metadata);
 
-    let (output, logs, current_filename) = if build.has_legacy_output() {
+    let (output, current_filename) = if build.has_legacy_output() {
         // legacy case, for old builds the build log was stored in the database.
         let output = build
             .fetch_legacy_output(&mut conn)
             .await?
             .unwrap_or_default();
-        (output, Vec::new(), None)
+        (output, None)
     } else {
         // NOTE: we want to give back the db connection to the pool
         // before we do the long S3 requests.
         drop(conn);
 
-        let logs = if build.logs().is_empty() {
-            // when we don't have registered build logs in the database,
-            // we have to check S3 directly.
-            BuildLog::list_stored(&storage, build.id()).await?
-        } else {
-            build.logs().to_vec()
-        };
-
-        let find_log = |filename: &str| logs.iter().find(|log| log.filename() == filename);
+        build.load_stored_logs(&storage).await?;
 
         let current_log = if let Some(filename) = &build_params.filename {
             // if we have a given filename in the URL, we use that one.
-            Some(find_log(filename).ok_or(AxumNope::ResourceNotFound)?)
+            Some(build.log(filename).ok_or(AxumNope::ResourceNotFound)?)
         } else if let Some(default_target) = &metadata.default_target {
             // without a filename in the URL, we try to show the build log
             // for the default target, if we have one.
-            find_log(&build_log_filename(default_target, BuildLogKind::Html))
+            build.log(&build_log_filename(default_target, BuildLogKind::Html))
         } else {
             // this can only happen when `releases.default_target` is NULL,
             // which is the case for in-progress builds or builds which errored
@@ -128,14 +119,13 @@ pub(crate) async fn build_details_handler(
         };
         let current_filename = current_log.map(|log| log.filename().to_owned());
 
-        (output, logs, current_filename)
+        (output, current_filename)
     };
 
     Ok(BuildDetailsPage {
         metadata,
         build,
         output,
-        logs,
         current_filename,
         params,
     }

@@ -316,9 +316,10 @@ fn failed_additional_target_is_excluded_from_publication() -> Result<()> {
         release.doc_targets().unwrap(),
         vec!["x86_64-unknown-linux-gnu".to_string()]
     );
-    assert!(build.logs().iter().any(|log| {
-        log.filename() == "docsrs-invalid-target.txt" && log.successful() == Some(false)
-    }));
+    assert_eq!(
+        build.log("docsrs-invalid-target.txt").unwrap().successful(),
+        Some(false)
+    );
     assert!(blocking_storage.exists(&format!(
         "build-logs/{}/docsrs-invalid-target.txt",
         build.id()

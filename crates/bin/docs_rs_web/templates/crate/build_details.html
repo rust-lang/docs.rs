@@ -31,7 +31,7 @@
             {%- endif -%}
 
             <ul>
-                {%- for log in logs -%}
+                {%- for log in build.logs() -%}
                     {%- let filename = log.filename() -%}
                     <li>
                         <a href="{{ params.build_details_url(build.id(), Some(filename)) }}" class="release">

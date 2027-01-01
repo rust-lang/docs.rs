@@ -291,9 +291,21 @@ impl<State> Build<State> {
         self.status
     }
 
-    /// Empty for older builds, whose logs can only be found via [`BuildLog::list_stored`].
+    /// Empty for older builds until [`Self::load_stored_logs`] is called.
     pub fn logs(&self) -> &[BuildLog] {
         &self.logs
+    }
+
+    pub fn log(&self, filename: &str) -> Option<&BuildLog> {
+        self.logs.iter().find(|log| log.filename() == filename)
+    }
+
+    /// Older builds have no logs registered in the database, look for them in the storage.
+    pub async fn load_stored_logs(&mut self, storage: &AsyncStorage) -> Result<()> {
+        if self.logs.is_empty() {
+            self.logs = BuildLog::list_stored(storage, self.id).await?;
+        }
+        Ok(())
     }
 
     pub fn state(&self) -> &State {

@@ -121,7 +121,10 @@ impl BuildLog {
     }
 
     /// Find the logs of older builds, which aren't registered in the database.
-    pub async fn list_stored(storage: &AsyncStorage, build_id: BuildId) -> Result<Vec<Self>> {
+    pub(super) async fn list_stored(
+        storage: &AsyncStorage,
+        build_id: BuildId,
+    ) -> Result<Vec<Self>> {
         let prefix = build_log_storage_path(build_id, "");
         storage
             .list_prefix(&prefix)
