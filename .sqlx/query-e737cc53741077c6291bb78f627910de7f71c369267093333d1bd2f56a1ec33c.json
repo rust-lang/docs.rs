@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rustc_nightly_date FROM builds WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rustc_nightly_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "rustc_nightly_date"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e737cc53741077c6291bb78f627910de7f71c369267093333d1bd2f56a1ec33c"
+}

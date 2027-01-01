@@ -125,7 +125,7 @@ impl Build<InProgress> {
         };
 
         debug!("updating build after finishing");
-        let documentation_file_count = documentation_file_count
+        let db_file_count = documentation_file_count
             .map(i64::try_from)
             .transpose()
             .context("documentation file count exceeds PostgreSQL BIGINT range")?;
@@ -157,7 +157,7 @@ impl Build<InProgress> {
             error.as_ref().and_then(StoredError::kind),
             memory_peak as _,
             self.id as _,
-            documentation_file_count,
+            db_file_count,
         )
         .fetch_one(&mut *transaction)
         .await?;
@@ -175,6 +175,7 @@ impl Build<InProgress> {
                 docsrs_version: Some(docsrs_version),
                 memory_peak,
                 documentation_size,
+                documentation_file_count,
             },
         ))
     }
@@ -365,17 +366,19 @@ mod tests {
         assert_eq!(finished.rustc_version(), Some(&RUSTC_VERSION.parse()?));
         assert_eq!(finished.docsrs_version(), Some("docsrs_version"));
         assert_eq!(finished.documentation_size, Some(42u64.into()));
+        assert_eq!(finished.documentation_file_count, Some(7));
         assert_eq!(finished.memory_peak(), Some(23u64.into()));
+        let nightly_date = date(2024, 10, 15);
+        assert_eq!(reopened.rustc_nightly_date(), Some(nightly_date));
 
-        // not part of `Build`
-        let row = sqlx::query!(
-            "SELECT documentation_file_count, rustc_nightly_date FROM builds WHERE id = $1",
+        // the column other queries filter on
+        let stored_date = sqlx::query_scalar!(
+            "SELECT rustc_nightly_date FROM builds WHERE id = $1",
             build.id().0
         )
         .fetch_one(&mut *conn)
         .await?;
-        assert_eq!(row.documentation_file_count, Some(7));
-        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
+        assert_eq!(stored_date, Some(nightly_date.to_sqlx()));
 
         Ok(())
     }

@@ -10,7 +10,7 @@ pub use logs::{BuildLog, BuildLogKind, NewBuildLog};
 
 use self::logs::build_log_filename;
 use docs_rs_types::{BuildError, BuildId, BuildStatus, ByteSize, Duration, RustcVersion};
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 
 #[derive(Debug)]
 pub struct InProgress;
@@ -51,6 +51,7 @@ pub struct Finished {
     docsrs_version: Option<String>,
     memory_peak: Option<ByteSize>,
     documentation_size: Option<ByteSize>,
+    documentation_file_count: Option<u64>,
 }
 
 impl Finished {
@@ -116,6 +117,11 @@ impl Build {
             BuildState::Finished(state) => Some(state),
             BuildState::InProgress | BuildState::EarlyFailure(_) => None,
         }
+    }
+
+    /// Also stored in its own column, only for filtering in SQL.
+    pub fn rustc_nightly_date(&self) -> Option<Date> {
+        Some(self.finished()?.rustc_version()?.date())
     }
 
     pub fn finished_at(&self) -> Option<Timestamp> {
@@ -217,6 +223,7 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
+            documentation_file_count: None,
         })
     }
 

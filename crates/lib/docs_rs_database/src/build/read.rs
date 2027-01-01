@@ -19,6 +19,7 @@ struct BuildRow {
     docsrs_version: Option<String>,
     memory_peak: Option<ByteSize>,
     documentation_size: Option<ByteSize>,
+    documentation_file_count: Option<i64>,
     errors: Option<String>,
     error_kind: Option<String>,
     logs: LogRows,
@@ -36,6 +37,7 @@ const SELECT_BUILDS: &str = r#"
         builds.docsrs_version,
         builds.memory_peak,
         builds.documentation_size,
+        builds.documentation_file_count,
         builds.errors,
         builds.error_kind,
         (
@@ -70,6 +72,9 @@ impl BuildRow {
                 docsrs_version: self.docsrs_version,
                 memory_peak: self.memory_peak,
                 documentation_size: self.documentation_size,
+                documentation_file_count: self
+                    .documentation_file_count
+                    .and_then(|count| count.try_into().ok()),
             }),
         };
         Build {
@@ -214,6 +219,7 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
+            documentation_file_count: None,
             errors: None,
             error_kind: None,
             logs: LogRows::default(),
