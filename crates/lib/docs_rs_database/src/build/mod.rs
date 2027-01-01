@@ -1093,6 +1093,14 @@ mod tests {
         let another_build_id = Build::start(release_id).save(&mut conn).await?.id();
         assert_ne!(build_id, another_build_id);
 
+        let build_server = sqlx::query_scalar!(
+            "SELECT build_server FROM builds WHERE id = $1",
+            another_build_id.0
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!(build_server.as_deref(), hostname::get()?.to_str());
+
         // the configured name is kept when the build finishes
         let named = Build::start(release_id)
             .build_server("builder-1")
@@ -1156,6 +1164,16 @@ mod tests {
         assert_eq!(builds[1].id, second_build_id);
         assert_eq!(builds[1].build_status, BuildStatus::InProgress);
         assert!(builds[1].build_finished.is_none());
+
+        let aborted = Build::open(&mut conn, first_build_id).await?;
+        assert!(matches!(aborted.state(), BuildState::EarlyFailure(_)));
+        assert_eq!(
+            aborted.error(),
+            Some(&StoredError {
+                message: "build aborted: builder process restarted before completion".into(),
+                kind: None,
+            })
+        );
 
         Ok(())
     }
@@ -1303,6 +1321,71 @@ mod tests {
             .execute(&mut *conn)
             .await?;
         assert!(legacy.fetch_legacy_output(&mut conn).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_are_sorted_by_filename() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let logs = ["b", "c", "a"].map(|target| new_log(target, "log", true));
+        build.upload_logs(&mut conn, &storage, logs).await?;
+        let expected = ["a.txt", "b.txt", "c.txt"].map(|name| log(build.id(), name, Some(true)));
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_with_unknown_result_can_be_loaded() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
+        sqlx::query("INSERT INTO builds_logs (build_id, log_filename) VALUES ($1, 'target.txt')")
+            .bind(build.id())
+            .execute(&mut *conn)
+            .await?;
+        let build = finish(build, &mut conn).await?;
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert_eq!(reopened.logs(), [log(build.id(), "target.txt", None)]);
+        assert_eq!(reopened.display_status(), BuildStatus::Success);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_release_status_update_rolls_back_transitions() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let to_finish = Build::start(release_id).save(&mut conn).await?;
+        let other_release_id = initialize_release(&mut conn, crate_id, &V1).await?;
+        let to_fail = Build::start(other_release_id).save(&mut conn).await?;
+        let ids = [to_finish.id(), to_fail.id()];
+
+        sqlx::query("CREATE FUNCTION reject_test_status() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected status failure'; END $$").execute(&mut *conn).await?;
+        sqlx::query("CREATE TRIGGER reject_test_status BEFORE INSERT OR UPDATE ON release_build_status FOR EACH ROW EXECUTE FUNCTION reject_test_status()").execute(&mut *conn).await?;
+
+        for error in [
+            finish(to_finish, &mut conn).await.unwrap_err(),
+            to_fail.fail_early().save(&mut conn).await.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("injected status failure"));
+        }
+        for id in ids {
+            let build = Build::open(&mut conn, id).await?;
+            assert!(matches!(build.state(), BuildState::InProgress));
+            assert_eq!(build.status(), BuildStatus::InProgress);
+        }
         Ok(())
     }
 }

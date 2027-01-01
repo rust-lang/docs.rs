@@ -143,6 +143,7 @@ mod tests {
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
     };
+    use docs_rs_database::build::{Build, NewBuildLog};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
     use docs_rs_types::{BuildId, ReleaseId, SimpleBuildError, testing::V0_1};
     use kuchikiki::traits::TendrilSink;
@@ -467,6 +468,50 @@ mod tests {
                 web.get(&format!("{build_url}/missing.txt")).await?.status(),
                 404
             );
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn in_progress_build_shows_uploaded_logs() {
+        async_wrapper(|env| async move {
+            let release_id = env
+                .fake_release()
+                .await
+                .name("foo")
+                .version("0.1.0")
+                .create()
+                .await?;
+            let mut conn = env.async_conn().await?;
+            let mut build = Build::start(release_id).save(&mut conn).await?;
+            for (target, successful) in [("other_target", true), ("failed_target", false)] {
+                let log = NewBuildLog::builder()
+                    .target(target)
+                    .log(format!("log for {target}"))
+                    .successful(successful)
+                    .build();
+                build.upload_log(&mut conn, env.storage()?, log).await?;
+            }
+
+            let web = env.web_app().await;
+            let build_url = format!("/crate/foo/0.1.0/builds/{}", build.id());
+            let page =
+                kuchikiki::parse_html().one(web.assert_success(&build_url).await?.text().await?);
+            assert_eq!(
+                get_all_log_links(&page),
+                ["failed_target.txt", "other_target.txt"]
+                    .map(|name| (name.to_owned(), format!("{build_url}/{name}")))
+            );
+            assert_eq!(page.select("ul > li .fa-xmark").unwrap().count(), 1);
+            assert_eq!(page.select("ul > li .fa-check").unwrap().count(), 1);
+
+            let body = web
+                .assert_success(&format!("{build_url}/other_target.txt"))
+                .await?
+                .text()
+                .await?;
+            assert!(body.contains("log for other_target"));
 
             Ok(())
         });
