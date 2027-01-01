@@ -1,6 +1,7 @@
 use anyhow::Result;
-use docs_rs_storage::AsyncStorage;
+use docs_rs_storage::{AsyncStorage, Blob};
 use docs_rs_types::BuildId;
+use futures_util::TryStreamExt as _;
 
 #[derive(Debug, Copy, Clone, Default)]
 pub enum BuildLogKind {
@@ -25,7 +26,7 @@ pub fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
     format!("{target}{}.{}", kind.suffix(), kind.ext())
 }
 
-pub(super) fn build_log_storage_path(build_id: BuildId, filename: &str) -> String {
+fn build_log_storage_path(build_id: BuildId, filename: &str) -> String {
     format!("build-logs/{build_id}/{filename}")
 }
 
@@ -58,6 +59,7 @@ impl NewBuildLog {
         build_id: BuildId,
     ) -> Result<BuildLog> {
         let uploaded = BuildLog {
+            build_id,
             filename: self.filename(),
             successful: Some(self.successful),
         };
@@ -82,11 +84,47 @@ impl NewBuildLog {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildLog {
-    pub(super) filename: String,
-    pub(super) successful: Option<bool>,
+    build_id: BuildId,
+    filename: String,
+    successful: Option<bool>,
 }
 
 impl BuildLog {
+    pub(super) fn from_rows(build_id: BuildId, rows: LogRows) -> Vec<Self> {
+        rows.unwrap_or_default()
+            .into_iter()
+            .map(|(filename, successful)| Self {
+                build_id,
+                filename,
+                successful,
+            })
+            .collect()
+    }
+
+    /// Find the logs of older builds, which aren't registered in the database.
+    pub async fn list_stored(storage: &AsyncStorage, build_id: BuildId) -> Result<Vec<Self>> {
+        let prefix = build_log_storage_path(build_id, "");
+        storage
+            .list_prefix(&prefix)
+            .await
+            .map_ok(|path| Self {
+                build_id,
+                filename: path
+                    .strip_prefix(&prefix)
+                    .expect("storage lists only keys under the requested prefix")
+                    .into(),
+                successful: None,
+            })
+            .try_collect()
+            .await
+    }
+
+    pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
+        storage
+            .get(&build_log_storage_path(self.build_id, &self.filename))
+            .await
+    }
+
     pub fn filename(&self) -> &str {
         &self.filename
     }
@@ -98,16 +136,6 @@ impl BuildLog {
 }
 
 pub(super) type LogRows = Option<Vec<(String, Option<bool>)>>;
-
-pub(super) fn logs_from_rows(rows: LogRows) -> Vec<BuildLog> {
-    rows.unwrap_or_default()
-        .into_iter()
-        .map(|(filename, successful)| BuildLog {
-            filename,
-            successful,
-        })
-        .collect()
-}
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -123,8 +151,13 @@ pub(super) mod tests {
     use docs_rs_storage::{PathNotFoundError, StorageKind, testing::TestStorage};
     use docs_rs_types::testing::{KRATE, V0_1};
 
-    pub(in crate::build) fn log(filename: &str, successful: Option<bool>) -> BuildLog {
+    pub(in crate::build) fn log(
+        build_id: BuildId,
+        filename: &str,
+        successful: Option<bool>,
+    ) -> BuildLog {
         BuildLog {
+            build_id,
             filename: filename.into(),
             successful,
         }
@@ -190,8 +223,8 @@ pub(super) mod tests {
         assert!(error.to_string().contains("injected registration failure"));
         assert!(build.logs().is_empty());
         assert_eq!(
-            build.stored_logs(&storage).await?,
-            [log("target.txt", None)]
+            BuildLog::list_stored(&storage, build.id()).await?,
+            [log(build.id(), "target.txt", None)]
         );
         Ok(())
     }
@@ -214,14 +247,23 @@ pub(super) mod tests {
                 .await?;
         }
         assert_eq!(
-            build.stored_logs(&storage).await?,
-            [log("a.txt", None), log("b.txt", None)]
+            BuildLog::list_stored(&storage, build.id()).await?,
+            [
+                log(build.id(), "a.txt", None),
+                log(build.id(), "b.txt", None)
+            ]
         );
         assert_eq!(
-            build.fetch_log(&storage, "a.txt").await?.content,
+            log(build.id(), "a.txt", None)
+                .fetch(&storage)
+                .await?
+                .content,
             &b"a.txt"[..]
         );
-        let error = build.fetch_log(&storage, "missing.txt").await.unwrap_err();
+        let error = log(build.id(), "missing.txt", None)
+            .fetch(&storage)
+            .await
+            .unwrap_err();
         assert!(error.is::<PathNotFoundError>());
 
         sqlx::query("UPDATE builds SET output = 'legacy log' WHERE id = $1")
@@ -272,19 +314,13 @@ pub(super) mod tests {
         ];
         assert!(build.upload_logs(&mut conn, &storage, logs).await.is_err());
         let expected = [
-            log("target.txt", Some(true)),
-            log("target_json.txt", Some(false)),
+            log(build.id(), "target.txt", Some(true)),
+            log(build.id(), "target_json.txt", Some(false)),
         ];
         assert_eq!(build.logs(), expected);
         assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
-        assert_eq!(
-            build.fetch_log(&storage, "target.txt").await?.content,
-            &b"html"[..]
-        );
-        assert_eq!(
-            build.fetch_log(&storage, "target_json.txt").await?.content,
-            &b"json"[..]
-        );
+        assert_eq!(build.logs()[0].fetch(&storage).await?.content, &b"html"[..]);
+        assert_eq!(build.logs()[1].fetch(&storage).await?.content, &b"json"[..]);
         Ok(())
     }
 
@@ -297,23 +333,26 @@ pub(super) mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let mut build = Build::start(&mut conn, release_id, None).await?;
-        let expected = [log("target.txt", Some(true))];
+        let expected = |id| [log(id, "target.txt", Some(true))];
         build
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = finish(build, &mut conn).await?;
-        assert_eq!(build.logs(), expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(build.logs(), expected(build.id()));
+        assert_eq!(
+            Build::open(&mut conn, build.id()).await?.logs(),
+            expected(build.id())
+        );
 
         let mut build = Build::start(&mut conn, release_id, None).await?;
         build
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = build.fail_early().save(&mut conn).await?;
-        assert_eq!(build.logs(), expected);
+        assert_eq!(build.logs(), expected(build.id()));
         let reopened = Build::open(&mut conn, build.id()).await?;
         assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
-        assert_eq!(reopened.logs(), expected);
+        assert_eq!(reopened.logs(), expected(build.id()));
         Ok(())
     }
 
@@ -331,11 +370,11 @@ pub(super) mod tests {
                 .upload_log(&mut conn, &storage, new_log("target", content, successful))
                 .await?;
         }
-        let expected = [log("target.txt", Some(true))];
+        let expected = [log(build.id(), "target.txt", Some(true))];
         assert_eq!(build.logs(), expected);
         assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         assert_eq!(
-            build.fetch_log(&storage, "target.txt").await?.content,
+            build.logs()[0].fetch(&storage).await?.content,
             &b"succeeded"[..]
         );
         Ok(())

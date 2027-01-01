@@ -6,15 +6,14 @@ mod logs;
 
 pub use logs::{BuildLog, BuildLogKind, NewBuildLog, build_log_filename};
 
-use self::logs::{LogRows, build_log_storage_path, logs_from_rows};
+use self::logs::LogRows;
 use crate::releases::update_build_status;
 use anyhow::{Context as _, Result, anyhow};
-use docs_rs_storage::{AsyncStorage, Blob};
+use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{
     BuildError, BuildId, BuildStatus, ByteSize, Duration, KrateName, NullableTimestamp, ReleaseId,
     RustcVersion, Version,
 };
-use futures_util::TryStreamExt as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use tracing::debug;
@@ -155,7 +154,7 @@ impl BuildRow {
             id: self.id,
             status: self.build_status,
             started_at: self.build_started,
-            logs: logs_from_rows(self.logs),
+            logs: BuildLog::from_rows(self.id, self.logs),
             state,
         })
     }
@@ -298,7 +297,7 @@ impl<State> Build<State> {
         self.started_at
     }
 
-    /// Empty for older builds, whose logs can only be found via [`Self::stored_logs`].
+    /// Empty for older builds, whose logs can only be found via [`BuildLog::list_stored`].
     pub fn logs(&self) -> &[BuildLog] {
         &self.logs
     }
@@ -318,28 +317,6 @@ impl<State> Build<State> {
                 .await?
                 .flatten(),
         )
-    }
-
-    pub async fn stored_logs(&self, storage: &AsyncStorage) -> Result<Vec<BuildLog>> {
-        let prefix = build_log_storage_path(self.id, "");
-        storage
-            .list_prefix(&prefix)
-            .await
-            .map_ok(|path| BuildLog {
-                filename: path
-                    .strip_prefix(&prefix)
-                    .expect("storage lists only keys under the requested prefix")
-                    .into(),
-                successful: None,
-            })
-            .try_collect()
-            .await
-    }
-
-    pub async fn fetch_log(&self, storage: &AsyncStorage, filename: &str) -> Result<Blob> {
-        storage
-            .get(&build_log_storage_path(self.id, filename))
-            .await
     }
 }
 
@@ -404,9 +381,10 @@ impl Build<InProgress> {
         log: NewBuildLog,
     ) -> Result<()> {
         let uploaded = log.upload(conn, storage, self.id).await?;
-        self.logs.retain(|log| log.filename != uploaded.filename);
+        self.logs
+            .retain(|log| log.filename() != uploaded.filename());
         self.logs.push(uploaded);
-        self.logs.sort_by(|a, b| a.filename.cmp(&b.filename));
+        self.logs.sort_by(|a, b| a.filename().cmp(b.filename()));
         Ok(())
     }
 
@@ -659,8 +637,17 @@ mod tests {
     fn display_status_only_downgrades_success() {
         for (logs, has_failed_targets) in [
             (vec![], false),
-            (vec![log("a", Some(true)), log("b", None)], false),
-            (vec![log("a", Some(true)), log("b", Some(false))], true),
+            (
+                vec![log(BuildId(1), "a", Some(true)), log(BuildId(1), "b", None)],
+                false,
+            ),
+            (
+                vec![
+                    log(BuildId(1), "a", Some(true)),
+                    log(BuildId(1), "b", Some(false)),
+                ],
+                true,
+            ),
         ] {
             for status in [
                 BuildStatus::Success,
@@ -733,7 +720,10 @@ mod tests {
             .error(&error)
             .save(&mut conn)
             .await?;
-        assert_eq!(finished.logs(), [log("target.txt", Some(false))]);
+        assert_eq!(
+            finished.logs(),
+            [log(finished.id(), "target.txt", Some(false))]
+        );
         assert_eq!(finished.state().error, Some(stored_error.clone()));
         assert_eq!(finished.state().memory_peak, Some(ByteSize::mib(12)));
         assert_eq!(finished.state().documentation_size, Some(ByteSize::b(42)));
@@ -821,7 +811,7 @@ mod tests {
             .unwrap();
         assert_eq!(detail.status(), BuildStatus::Success);
         assert_eq!(detail.display_status(), BuildStatus::PartialFailure);
-        assert_eq!(detail.logs(), [log("target.txt", Some(false))]);
+        assert_eq!(detail.logs(), [log(detail.id(), "target.txt", Some(false))]);
         assert!(detail.has_legacy_output());
         assert!(
             Build::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)

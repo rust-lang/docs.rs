@@ -93,21 +93,20 @@ pub(crate) async fn build_details_handler(
         drop(conn);
 
         let logs = if build.logs().is_empty() {
-            build.stored_logs(&storage).await?
+            BuildLog::list_stored(&storage, build.id()).await?
         } else {
             build.logs().to_vec()
         };
 
-        let current_filename = if let Some(filename) = build_params.filename {
+        let find_log = |filename: &str| logs.iter().find(|log| log.filename() == filename);
+
+        let current_log = if let Some(filename) = &build_params.filename {
             // if we have a given filename in the URL, we use that one.
-            Some(filename)
+            Some(find_log(filename).ok_or(AxumNope::ResourceNotFound)?)
         } else if let Some(default_target) = &metadata.default_target {
             // without a filename in the URL, we try to show the build log
             // for the default target, if we have one.
-            let default_filename = build_log_filename(default_target, BuildLogKind::Html);
-            logs.iter()
-                .any(|log| log.filename() == default_filename)
-                .then_some(default_filename)
+            find_log(&build_log_filename(default_target, BuildLogKind::Html))
         } else {
             // this can only happen when `releases.default_target` is NULL,
             // which is the case for in-progress builds or builds which errored
@@ -116,12 +115,13 @@ pub(crate) async fn build_details_handler(
             None
         };
 
-        let output = if let Some(ref filename) = current_filename {
-            let blob = build.fetch_log(&storage, filename).await?;
+        let output = if let Some(log) = current_log {
+            let blob = log.fetch(&storage).await?;
             String::from_utf8(blob.content.into()).context("non-utf8 build log")?
         } else {
             "".to_string()
         };
+        let current_filename = current_log.map(|log| log.filename().to_owned());
 
         (output, logs, current_filename)
     };
