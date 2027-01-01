@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT log_filename, success FROM builds_logs ORDER BY log_filename",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "log_filename",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "builds_logs",
+            "name": "log_filename"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "success",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "builds_logs",
+            "name": "success"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "4f2add8735ab07e161659f3a19172a6bdbc3d6c4011f34dde546ade653cb6024"
+}

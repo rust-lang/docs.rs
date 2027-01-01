@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO builds_logs(build_id, log_filename, success) VALUES ($1, $2, NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "485498e851c7de55420d01ee1771a1532875ca9fa98ef3b89d697251d61f65ce"
+}

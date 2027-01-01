@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO builds_logs(build_id, log_filename, success)\n         SELECT $1, filename, NULL FROM UNNEST($2::text[]) AS filename",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76c85a312ea33f037eeb31ebf895ca531b2e7bcccffe438bb94c33175a5e85b5"
+}

@@ -140,9 +140,7 @@ pub(crate) async fn build_details_handler(
         let all_log_filenames: Vec<(String, Option<bool>)> = if let Some(logs) = row.logs
             && !logs.is_empty()
         {
-            logs.into_iter()
-                .map(|(path, success)| (path, success))
-                .collect()
+            logs.into_iter().collect()
         } else {
             storage
                 .list_prefix(&prefix) // the result from S3 is ordered by key
