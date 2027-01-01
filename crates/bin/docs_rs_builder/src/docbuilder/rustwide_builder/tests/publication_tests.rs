@@ -249,12 +249,8 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
         // fails after compilation. Both end the attempt; only the latter
         // has compiler metadata.
         let compiled = !reject(&source_archive_path(&name, &V0_1));
-        let finished_at = match build.state() {
-            BuildState::Finished(finished) if compiled => finished.finished_at,
-            BuildState::EarlyFailure(failure) if !compiled => failure.finished_at,
-            state => panic!("unexpected state: {state:?}"),
-        };
-        assert!(finished_at.is_some());
+        assert_eq!(matches!(build.state(), BuildState::Finished(_)), compiled);
+        assert!(build.finished_at().is_some());
     } else {
         assert_eq!(release.rustdoc_status, Some(true));
         assert!(blocking_storage.exists_in_archive(

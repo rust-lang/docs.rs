@@ -257,7 +257,7 @@ impl Build {
         self.finished().is_some_and(|state| state.has_legacy_output)
     }
 
-    fn finished_at(&self) -> Option<Timestamp> {
+    pub fn finished_at(&self) -> Option<Timestamp> {
         match &self.state {
             BuildState::InProgress => None,
             BuildState::Finished(state) => state.finished_at,
