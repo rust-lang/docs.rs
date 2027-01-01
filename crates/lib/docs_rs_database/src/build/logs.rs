@@ -1,3 +1,5 @@
+use anyhow::Result;
+use docs_rs_storage::AsyncStorage;
 use docs_rs_types::BuildId;
 
 #[derive(Debug, Copy, Clone, Default)]
@@ -31,21 +33,37 @@ pub(super) fn build_log_storage_path(build_id: BuildId, filename: &str) -> Strin
 #[derive(bon::Builder)]
 pub struct NewBuildLog {
     #[builder(into)]
-    pub(super) target: String,
+    target: String,
     #[builder(default)]
-    pub(super) kind: BuildLogKind,
+    kind: BuildLogKind,
     #[builder(into)]
-    pub(super) log: String,
-    pub(super) successful: bool,
+    log: String,
+    successful: bool,
 }
 
 impl NewBuildLog {
-    pub(super) fn filename(&self) -> String {
+    fn filename(&self) -> String {
         build_log_filename(&self.target, self.kind)
     }
 
-    pub(super) fn storage_path(&self, build_id: BuildId) -> String {
-        build_log_storage_path(build_id, &build_log_filename(&self.target, self.kind))
+    fn storage_path(&self, build_id: BuildId) -> String {
+        build_log_storage_path(build_id, &self.filename())
+    }
+
+    /// Only stores the file, [`Build::upload_log`](super::Build::upload_log) also registers it.
+    pub(super) async fn upload(
+        self,
+        storage: &AsyncStorage,
+        build_id: BuildId,
+    ) -> Result<BuildLog> {
+        let uploaded = BuildLog {
+            filename: self.filename(),
+            successful: Some(self.successful),
+        };
+        storage
+            .store_one(self.storage_path(build_id), self.log)
+            .await?;
+        Ok(uploaded)
     }
 }
 
@@ -87,7 +105,6 @@ pub(super) mod tests {
         releases::{initialize_crate, initialize_release},
         testing::TestDatabase,
     };
-    use anyhow::Result;
     use docs_rs_config::AppConfig as _;
     use docs_rs_opentelemetry::testing::TestMetrics;
     use docs_rs_storage::{PathNotFoundError, StorageKind, testing::TestStorage};

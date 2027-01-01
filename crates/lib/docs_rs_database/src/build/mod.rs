@@ -403,13 +403,7 @@ impl Build<InProgress> {
         storage: &AsyncStorage,
         log: NewBuildLog,
     ) -> Result<()> {
-        let uploaded = BuildLog {
-            filename: log.filename(),
-            successful: Some(log.successful),
-        };
-        storage
-            .store_one(log.storage_path(self.id), log.log)
-            .await?;
+        let uploaded = log.upload(storage, self.id).await?;
 
         sqlx::query!(
             "INSERT INTO builds_logs(build_id, log_filename, success)
