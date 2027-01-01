@@ -486,16 +486,24 @@ impl RustwideBuilder {
             let logs = release_build_result.targets().flat_map(|target| {
                 let (html, json) = (target.documentation(), target.rustdoc_json());
                 let html_ok = target.documentation_succeeded();
+
                 [
                     (BuildLogKind::Html, html.log(), html_ok),
                     (BuildLogKind::Json, json.log(), json.is_ok()),
                 ]
                 .into_iter()
                 .filter_map(move |(kind, log, successful)| {
-                    let log = NewBuildLog::builder().kind(kind).log(log?);
-                    Some(log.target(target.target()).successful(successful).build())
+                    Some(
+                        NewBuildLog::builder()
+                            .kind(kind)
+                            .log(log?)
+                            .target(target.target())
+                            .successful(successful)
+                            .build(),
+                    )
                 })
             });
+
             let mut async_conn = self.runtime.block_on(self.db.get_async())?;
             self.runtime
                 .block_on(build.upload_logs(&mut async_conn, &self.storage, logs))?;
@@ -606,6 +614,7 @@ impl RustwideBuilder {
             local_storage.close()?;
             Ok(build_succeeded)
         })();
+
         let (successful, should_reattempt, error) = match result {
             Ok(successful) => (successful, false, build_error),
             Err(err) => (
@@ -614,6 +623,7 @@ impl RustwideBuilder {
                 Some(StoredError::from(&RustwideBuildError::Other(err))),
             ),
         };
+
         let finished = self.runtime.block_on(async {
             let mut conn = self.db.get_async().await?;
             build
@@ -628,6 +638,7 @@ impl RustwideBuilder {
                 .save(&mut conn)
                 .await
         })?;
+
         Ok((
             finished,
             BuildPackageSummary {
