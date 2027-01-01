@@ -98,11 +98,11 @@ pub(crate) async fn build_details_handler(
 
         let current_log = if let Some(filename) = &build_params.filename {
             // if we have a given filename in the URL, we use that one.
-            Some(build.log(filename).ok_or(AxumNope::ResourceNotFound)?)
+            Some(build.log(filename)?.ok_or(AxumNope::ResourceNotFound)?)
         } else if let Some(default_target) = &metadata.default_target {
             // without a filename in the URL, we try to show the build log
             // for the default target, if we have one.
-            build.log(&build_log_filename(default_target, BuildLogKind::Html))
+            build.log(&build_log_filename(default_target, BuildLogKind::Html))?
         } else {
             // this can only happen when `releases.default_target` is NULL,
             // which is the case for in-progress builds or builds which errored

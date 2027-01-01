@@ -1406,7 +1406,7 @@ mod tests {
         let (build, release) = publication_tests::fetch_build_result(&env, &crate_, &version)?;
         assert_eq!(build.status(), BuildStatus::Failure);
         assert_eq!(release.doc_targets, previous.doc_targets);
-        assert!(!build.logs().is_empty());
+        assert!(!build.logs()?.is_empty());
         assert!(storage.exists_in_archive(
             &rustdoc_archive_path(&crate_, &version),
             None,

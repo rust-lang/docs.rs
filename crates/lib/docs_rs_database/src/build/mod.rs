@@ -72,7 +72,8 @@ pub struct Build<State = BuildState> {
     id: BuildId,
     status: BuildStatus,
     started_at: Option<Timestamp>,
-    logs: Vec<BuildLog>,
+    /// `None` when older logs could still be found in the storage.
+    logs: Option<Vec<BuildLog>>,
     state: State,
 }
 
@@ -156,7 +157,7 @@ impl BuildRow {
             id: self.id,
             status: self.build_status,
             started_at: self.build_started,
-            logs: BuildLog::from_rows(self.id, self.logs),
+            logs: Some(BuildLog::from_rows(self.id, self.logs)).filter(|logs| !logs.is_empty()),
             state,
         })
     }
@@ -226,7 +227,7 @@ impl Build {
     /// Target failures only downgrade a successful build, never an existing failure.
     pub fn display_status(&self) -> BuildStatus {
         let failed_target = |log: &BuildLog| log.successful() == Some(false);
-        if self.status == BuildStatus::Success && self.logs.iter().any(failed_target) {
+        if self.status == BuildStatus::Success && self.logs.iter().flatten().any(failed_target) {
             BuildStatus::PartialFailure
         } else {
             self.status
@@ -291,19 +292,22 @@ impl<State> Build<State> {
         self.status
     }
 
-    /// Empty for older builds until [`Self::load_stored_logs`] is called.
-    pub fn logs(&self) -> &[BuildLog] {
-        &self.logs
+    /// An error when no logs are registered and [`Self::load_stored_logs`] wasn't called.
+    pub fn logs(&self) -> Result<&[BuildLog]> {
+        self.logs
+            .as_deref()
+            .context("build has no registered logs, call `load_stored_logs` first")
     }
 
-    pub fn log(&self, filename: &str) -> Option<&BuildLog> {
-        self.logs.iter().find(|log| log.filename() == filename)
+    /// Fails like [`Self::logs`], `None` for an unknown filename.
+    pub fn log(&self, filename: &str) -> Result<Option<&BuildLog>> {
+        Ok(self.logs()?.iter().find(|log| log.filename() == filename))
     }
 
     /// Older builds have no logs registered in the database, look for them in the storage.
     pub async fn load_stored_logs(&mut self, storage: &AsyncStorage) -> Result<()> {
-        if self.logs.is_empty() {
-            self.logs = BuildLog::list_stored(storage, self.id).await?;
+        if self.logs.is_none() {
+            self.logs = Some(BuildLog::list_stored(storage, self.id).await?);
         }
         Ok(())
     }
@@ -387,7 +391,7 @@ impl Build<InProgress> {
             id: row.id,
             status: BuildStatus::InProgress,
             started_at: Some(row.build_started.expect("we just inserted it").to_jiff()),
-            logs: Vec::new(),
+            logs: Some(Vec::new()),
             state: InProgress,
         })
     }
@@ -401,10 +405,10 @@ impl Build<InProgress> {
         log: NewBuildLog,
     ) -> Result<()> {
         let uploaded = log.upload(conn, storage, self.id).await?;
-        self.logs
-            .retain(|log| log.filename() != uploaded.filename());
-        self.logs.push(uploaded);
-        self.logs.sort();
+        let logs = self.logs.get_or_insert_default();
+        logs.retain(|log| log.filename() != uploaded.filename());
+        logs.push(uploaded);
+        logs.sort();
         Ok(())
     }
 
@@ -573,7 +577,7 @@ mod tests {
             id: BuildId(1),
             status,
             started_at: Some(seconds(1_000)),
-            logs: Vec::new(),
+            logs: None,
             state,
         }
     }
@@ -681,7 +685,7 @@ mod tests {
                 BuildStatus::PartialFailure,
             ] {
                 let mut build = snapshot(status, BuildState::Finished(finished_state()));
-                build.logs = logs.clone();
+                build.logs = Some(logs.clone());
                 let expected = if status == BuildStatus::Success && has_failed_targets {
                     BuildStatus::PartialFailure
                 } else {
@@ -743,7 +747,7 @@ mod tests {
             .save(&mut conn)
             .await?;
         assert_eq!(
-            finished.logs(),
+            finished.logs()?,
             [log(finished.id(), "target.txt", Some(false))]
         );
         assert_eq!(finished.state().error, Some(stored_error.clone()));
@@ -753,7 +757,7 @@ mod tests {
         assert_eq!(reopened.id(), finished.id());
         assert_eq!(reopened.status(), finished.status());
         assert_eq!(reopened.started_at, finished.started_at);
-        assert_eq!(reopened.logs(), finished.logs());
+        assert_eq!(reopened.logs()?, finished.logs()?);
         assert_eq!(
             reopened.state(),
             &BuildState::Finished(finished.state().clone())
@@ -825,7 +829,10 @@ mod tests {
             .unwrap();
         assert_eq!(detail.status(), BuildStatus::Success);
         assert_eq!(detail.display_status(), BuildStatus::PartialFailure);
-        assert_eq!(detail.logs(), [log(detail.id(), "target.txt", Some(false))]);
+        assert_eq!(
+            detail.logs()?,
+            [log(detail.id(), "target.txt", Some(false))]
+        );
         assert!(detail.has_legacy_output());
         assert!(
             Build::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)
@@ -1222,11 +1229,33 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("injected registration failure"));
-        assert!(build.logs().is_empty());
+        assert!(build.logs()?.is_empty());
         assert_eq!(
             BuildLog::list_stored(&storage, build.id()).await?,
             [log(build.id(), "target.txt", None)]
         );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unregistered_logs_have_to_be_loaded() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let started = Build::start(release_id).save(&mut conn).await?;
+        assert!(started.logs()?.is_empty());
+
+        let mut build = Build::open(&mut conn, started.id()).await?;
+        assert!(build.logs().is_err());
+        assert!(build.log("target.txt").is_err());
+
+        // nothing found is a valid result
+        build.load_stored_logs(&storage).await?;
+        assert!(build.logs()?.is_empty());
+        assert!(build.log("target.txt")?.is_none());
         Ok(())
     }
 
@@ -1255,10 +1284,16 @@ mod tests {
             log(build.id(), "target.txt", Some(true)),
             log(build.id(), "target_json.txt", Some(false)),
         ];
-        assert_eq!(build.logs(), expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
-        assert_eq!(build.logs()[0].fetch(&storage).await?.content, &b"html"[..]);
-        assert_eq!(build.logs()[1].fetch(&storage).await?.content, &b"json"[..]);
+        assert_eq!(build.logs()?, expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs()?, expected);
+        assert_eq!(
+            build.logs()?[0].fetch(&storage).await?.content,
+            &b"html"[..]
+        );
+        assert_eq!(
+            build.logs()?[1].fetch(&storage).await?.content,
+            &b"json"[..]
+        );
         Ok(())
     }
 
@@ -1276,9 +1311,9 @@ mod tests {
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = finish(build, &mut conn).await?;
-        assert_eq!(build.logs(), expected(build.id()));
+        assert_eq!(build.logs()?, expected(build.id()));
         assert_eq!(
-            Build::open(&mut conn, build.id()).await?.logs(),
+            Build::open(&mut conn, build.id()).await?.logs()?,
             expected(build.id())
         );
 
@@ -1287,10 +1322,10 @@ mod tests {
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
         let build = build.fail_early().save(&mut conn).await?;
-        assert_eq!(build.logs(), expected(build.id()));
+        assert_eq!(build.logs()?, expected(build.id()));
         let reopened = Build::open(&mut conn, build.id()).await?;
         assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
-        assert_eq!(reopened.logs(), expected(build.id()));
+        assert_eq!(reopened.logs()?, expected(build.id()));
         Ok(())
     }
 
@@ -1309,10 +1344,10 @@ mod tests {
                 .await?;
         }
         let expected = [log(build.id(), "target.txt", Some(true))];
-        assert_eq!(build.logs(), expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(build.logs()?, expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs()?, expected);
         assert_eq!(
-            build.logs()[0].fetch(&storage).await?.content,
+            build.logs()?[0].fetch(&storage).await?.content,
             &b"succeeded"[..]
         );
         Ok(())
@@ -1364,8 +1399,8 @@ mod tests {
         let logs = ["b", "c", "a"].map(|target| new_log(target, "log", true));
         build.upload_logs(&mut conn, &storage, logs).await?;
         let expected = ["a.txt", "b.txt", "c.txt"].map(|name| log(build.id(), name, Some(true)));
-        assert_eq!(build.logs(), expected);
-        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(build.logs()?, expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs()?, expected);
         Ok(())
     }
 
@@ -1383,7 +1418,7 @@ mod tests {
             .await?;
         let build = finish(build, &mut conn).await?;
         let reopened = Build::open(&mut conn, build.id()).await?;
-        assert_eq!(reopened.logs(), [log(build.id(), "target.txt", None)]);
+        assert_eq!(reopened.logs()?, [log(build.id(), "target.txt", None)]);
         assert_eq!(reopened.display_status(), BuildStatus::Success);
         Ok(())
     }

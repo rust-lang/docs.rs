@@ -182,13 +182,13 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
     )?);
     assert_eq!(
         build
-            .logs()
+            .logs()?
             .iter()
             .filter(|log| log.filename().ends_with("_json.txt"))
             .count(),
         1
     );
-    for log in build.logs() {
+    for log in build.logs()? {
         assert!(blocking_storage.exists(&format!(
             "build-logs/{}/{}",
             build.id(),
@@ -268,13 +268,13 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
         )?);
         assert_eq!(
             build
-                .logs()
+                .logs()?
                 .iter()
                 .filter(|log| log.filename().ends_with("_json.txt"))
                 .count(),
             1
         );
-        for log in build.logs() {
+        for log in build.logs()? {
             assert!(blocking_storage.exists(&format!(
                 "build-logs/{}/{}",
                 build.id(),
@@ -317,7 +317,10 @@ fn failed_additional_target_is_excluded_from_publication() -> Result<()> {
         vec!["x86_64-unknown-linux-gnu".to_string()]
     );
     assert_eq!(
-        build.log("docsrs-invalid-target.txt").unwrap().successful(),
+        build
+            .log("docsrs-invalid-target.txt")?
+            .unwrap()
+            .successful(),
         Some(false)
     );
     assert!(blocking_storage.exists(&format!(
@@ -352,8 +355,8 @@ fn command_failure_is_recorded_without_queue_reattempt() -> Result<()> {
     let (build, _) = fetch_build_result(&env, &name, &V0_1)?;
     assert_eq!(build.status(), BuildStatus::Failure);
     assert!(build.error().is_some());
-    assert!(!build.logs().is_empty());
-    for log in build.logs() {
+    assert!(!build.logs()?.is_empty());
+    for log in build.logs()? {
         assert_eq!(log.successful(), Some(false));
         let blob = runtime.block_on(log.fetch(storage))?;
         assert!(String::from_utf8(blob.content.into())?.contains("intentional compile failure"));
@@ -546,8 +549,8 @@ fn regeneration_failure_does_not_request_queue_reattempt() -> Result<()> {
     let (build, _) = fetch_build_result(&env, &name, &V0_1)?;
     assert_eq!(build.status(), BuildStatus::Failure);
     assert!(build.error().is_some());
-    assert!(!build.logs().is_empty());
-    for log in build.logs() {
+    assert!(!build.logs()?.is_empty());
+    for log in build.logs()? {
         assert_eq!(log.successful(), Some(false));
         let blob = runtime.block_on(log.fetch(storage))?;
         assert!(String::from_utf8(blob.content.into())?.contains("Cargo.toml"));

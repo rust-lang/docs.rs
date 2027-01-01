@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(builds.len(), 2);
         assert!(matches!(builds[0].state(), BuildState::InProgress));
         assert!(matches!(builds[1].state(), BuildState::Finished(_)));
-        assert_eq!(builds[1].logs().len(), 1);
+        assert_eq!(builds[1].logs()?.len(), 1);
         Ok(())
     }
 }
