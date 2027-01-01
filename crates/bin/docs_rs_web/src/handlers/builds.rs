@@ -165,7 +165,6 @@ pub(crate) async fn build_trigger_rebuild_handler(
 
 #[cfg(test)]
 mod tests {
-
     use crate::{
         Config,
         cache::CachePolicy,
