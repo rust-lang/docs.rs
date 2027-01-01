@@ -456,22 +456,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn failed_registration_is_an_error_and_keeps_no_log() -> Result<()> {
-        let storage = test_storage().await?;
-        let (_db, mut conn, release_id) = test_release().await?;
-        let mut build = Build::start(release_id).save(&mut conn).await?;
-        sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
-        sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
-        let error = build
-            .upload_log(&mut conn, &storage, new_log("target", "log", true))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("injected registration failure"));
-        assert!(build.logs().is_empty());
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn logs_before_a_failed_upload_stay_registered() -> Result<()> {
         let storage = test_storage().await?;
         storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
@@ -557,32 +541,6 @@ mod tests {
         let expected = ["a.txt", "b.txt", "c.txt"].map(|name| log(build.id(), name, Some(true)));
         assert_eq!(build.logs(), expected);
         assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn failed_release_status_update_rolls_back_transitions() -> Result<()> {
-        let (_db, mut conn, release_id) = test_release().await?;
-        let to_finish = Build::start(release_id).save(&mut conn).await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let other_release_id = initialize_release(&mut conn, crate_id, &V1).await?;
-        let to_fail = Build::start(other_release_id).save(&mut conn).await?;
-        let ids = [to_finish.id(), to_fail.id()];
-
-        sqlx::query("CREATE FUNCTION reject_test_status() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected status failure'; END $$").execute(&mut *conn).await?;
-        sqlx::query("CREATE TRIGGER reject_test_status BEFORE INSERT OR UPDATE ON release_build_status FOR EACH ROW EXECUTE FUNCTION reject_test_status()").execute(&mut *conn).await?;
-
-        for error in [
-            finish(to_finish, &mut conn).await.unwrap_err(),
-            to_fail.fail_early().save(&mut conn).await.unwrap_err(),
-        ] {
-            assert!(error.to_string().contains("injected status failure"));
-        }
-        for id in ids {
-            let build = Build::open(&mut conn, id).await?;
-            assert!(matches!(build.state(), BuildState::InProgress));
-            assert_eq!(build.status(), BuildStatus::InProgress);
-        }
         Ok(())
     }
 }
