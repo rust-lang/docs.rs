@@ -100,7 +100,7 @@ pub(crate) async fn build_details_handler(
                      WHERE builds_logs.build_id = builds.id
                      ORDER BY log_filename
                  ) bl
-             ) AS "logs: Vec<(String, bool)>"
+             ) AS "logs: Vec<(String, Option<bool>)>"
          FROM builds
          INNER JOIN releases ON releases.id = builds.rid
          INNER JOIN crates ON releases.crate_id = crates.id
@@ -141,7 +141,7 @@ pub(crate) async fn build_details_handler(
             && !logs.is_empty()
         {
             logs.into_iter()
-                .map(|(path, success)| (path, Some(success)))
+                .map(|(path, success)| (path, success))
                 .collect()
         } else {
             storage
@@ -573,6 +573,54 @@ mod tests {
             .await
             .assert_success(&format!("/crate/foo/latest/builds/{build_id}"))
             .await?;
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn build_logs_with_unknown_success() -> anyhow::Result<()> {
+        let env = TestEnvironment::new().await?;
+        let rid = env
+            .fake_release()
+            .await
+            .name("foo")
+            .version(V0_1)
+            .builds(vec![
+                FakeBuild::default()
+                    .legacy_build_logs(true)
+                    .s3_build_log("A build log", true),
+            ])
+            .create()
+            .await?;
+
+        let mut conn = env.async_conn().await?;
+        let build_id = build_ids_for_release(&mut conn, rid).await[0];
+        sqlx::query!(
+            "INSERT INTO builds_logs(build_id, log_filename, success) VALUES ($1, $2, NULL)",
+            build_id.0,
+            "x86_64-unknown-linux-gnu.txt",
+        )
+        .execute(&mut *conn)
+        .await?;
+
+        let page = kuchikiki::parse_html().one(
+            env.web_app()
+                .await
+                .assert_success(&format!("/crate/foo/0.1.0/builds/{build_id}"))
+                .await?
+                .text()
+                .await?,
+        );
+
+        assert_eq!(get_all_log_links(&page).len(), 1);
+        assert!(
+            page.select("pre")
+                .unwrap()
+                .next()
+                .unwrap()
+                .text_contents()
+                .contains("A build log")
+        );
 
         Ok(())
     }
