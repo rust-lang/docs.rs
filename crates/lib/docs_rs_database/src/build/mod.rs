@@ -15,6 +15,7 @@ use docs_rs_types::{
     BuildError, BuildId, BuildStatus, ByteSize, Duration, KrateName, NullableTimestamp, ReleaseId,
     RustcVersion, Version,
 };
+use docs_rs_utils::BUILD_VERSION;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use tracing::debug;
@@ -437,7 +438,7 @@ impl Build<InProgress> {
         self,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
         rustc_version: &RustcVersion,
-        docsrs_version: &str,
+        #[builder(into, default = format!("docsrs {BUILD_VERSION}"))] docsrs_version: String,
         successful: bool,
         documentation_size: Option<ByteSize>,
         documentation_file_count: Option<u64>,
@@ -811,14 +812,13 @@ mod tests {
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
-            .docsrs_version("docs.rs test")
             .successful(true)
             .memory_peak(ByteSize::mib(12))
             .save(&mut conn)
             .await?;
         assert_eq!(
-            finished.state().docsrs_version.as_deref(),
-            Some("docs.rs test")
+            finished.state().docsrs_version(),
+            Some(format!("docsrs {BUILD_VERSION}").as_str())
         );
         assert!(finished.state().finished_at.is_some());
         assert!(finished.started_at.is_some());

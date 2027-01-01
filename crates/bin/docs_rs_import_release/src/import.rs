@@ -23,7 +23,7 @@ use docs_rs_rustdoc_json::{
 use docs_rs_storage::{ArchiveStatistics, AsyncStorage, rustdoc_archive_path, source_archive_path};
 use docs_rs_storage::{compress, decompress, rustdoc_json_path};
 use docs_rs_types::{CrateId, KrateName, ReleaseId, ReqVersion, SimpleBuildError, Version};
-use docs_rs_utils::{BUILD_VERSION, spawn_blocking};
+use docs_rs_utils::spawn_blocking;
 use docsrs_metadata::Metadata;
 use std::collections::HashSet;
 use tracing::{info, instrument};
@@ -81,7 +81,6 @@ pub(crate) async fn import_test_release(
             build
                 .finish()
                 .rustc_version(&"rustc 1.95.0-nightly (873d4682c 2026-01-25)".parse()?)
-                .docsrs_version(BUILD_VERSION)
                 .successful(true)
                 .documentation_size(doc_stats.original_size)
                 .documentation_file_count(doc_stats.file_count)

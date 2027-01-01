@@ -20,8 +20,8 @@ use docs_rs_registry_api::ReleaseData;
 use docs_rs_repository_stats::{RepositoryStatsUpdater, workspaces};
 use docs_rs_rustdoc_json::{RUSTDOC_JSON_COMPRESSION_ALGORITHMS, RustdocJsonFormatVersion};
 use docs_rs_rustwide::{
-    BUILDER_VERSION, BuildEnvironment, ReleaseBuildResult, StepResultExt as _, TargetBuildResult,
-    ToolchainExt as _, utils::copy_dir_all,
+    BuildEnvironment, ReleaseBuildResult, StepResultExt as _, TargetBuildResult, ToolchainExt as _,
+    utils::copy_dir_all,
 };
 use docs_rs_storage::{
     ArchiveStatistics, AsyncStorage, Storage, compress, rustdoc_archive_path, rustdoc_json_path,
@@ -427,7 +427,6 @@ impl RustwideBuilder {
             source_dir,
             source_stats,
         } = release;
-        let docsrs_version = format!("docsrs {BUILDER_VERSION}");
         let build_succeeded = release_build_result.build_succeeded();
         let memory_peak = build_statistics.memory_peak_bytes().map(ByteSize::b);
         let build_error = release_build_result
@@ -624,7 +623,6 @@ impl RustwideBuilder {
             build
                 .finish()
                 .rustc_version(&rustc_version)
-                .docsrs_version(&docsrs_version)
                 .successful(successful)
                 .maybe_documentation_size(documentation_stats.as_ref().map(|s| s.original_size))
                 .maybe_documentation_file_count(documentation_stats.as_ref().map(|s| s.file_count))
