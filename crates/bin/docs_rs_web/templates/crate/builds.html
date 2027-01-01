@@ -21,10 +21,11 @@
                 <ul>
                     {%- for build in builds -%}
                         <li>
-                            {%- if build.build_status != BuildStatus::InProgress %}
+                            {%- let finished = build.finished() %}
+                            {%- if build.status() != BuildStatus::InProgress %}
                                 {%- decl icon %}
                                 {%- decl title %}
-                                {%- match build.build_status %}
+                                {%- match build.display_status() %}
                                     {%- when BuildStatus::Success -%}
                                         {%- let icon = crate::icons::IconCheck.render_solid(false, false, "") %}
                                         {%- let title = "All builds succeeded" %}
@@ -38,45 +39,43 @@
                                         {%- let icon = String::new()|safe %}
                                         {%- let title = "" %}
                                 {%- endmatch -%}
-                                <a href="{{ params.build_details_url(*build.id, None) }}" class="release" title="{{ title }}"> {#- -#}
+                                <a href="{{ params.build_details_url(build.id(), None) }}" class="release" title="{{ title }}"> {#- -#}
                                     <div class="pure-g"> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-1-24 build">
                                             {{- icon -}}
                                         </div> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-7-24"
-                                            {%- if let Some(rustc_version) = build.rustc_version %} title="{{ rustc_version }}"{% endif -%}
-                                        >
-                                            {%- if let Some(rustc_version) = build.rustc_version -%}
-                                                {{ rustc_version.release() }} ({{ rustc_version.date() }})
-                                            {%- else -%}
-                                                &mdash;
-                                            {%- endif -%}
-                                        </div> {#- -#}
+                                        {%- if let Some(rustc_version) = finished.and_then(Finished::rustc_version) -%}
+                                            <div class="pure-u-1 pure-u-sm-7-24" title="{{ rustc_version }}">
+                                                {{- rustc_version.release() }} ({{ rustc_version.date() }})
+                                            </div>
+                                        {%- else -%}
+                                            <div class="pure-u-1 pure-u-sm-7-24">&mdash;</div>
+                                        {%- endif -%}
                                         <div class="pure-u-1 pure-u-sm-6-24">
-                                            {%- if let Some(docsrs_version) = build.docsrs_version -%}
+                                            {%- if let Some(docsrs_version) = finished.and_then(Finished::docsrs_version) -%}
                                                 {{ docsrs_version }}
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-3-24 date">
-                                            {%- if let Some(build_time) = build.build_time -%}
+                                            {%- if let Some(build_time) = build.build_time() -%}
                                                 {{ build_time|timeformat }}
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div>
                                         <div class="pure-u-1 pure-u-sm-4-24 duration">
-                                            {%- if let Some(build_duration) = build.build_duration -%}
+                                            {%- if let Some(build_duration) = build.duration() -%}
                                                 took {{ build_duration|format_duration }}
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div>
                                         <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">
-                                            {%- if let Some(memory_peak) = build.memory_peak -%}
+                                            {%- if let Some(memory_peak) = finished.and_then(Finished::memory_peak) -%}
                                                 {{ crate::icons::IconMemory.render_solid(false, false, "") }}
-                                                {{ memory_peak|filesizeformat }}
+                                                {{ memory_peak.display().si() }}
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
@@ -99,7 +98,7 @@
                                             &mdash;
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-4-24 duration">
-                                            {%- if let Some(build_duration) = build.build_duration -%}
+                                            {%- if let Some(build_duration) = build.duration() -%}
                                                 since {{ build_duration|format_duration }}
                                             {%- else -%}
                                                 &mdash;

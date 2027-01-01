@@ -81,13 +81,18 @@ mod tests {
             .name(&FOO)
             .builds(vec![
                 // older successful build,  ignored
-                FakeBuild::default().documentation_file_count(Some(100)),
+                FakeBuild::finished()
+                    .documentation_file_count(Some(100))
+                    .build(),
                 // last successful build, count will be used
-                FakeBuild::default().documentation_file_count(Some(7)),
+                FakeBuild::finished()
+                    .documentation_file_count(Some(7))
+                    .build(),
                 // latest build = failed, count will be ignored (but shouldn't exist anyways)
-                FakeBuild::default()
+                FakeBuild::finished()
                     .successful(false)
-                    .documentation_file_count(Some(999)),
+                    .documentation_file_count(Some(999))
+                    .build(),
             ])
             .create()
             .await?;
@@ -110,7 +115,11 @@ mod tests {
             env.fake_release()
                 .await
                 .name(name)
-                .builds(vec![FakeBuild::default().documentation_file_count(count)])
+                .builds(vec![
+                    FakeBuild::finished()
+                        .documentation_file_count(count)
+                        .build(),
+                ])
                 .create()
                 .await?;
         }

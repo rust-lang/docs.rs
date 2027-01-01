@@ -8,9 +8,11 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use docs_rs_cargo_metadata::CargoMetadata;
-use docs_rs_database::releases::{
-    finish_build, finish_release, initialize_build, initialize_crate, initialize_release,
-    update_build_with_error, update_crate_data_in_database,
+use docs_rs_database::{
+    build::{Build, InProgress, NewBuildLog},
+    releases::{
+        finish_release, initialize_crate, initialize_release, update_crate_data_in_database,
+    },
 };
 use docs_rs_registry_api::RegistryApi;
 use docs_rs_repository_stats::RepositoryStatsUpdater;
@@ -18,12 +20,10 @@ use docs_rs_rustdoc_json::{
     RUSTDOC_JSON_COMPRESSION_ALGORITHMS, RustdocJsonFormatVersion,
     read_format_version_from_rustdoc_json,
 };
-use docs_rs_storage::{AsyncStorage, rustdoc_archive_path, source_archive_path};
+use docs_rs_storage::{ArchiveStatistics, AsyncStorage, rustdoc_archive_path, source_archive_path};
 use docs_rs_storage::{compress, decompress, rustdoc_json_path};
-use docs_rs_types::{
-    BuildId, BuildStatus, CrateId, KrateName, ReleaseId, ReqVersion, SimpleBuildError, Version,
-};
-use docs_rs_utils::{BUILD_VERSION, spawn_blocking};
+use docs_rs_types::{CrateId, KrateName, ReleaseId, ReqVersion, SimpleBuildError, Version};
+use docs_rs_utils::spawn_blocking;
 use docsrs_metadata::Metadata;
 use std::collections::HashSet;
 use tracing::{info, instrument};
@@ -61,7 +61,7 @@ pub(crate) async fn import_test_release(
 
     let crate_id = initialize_crate(&mut *conn, name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let build_id = initialize_build(&mut *conn, release_id, None).await?;
+    let mut build = Build::start(release_id).save(conn).await?;
 
     let result = import_test_release_inner(
         &mut *conn,
@@ -72,20 +72,31 @@ pub(crate) async fn import_test_release(
         &version,
         crate_id,
         release_id,
-        build_id,
+        &mut build,
     )
     .await;
 
-    if let Err(err) = &result {
-        update_build_with_error(
-            &mut *conn,
-            build_id,
-            Some(&SimpleBuildError(format!("{err:?}"))),
-        )
-        .await?;
+    match result {
+        Ok(doc_stats) => {
+            build
+                .finish()
+                .rustc_version(&"rustc 1.95.0-nightly (873d4682c 2026-01-25)".parse()?)
+                .successful(true)
+                .documentation_size(doc_stats.original_size)
+                .documentation_file_count(doc_stats.file_count)
+                .save(conn)
+                .await?;
+            Ok(())
+        }
+        Err(err) => {
+            build
+                .fail_early()
+                .error(&SimpleBuildError(format!("{err:?}")))
+                .save(conn)
+                .await?;
+            Err(err)
+        }
     }
-
-    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,8 +110,8 @@ async fn import_test_release_inner(
     version: &Version,
     crate_id: CrateId,
     release_id: ReleaseId,
-    build_id: BuildId,
-) -> Result<()> {
+    build: &mut Build<InProgress>,
+) -> Result<ArchiveStatistics> {
     info!("download & inspect source from crates.io...");
     let source_dir = registry_api
         .download_and_extract_source(name, version)
@@ -166,14 +177,19 @@ async fn import_test_release_inner(
     };
 
     info!("uploading fake build logs");
-    for build_target in &all_targets {
-        storage
-            .store_one(
-                format!("build-logs/{build_id}/{build_target}.txt"),
-                format!("fake build output\nbuild target: {}", build_target),
-            )
-            .await?;
-    }
+    build
+        .upload_logs(
+            &mut *conn,
+            storage,
+            all_targets.iter().map(|target| {
+                NewBuildLog::builder()
+                    .target(target)
+                    .content(format!("fake build output\nbuild target: {}", target))
+                    .successful(true)
+                    .build()
+            }),
+        )
+        .await?;
 
     info!("finding used rustdoc static files in HTML...");
     {
@@ -249,7 +265,7 @@ async fn import_test_release_inner(
         }
     }
 
-    info!("finish release & build");
+    info!("finish release");
     finish_release(
         &mut *conn,
         crate_id,
@@ -272,18 +288,5 @@ async fn import_test_release_inner(
     let crate_data = registry_api.get_crate_data(name).await?;
     update_crate_data_in_database(&mut *conn, name, &crate_data).await?;
 
-    finish_build(
-        &mut *conn,
-        build_id,
-        &"rustc 1.95.0-nightly (873d4682c 2026-01-25)".parse()?,
-        BUILD_VERSION,
-        BuildStatus::Success,
-        Some(doc_stats.original_size),
-        Some(doc_stats.file_count),
-        None,
-        None::<&SimpleBuildError>,
-    )
-    .await?;
-
-    Ok(())
+    Ok(doc_stats)
 }

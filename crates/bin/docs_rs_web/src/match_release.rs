@@ -451,9 +451,7 @@ mod tests {
                 .await
                 .name(FOO)
                 .version(V4)
-                .builds(vec![
-                    FakeBuild::default().build_status(BuildStatus::InProgress),
-                ])
+                .builds(vec![FakeBuild::in_progress()])
                 .create()
                 .await?;
 
@@ -494,9 +492,7 @@ mod tests {
                 .await
                 .name("foo")
                 .version("1.1.0")
-                .builds(vec![
-                    FakeBuild::default().build_status(BuildStatus::InProgress),
-                ])
+                .builds(vec![FakeBuild::in_progress()])
                 .create()
                 .await?;
 

@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id as \"id: BuildId\" FROM builds WHERE rid = $1",
+  "query": "SELECT rustc_nightly_date FROM builds WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id: BuildId",
-        "type_info": "Int4",
+        "name": "rustc_nightly_date",
+        "type_info": "Date",
         "origin": {
           "Table": {
             "table": "builds",
-            "name": "id"
+            "name": "rustc_nightly_date"
           }
         }
       }
@@ -21,8 +21,8 @@
       ]
     },
     "nullable": [
-      false
+      true
     ]
   },
-  "hash": "60dccddc0096cbf97fba82a98168207c271cca9a18cebbade496d79eb1e5cae4"
+  "hash": "e737cc53741077c6291bb78f627910de7f71c369267093333d1bd2f56a1ec33c"
 }

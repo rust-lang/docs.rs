@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE builds\n         SET\n             build_status = $1,\n             errors = $2,\n             error_kind = $3,\n             build_finished = NOW()\n         WHERE id = $4\n         RETURNING rid as \"rid: ReleaseId\" ",
+  "query": "UPDATE builds\n               SET\n                   build_status = $1,\n                   errors = $2,\n                   error_kind = $3,\n                   build_finished = NOW()\n               WHERE id = $4\n               RETURNING rid as \"rid: ReleaseId\", build_finished",
   "describe": {
     "columns": [
       {
@@ -11,6 +11,17 @@
           "Table": {
             "table": "builds",
             "name": "rid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "build_finished",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "build_finished"
           }
         }
       }
@@ -36,8 +47,9 @@
       ]
     },
     "nullable": [
-      false
+      false,
+      true
     ]
   },
-  "hash": "dcc203d789f82ab7e8d11b83dcf2d8b482e034e82ce5854143a3cbb47fa63b7e"
+  "hash": "7d63b4375c436b1b95bc47d37f9bc4a6165114543589b9f6208f6f9ba90a7869"
 }

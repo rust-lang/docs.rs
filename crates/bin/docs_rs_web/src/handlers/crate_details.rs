@@ -5,7 +5,6 @@ use crate::{
         DbConnection,
         rustdoc::{PageKind, RustdocParams},
     },
-    handlers::builds::{self, Build},
     impl_axum_webpage,
     match_release::{LazyReleases, MatchedRelease, match_version},
     metadata::MetaData,
@@ -21,6 +20,7 @@ use axum::{
 };
 use axum_extra::TypedHeader;
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
+use docs_rs_database::build::{Build, Finished};
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
 use docs_rs_headers::Origin;
 use docs_rs_registry_api::OwnerKind;
@@ -219,13 +219,13 @@ impl CrateDetails {
             .map(Into::into)
             .collect();
 
-        let builds = builds::get_builds(conn, &krate.name, version).await?;
+        let builds = Build::for_release(conn, &krate.name, version).await?;
         let latest_build = builds
             .into_iter()
             .filter(|build| {
-                build.build_status == BuildStatus::Success && build.build_time.is_some()
+                build.display_status() == BuildStatus::Success && build.build_time().is_some()
             })
-            .max_by_key(|build| build.build_time);
+            .max_by_key(Build::build_time);
 
         let mut crate_details = CrateDetails {
             name: krate.name,
@@ -721,7 +721,9 @@ mod tests {
     use anyhow::Error;
     use axum_extra::headers::{AccessControlAllowOrigin, HeaderMapExt as _, Vary};
     use docs_rs_database::Pool;
-    use docs_rs_database::{crate_details::releases_for_crate, releases::update_build_status};
+    use docs_rs_database::{
+        crate_details::releases_for_crate, release_build_status::ReleaseBuildStatus,
+    };
     use docs_rs_headers::{Origin, X_FORWARDED_HOST};
     use docs_rs_registry_api::CrateOwner;
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
@@ -1238,7 +1240,7 @@ mod tests {
                 .await
                 .name("foo")
                 .version("0.1.0")
-                .builds(vec![FakeBuild::default().without_rustc_version()])
+                .builds(vec![FakeBuild::finished().without_rustc_version().build()])
                 .create()
                 .await?;
 
@@ -1256,9 +1258,7 @@ mod tests {
                 .await
                 .name("foo")
                 .version("0.1.0")
-                .builds(vec![
-                    FakeBuild::default().build_status(BuildStatus::InProgress),
-                ])
+                .builds(vec![FakeBuild::in_progress()])
                 .create()
                 .await?;
 
@@ -1776,9 +1776,7 @@ mod tests {
             .await
             .name(DUMMY)
             .version(V1)
-            .builds(vec![
-                FakeBuild::default().build_status(BuildStatus::Failure),
-            ])
+            .builds(vec![FakeBuild::finished().successful(false).build()])
             .create()
             .await?;
 
@@ -2181,7 +2179,7 @@ path = "src/lib.rs"
                 .execute(&mut *conn)
                 .await?;
 
-            update_build_status(&mut conn, release_id).await?;
+            ReleaseBuildStatus::update(&mut conn, release_id).await?;
 
             assert_eq!(
                 release_build_status(&mut conn, "dummy", "0.1.0").await,
@@ -2200,9 +2198,9 @@ path = "src/lib.rs"
                 .name("dummy")
                 .version("0.1.0")
                 .builds(vec![
-                    FakeBuild::default().build_status(BuildStatus::Success),
-                    FakeBuild::default().build_status(BuildStatus::Failure),
-                    FakeBuild::default().build_status(BuildStatus::InProgress),
+                    FakeBuild::finished().successful(true).build(),
+                    FakeBuild::finished().successful(false).build(),
+                    FakeBuild::in_progress(),
                 ])
                 .create()
                 .await?;
@@ -2226,8 +2224,8 @@ path = "src/lib.rs"
                 .name("dummy")
                 .version("0.1.0")
                 .builds(vec![
-                    FakeBuild::default().build_status(BuildStatus::Failure),
-                    FakeBuild::default().build_status(BuildStatus::InProgress),
+                    FakeBuild::finished().successful(false).build(),
+                    FakeBuild::in_progress(),
                 ])
                 .create()
                 .await?;
@@ -2250,9 +2248,7 @@ path = "src/lib.rs"
                 .await
                 .name("dummy")
                 .version("0.1.0")
-                .builds(vec![
-                    FakeBuild::default().build_status(BuildStatus::InProgress),
-                ])
+                .builds(vec![FakeBuild::in_progress()])
                 .create()
                 .await?;
 

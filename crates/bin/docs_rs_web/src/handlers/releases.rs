@@ -978,16 +978,15 @@ mod tests {
     };
     use crate::{extractors::RequestedHost, page::web_page::AddCspNonce};
     use anyhow::Error;
-    use docs_rs_database::releases::{
-        finish_build, initialize_build, initialize_crate, initialize_release,
-    };
+    use docs_rs_database::build::Build;
+    use docs_rs_database::releases::{initialize_crate, initialize_release};
     use docs_rs_database::service_config::set_config;
     use docs_rs_headers::testing::APEX_HOST;
     use docs_rs_registry_api::{CrateOwner, OwnerKind, SearchQuery, testing::TestRegistry};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
     use docs_rs_types::timestamp;
     use docs_rs_types::{
-        BuildStatus, SimpleBuildError,
+        SimpleBuildError,
         testing::{BAR, BAZ, FOO, V0_1, V1, V2, V3},
     };
     use jiff::SignedDuration;
@@ -1043,20 +1042,15 @@ mod tests {
 
             let crate_id = initialize_crate(&mut conn, &FOO).await?;
             let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
-            let build_id = initialize_build(&mut conn, release_id, None).await?;
+            let build = Build::start(release_id).save(&mut conn).await?;
 
-            finish_build(
-                &mut conn,
-                build_id,
-                &"rustc 1.0.0-nightly (blabla 2022-01-01)".parse()?,
-                "docs.rs 4.0.0",
-                BuildStatus::Success,
-                None,
-                None,
-                None,
-                None::<&SimpleBuildError>,
-            )
-            .await?;
+            build
+                .finish()
+                .rustc_version(&"rustc 1.0.0-nightly (blabla 2022-01-01)".parse()?)
+                .docsrs_version("docs.rs 4.0.0")
+                .successful(true)
+                .save(&mut conn)
+                .await?;
 
             // releases without a `release_time` are hidden when sorting by release time
             let releases = get_releases(&mut conn, 1, 10, Order::ReleaseTime, false).await?;
@@ -1122,12 +1116,7 @@ mod tests {
                 .await
                 .name("in_progress")
                 .version(V0_1)
-                .builds(vec![
-                    FakeBuild::default()
-                        .build_status(BuildStatus::InProgress)
-                        .rustc_version_date(2022, 1, 1)
-                        .docsrs_version("docs.rs 4.0.0"),
-                ])
+                .builds(vec![FakeBuild::in_progress()])
                 .create()
                 .await?;
 
@@ -1571,12 +1560,7 @@ mod tests {
             .await
             .name("in_progress")
             .version("0.1.0")
-            .builds(vec![
-                FakeBuild::default()
-                    .build_status(BuildStatus::InProgress)
-                    .rustc_version_date(2022, 1, 1)
-                    .docsrs_version("docs.rs 4.0.0"),
-            ])
+            .builds(vec![FakeBuild::in_progress()])
             .create()
             .await?;
 
@@ -2037,12 +2021,7 @@ mod tests {
                 .await
                 .name("foo")
                 .version(V1)
-                .builds(vec![
-                    FakeBuild::default()
-                        .build_status(BuildStatus::InProgress)
-                        .rustc_version_date(2022, 1, 1)
-                        .docsrs_version("docs.rs 4.0.0"),
-                ])
+                .builds(vec![FakeBuild::in_progress()])
                 .create()
                 .await?;
 

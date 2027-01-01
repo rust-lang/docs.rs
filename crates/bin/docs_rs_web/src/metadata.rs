@@ -135,10 +135,7 @@ mod tests {
     use super::*;
     use crate::match_release::match_version;
     use docs_rs_test_fakes::FakeBuild;
-    use docs_rs_types::{
-        BuildStatus,
-        testing::{FOO, V0_1},
-    };
+    use docs_rs_types::testing::{FOO, V0_1};
     use serde_json::json;
 
     #[test]
@@ -263,10 +260,11 @@ mod tests {
             .name("foo")
             .version("0.1.0")
             .builds(vec![
-                FakeBuild::default().rustc_version_date(2021, 1, 1),
-                FakeBuild::default()
+                FakeBuild::finished().rustc_version_date(2021, 1, 1).build(),
+                FakeBuild::finished()
                     .rustc_version_date(2026, 1, 1)
-                    .build_status(BuildStatus::Failure),
+                    .successful(false)
+                    .build(),
             ])
             .create()
             .await?;
@@ -291,9 +289,7 @@ mod tests {
             .await
             .name("foo")
             .version("0.1.0")
-            .builds(vec![
-                FakeBuild::default().build_status(BuildStatus::InProgress),
-            ])
+            .builds(vec![FakeBuild::in_progress()])
             .create()
             .await?;
 
@@ -313,7 +309,7 @@ mod tests {
             .await
             .name("foo")
             .version("0.1.0")
-            .builds(vec![FakeBuild::default().without_rustc_version()])
+            .builds(vec![FakeBuild::finished().without_rustc_version().build()])
             .create()
             .await?;
 

@@ -1,10 +1,9 @@
-use crate::crate_details::update_latest_version_id;
+use crate::release_build_status::ReleaseBuildStatus;
 use anyhow::{Context, Result, anyhow};
 use docs_rs_cargo_metadata::{MetadataPackage, ReleaseDependencyList};
 use docs_rs_registry_api::{CrateData, CrateOwner, ReleaseData};
 use docs_rs_types::{
-    BuildError, BuildId, BuildStatus, ByteSize, CompressionAlgorithm, CrateId, DocCoverage,
-    Feature, KrateName, ReleaseId, RustcVersion, Version,
+    ByteSize, CompressionAlgorithm, CrateId, DocCoverage, Feature, KrateName, ReleaseId, Version,
 };
 use jiff_sqlx::ToSqlx as _;
 use std::{
@@ -107,74 +106,9 @@ pub async fn finish_release(
 
     add_compression_into_database(conn, compression_algorithms.into_iter(), release_id).await?;
 
-    update_latest_version_id(&mut *conn, crate_id)
-        .await
-        .context("couldn't update latest version id")?;
-
-    update_build_status(conn, release_id).await?;
+    ReleaseBuildStatus::update(conn, release_id).await?;
 
     Ok(())
-}
-
-pub async fn update_build_status(
-    conn: &mut sqlx::PgConnection,
-    release_id: ReleaseId,
-) -> Result<()> {
-    sqlx::query!(
-        "INSERT INTO release_build_status(rid, last_build_time, build_status)
-         SELECT
-         summary.id,
-         summary.last_build_time,
-         CASE
-           WHEN summary.success_count > 0 THEN 'success'::build_status
-           WHEN summary.failure_count > 0 THEN 'failure'::build_status
-           ELSE 'in_progress'::build_status
-         END as build_status
-
-         FROM (
-             SELECT
-               r.id,
-               MAX(b.build_finished) as last_build_time,
-               SUM(CASE WHEN b.build_status = 'success' THEN 1 ELSE 0 END) as success_count,
-               SUM(CASE WHEN b.build_status = 'failure' THEN 1 ELSE 0 END) as failure_count
-             FROM
-               releases as r
-               LEFT OUTER JOIN builds AS b on b.rid = r.id
-             WHERE
-               r.id = $1
-             GROUP BY r.id
-         ) as summary
-
-         ON CONFLICT (rid) DO UPDATE
-         SET
-             last_build_time = EXCLUDED.last_build_time,
-             build_status=EXCLUDED.build_status",
-        release_id.0,
-    )
-    .execute(&mut *conn)
-    .await?;
-
-    let crate_id = crate_id_from_release_id(&mut *conn, release_id).await?;
-    update_latest_version_id(&mut *conn, crate_id)
-        .await
-        .context("couldn't update latest version id")?;
-
-    Ok(())
-}
-
-async fn crate_id_from_release_id(
-    conn: &mut sqlx::PgConnection,
-    release_id: ReleaseId,
-) -> Result<CrateId> {
-    Ok(sqlx::query_scalar!(
-        r#"
-        SELECT crate_id as "crate_id: CrateId"
-        FROM releases
-        WHERE id = $1"#,
-        release_id.0,
-    )
-    .fetch_one(&mut *conn)
-    .await?)
 }
 
 #[instrument(skip(conn))]
@@ -205,96 +139,6 @@ pub async fn add_doc_coverage(
     )
     .fetch_one(&mut *conn)
     .await?)
-}
-
-/// Adds a build into database
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(conn))]
-pub async fn finish_build<E>(
-    conn: &mut sqlx::PgConnection,
-    build_id: BuildId,
-    rustc_version: &RustcVersion,
-    docsrs_version: &str,
-    build_status: BuildStatus,
-    documentation_size: Option<ByteSize>,
-    documentation_file_count: Option<u64>,
-    memory_peak: Option<ByteSize>,
-    build_error: Option<&E>,
-) -> Result<()>
-where
-    E: BuildError,
-{
-    debug!("updating build after finishing");
-    let documentation_file_count = documentation_file_count
-        .map(i64::try_from)
-        .transpose()
-        .context("documentation file count exceeds PostgreSQL BIGINT range")?;
-
-    let release_id = sqlx::query_scalar!(
-        r#"UPDATE builds
-         SET
-             rustc_version = $1,
-             docsrs_version = $2,
-             build_status = $3,
-             errors = $4,
-             documentation_size = $5,
-             documentation_file_count = $10,
-             rustc_nightly_date = $6,
-             build_finished = NOW(),
-             error_kind = $7,
-             memory_peak = $8
-         WHERE
-            id = $9
-         RETURNING rid as "rid: ReleaseId" "#,
-        rustc_version as _,
-        docsrs_version,
-        build_status as BuildStatus,
-        build_error.map(|err| err.to_string()),
-        documentation_size as _,
-        rustc_version.date().to_sqlx(),
-        build_error.map(|err| err.kind()),
-        memory_peak as _,
-        build_id as _,
-        documentation_file_count,
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-
-    update_build_status(conn, release_id).await?;
-
-    Ok(())
-}
-
-#[instrument(skip(conn))]
-pub async fn update_build_with_error<E>(
-    conn: &mut sqlx::PgConnection,
-    build_id: BuildId,
-    build_error: Option<&E>,
-) -> Result<BuildId>
-where
-    E: BuildError,
-{
-    debug!("updating build with error");
-    let release_id = sqlx::query_scalar!(
-        r#"UPDATE builds
-         SET
-             build_status = $1,
-             errors = $2,
-             error_kind = $3,
-             build_finished = NOW()
-         WHERE id = $4
-         RETURNING rid as "rid: ReleaseId" "#,
-        BuildStatus::Failure as BuildStatus,
-        build_error.map(|err| err.to_string()),
-        build_error.map(|err| err.kind()),
-        build_id.0,
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-
-    update_build_status(conn, release_id).await?;
-
-    Ok(build_id)
 }
 
 pub async fn initialize_crate(conn: &mut sqlx::PgConnection, name: &KrateName) -> Result<CrateId> {
@@ -331,49 +175,9 @@ pub async fn initialize_release(
     .fetch_one(&mut *conn)
     .await?;
 
-    update_build_status(conn, release_id).await?;
+    ReleaseBuildStatus::update(conn, release_id).await?;
 
     Ok(release_id)
-}
-
-/// `build_server` is the name of the build server running the build,
-/// the machine's hostname when unset.
-pub async fn initialize_build(
-    conn: &mut sqlx::PgConnection,
-    release_id: ReleaseId,
-    build_server: Option<&str>,
-) -> Result<BuildId> {
-    let hostname = hostname::get()?;
-
-    sqlx::query!(
-        r#"UPDATE builds
-           SET
-               build_status = 'failure',
-               errors = $1,
-               build_finished = NOW()
-           WHERE
-               rid = $2
-               AND build_status = 'in_progress'"#,
-        "build aborted: builder process restarted before completion",
-        release_id as _,
-    )
-    .execute(&mut *conn)
-    .await?;
-
-    let build_id = sqlx::query_scalar!(
-        r#"INSERT INTO builds(rid, build_status, build_server, build_started)
-         VALUES ($1, $2, $3, NOW())
-         RETURNING id as "id: BuildId" "#,
-        release_id.0,
-        BuildStatus::InProgress as BuildStatus,
-        build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-
-    update_build_status(conn, release_id).await?;
-
-    Ok(build_id)
 }
 
 /// Reads features and converts them to Vec<Feature> with default being first
@@ -535,25 +339,6 @@ where
     Ok(())
 }
 
-pub async fn add_build_logs(
-    conn: &mut sqlx::PgConnection,
-    build_id: BuildId,
-    builds_logs: Vec<(String, bool)>,
-) -> Result<()> {
-    let (logs_filename, successes): (Vec<String>, Vec<bool>) = builds_logs.into_iter().unzip();
-
-    sqlx::query!(
-        "INSERT INTO builds_logs(build_id, log_filename, success)
-         SELECT $1, * FROM UNNEST($2::text[], $3::bool[])",
-        build_id as _,
-        &logs_filename as &[String],
-        &successes as &[bool],
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -561,15 +346,12 @@ mod test {
     use docs_rs_cargo_metadata::CargoMetadata;
     use docs_rs_registry_api::OwnerKind;
     use docs_rs_types::{
-        KrateName, SimpleBuildError,
+        KrateName,
         testing::{DEFAULT_TARGET, KRATE, V0_1, V1},
     };
     use futures_util::stream::TryStreamExt;
-    use jiff::civil::date;
     use std::{collections::BTreeMap, iter, slice};
     use test_case::test_case;
-
-    const RUSTC_VERSION: &str = "rustc 1.84.0-nightly (e7c0d2750 2024-10-15)";
 
     /// miminmal fake release for the tests in this module
     async fn fake_release(
@@ -656,206 +438,6 @@ mod test {
         .await?;
 
         assert!(release_time.is_some());
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_set_build_to_error() -> Result<()> {
-        let db = TestDatabase::with_test_config().await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id, None).await?;
-
-        update_build_with_error(
-            &mut conn,
-            build_id,
-            Some(&SimpleBuildError("error message".into())),
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_started,
-                build_finished,
-                build_status as "build_status: BuildStatus",
-                errors,
-                error_kind
-               FROM builds
-               WHERE id = $1"#,
-            build_id as _
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert!(row.rustc_version.is_none());
-        assert!(row.docsrs_version.is_none());
-        assert!(row.build_started.is_some());
-        assert!(row.build_finished.is_some());
-        assert_eq!(row.build_status, BuildStatus::Failure);
-        assert_eq!(row.errors, Some("build error: error message".into()));
-        assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
-
-        let last_build_time = sqlx::query_scalar!(
-            "SELECT last_build_time FROM release_build_status WHERE rid = $1",
-            release_id.0,
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(last_build_time, row.build_finished);
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_success_valid_rustc_date() -> Result<()> {
-        let db = TestDatabase::with_test_config().await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id, None).await?;
-
-        finish_build(
-            &mut conn,
-            build_id,
-            &RUSTC_VERSION.parse()?,
-            "docsrs_version",
-            BuildStatus::Success,
-            None,
-            None,
-            None,
-            None::<&SimpleBuildError>,
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                errors,
-                error_kind,
-                rustc_nightly_date
-                FROM builds
-                WHERE id = $1"#,
-            build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
-        assert!(row.errors.is_none());
-        assert!(row.error_kind.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_success_with_statistics() -> Result<()> {
-        let db = TestDatabase::with_test_config().await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id, None).await?;
-
-        finish_build(
-            &mut conn,
-            build_id,
-            &RUSTC_VERSION.parse()?,
-            "docsrs_version",
-            BuildStatus::Success,
-            Some(42u64.into()),
-            Some(7),
-            Some(23u64.into()),
-            None::<&SimpleBuildError>,
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                documentation_size,
-                documentation_file_count,
-                memory_peak,
-                errors,
-                error_kind,
-                rustc_nightly_date
-                FROM builds
-                WHERE id = $1"#,
-            build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Success);
-        assert_eq!(row.documentation_size, Some(42));
-        assert_eq!(row.documentation_file_count, Some(7));
-        assert_eq!(row.memory_peak, Some(23));
-        assert_eq!(row.rustc_nightly_date, Some(date(2024, 10, 15).to_sqlx()));
-        assert!(row.errors.is_none());
-        assert!(row.error_kind.is_none());
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_finish_build_error() -> Result<()> {
-        let db = TestDatabase::with_test_config().await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id, None).await?;
-
-        finish_build(
-            &mut conn,
-            build_id,
-            &RUSTC_VERSION.parse()?,
-            "docsrs_version",
-            BuildStatus::Failure,
-            None,
-            None,
-            None,
-            Some(&SimpleBuildError("error message".into())),
-        )
-        .await?;
-
-        let row = sqlx::query!(
-            r#"SELECT
-                rustc_version,
-                docsrs_version,
-                build_status as "build_status: BuildStatus",
-                documentation_size,
-                documentation_file_count,
-                errors,
-                error_kind
-               FROM builds
-               WHERE id = $1"#,
-            build_id as _
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(row.rustc_version, Some(RUSTC_VERSION.into()));
-        assert_eq!(row.docsrs_version, Some("docsrs_version".into()));
-        assert_eq!(row.build_status, BuildStatus::Failure);
-        assert_eq!(row.errors, Some("build error: error message".into()));
-        assert_eq!(row.error_kind, Some("SimpleBuildError".into()));
-        assert!(row.documentation_size.is_none());
-        assert!(row.documentation_file_count.is_none());
-
         Ok(())
     }
 
@@ -1149,84 +731,6 @@ mod test {
 
         let same_release_id = initialize_release(&mut conn, crate_id, &V1).await?;
         assert_eq!(release_id, same_release_id);
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_initialize_build() -> Result<()> {
-        let db = TestDatabase::with_test_config().await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
-
-        let build_id = initialize_build(&mut conn, release_id, None).await?;
-
-        let id = sqlx::query_scalar!(
-            r#"SELECT id as "id: BuildId" FROM builds WHERE rid = $1"#,
-            release_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        assert_eq!(build_id, id);
-
-        let another_build_id = initialize_build(&mut conn, release_id, None).await?;
-        assert_ne!(build_id, another_build_id);
-
-        let named_build_id = initialize_build(&mut conn, release_id, Some("builder-1")).await?;
-        let build_server = sqlx::query_scalar!(
-            "SELECT build_server FROM builds WHERE id = $1",
-            named_build_id.0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(build_server.as_deref(), Some("builder-1"));
-
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_initialize_build_marks_previous_attempt_as_failure() -> Result<()> {
-        let db = TestDatabase::with_test_config().await?;
-
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
-
-        let first_build_id = initialize_build(&mut conn, release_id, None).await?;
-        let second_build_id = initialize_build(&mut conn, release_id, None).await?;
-
-        assert_ne!(first_build_id, second_build_id);
-
-        let builds = sqlx::query!(
-            r#"SELECT
-                id as "id: BuildId",
-                build_status as "build_status: BuildStatus",
-                errors,
-                build_finished
-               FROM builds
-               WHERE rid = $1
-               ORDER BY id ASC"#,
-            release_id.0,
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-
-        assert_eq!(builds.len(), 2);
-
-        assert_eq!(builds[0].id, first_build_id);
-        assert_eq!(builds[0].build_status, BuildStatus::Failure);
-        assert_eq!(
-            builds[0].errors,
-            Some("build aborted: builder process restarted before completion".into())
-        );
-        assert!(builds[0].build_finished.is_some());
-
-        assert_eq!(builds[1].id, second_build_id);
-        assert_eq!(builds[1].build_status, BuildStatus::InProgress);
-        assert!(builds[1].build_finished.is_none());
 
         Ok(())
     }

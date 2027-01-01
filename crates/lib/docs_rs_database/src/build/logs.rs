@@ -1,0 +1,251 @@
+use anyhow::Result;
+use bytes::Bytes;
+use docs_rs_storage::{AsyncStorage, Blob};
+use docs_rs_types::BuildId;
+use std::cmp::Ordering;
+
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub enum BuildLogKind {
+    #[default]
+    Html,
+    Json,
+}
+
+impl BuildLogKind {
+    fn suffix(&self) -> &'static str {
+        match self {
+            Self::Html => "",
+            Self::Json => "_json",
+        }
+    }
+    fn ext(&self) -> &'static str {
+        "txt"
+    }
+}
+
+pub(super) fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
+    format!("{target}{}.{}", kind.suffix(), kind.ext())
+}
+
+/// The reverse of [`build_log_filename`].
+fn parse_build_log_filename(filename: &str) -> Option<(&str, BuildLogKind)> {
+    // `Html` has an empty suffix that always matches, so it has to come last.
+    [BuildLogKind::Json, BuildLogKind::Html]
+        .into_iter()
+        .find_map(|kind| {
+            let target = filename
+                .strip_suffix(kind.ext())?
+                .strip_suffix('.')?
+                .strip_suffix(kind.suffix())?;
+            Some((target, kind))
+        })
+}
+
+fn build_log_storage_path(build_id: BuildId, filename: &str) -> String {
+    format!("build-logs/{build_id}/{filename}")
+}
+
+/// A target log to upload and register.
+#[derive(bon::Builder)]
+pub struct NewBuildLog {
+    #[builder(into)]
+    target: String,
+    #[builder(default)]
+    kind: BuildLogKind,
+    #[builder(into)]
+    content: Bytes,
+    successful: bool,
+}
+
+impl NewBuildLog {
+    fn filename(&self) -> String {
+        build_log_filename(&self.target, self.kind)
+    }
+
+    /// Store the log file, then register it in the database. Overwrites an existing log
+    /// with the same filename.
+    pub(super) async fn upload(
+        self,
+        conn: &mut sqlx::PgConnection,
+        storage: &AsyncStorage,
+        build_id: BuildId,
+    ) -> Result<BuildLog> {
+        let uploaded = BuildLog {
+            build_id,
+            filename: self.filename(),
+            successful: Some(self.successful),
+        };
+        storage
+            .store_one(uploaded.storage_path(), self.content)
+            .await?;
+
+        sqlx::query!(
+            "INSERT INTO builds_logs(build_id, log_filename, success)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (build_id, log_filename)
+             DO UPDATE SET success = EXCLUDED.success",
+            build_id as _,
+            uploaded.filename,
+            uploaded.successful,
+        )
+        .execute(conn)
+        .await?;
+
+        Ok(uploaded)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildLog {
+    build_id: BuildId,
+    filename: String,
+    successful: Option<bool>,
+}
+
+impl Ord for BuildLog {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.filename
+            .cmp(&other.filename)
+            .then_with(|| self.build_id.cmp(&other.build_id))
+            // only to agree with `Eq`
+            .then_with(|| self.successful.cmp(&other.successful))
+    }
+}
+
+impl PartialOrd for BuildLog {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl BuildLog {
+    pub(super) fn from_rows(build_id: BuildId, rows: LogRows) -> Vec<Self> {
+        let mut logs: Vec<_> = rows
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(filename, successful)| Self {
+                build_id,
+                filename,
+                successful,
+            })
+            .collect();
+        logs.sort();
+        logs
+    }
+
+    pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
+        storage.get(&self.storage_path()).await
+    }
+
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    pub fn storage_path(&self) -> String {
+        build_log_storage_path(self.build_id, &self.filename)
+    }
+
+    /// `None` when the filename doesn't look like a build log.
+    pub fn target(&self) -> Option<&str> {
+        parse_build_log_filename(&self.filename).map(|(target, _)| target)
+    }
+
+    /// `None` when the filename doesn't look like a build log.
+    pub fn kind(&self) -> Option<BuildLogKind> {
+        parse_build_log_filename(&self.filename).map(|(_, kind)| kind)
+    }
+
+    /// Unknown when the database has no recorded result.
+    pub fn successful(&self) -> Option<bool> {
+        self.successful
+    }
+}
+
+pub(super) type LogRows = Option<Vec<(String, Option<bool>)>>;
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use docs_rs_opentelemetry::testing::TestMetrics;
+    use docs_rs_storage::{PathNotFoundError, StorageKind, testing::TestStorage};
+    use test_case::test_case;
+
+    pub(in crate::build) fn log(
+        build_id: BuildId,
+        filename: &str,
+        successful: Option<bool>,
+    ) -> BuildLog {
+        BuildLog {
+            build_id,
+            filename: filename.into(),
+            successful,
+        }
+    }
+
+    #[test_case(
+        "x86_64-unknown-linux-gnu",
+        BuildLogKind::Html,
+        "x86_64-unknown-linux-gnu.txt"
+    )]
+    #[test_case(
+        "x86_64-unknown-linux-gnu",
+        BuildLogKind::Json,
+        "x86_64-unknown-linux-gnu_json.txt"
+    )]
+    #[test_case(
+        "thumbv8m.main-none-eabi",
+        BuildLogKind::Html,
+        "thumbv8m.main-none-eabi.txt"
+    )]
+    #[test_case(
+        "thumbv8m.main-none-eabi",
+        BuildLogKind::Json,
+        "thumbv8m.main-none-eabi_json.txt"
+    )]
+    fn log_filename(target: &str, kind: BuildLogKind, filename: &str) {
+        let new_log = NewBuildLog::builder()
+            .target(target)
+            .kind(kind)
+            .content("output")
+            .successful(true)
+            .build();
+        assert_eq!(new_log.filename(), filename);
+
+        let log = log(BuildId(1), filename, None);
+        assert_eq!(log.target(), Some(target));
+        assert_eq!(log.kind(), Some(kind));
+        assert_eq!(log.storage_path(), format!("build-logs/1/{filename}"));
+    }
+
+    #[test]
+    fn unknown_log_filename() {
+        let log = log(BuildId(1), "something.html", None);
+        assert_eq!(log.target(), None);
+        assert_eq!(log.kind(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stored_logs_can_be_fetched() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let build_id = BuildId(1);
+        for filename in ["b.txt", "a.txt"] {
+            storage
+                .store_one(
+                    &build_log_storage_path(build_id, filename),
+                    filename.to_owned(),
+                )
+                .await?;
+        }
+        assert_eq!(
+            log(build_id, "a.txt", None).fetch(&storage).await?.content,
+            &b"a.txt"[..]
+        );
+        let error = log(build_id, "missing.txt", None)
+            .fetch(&storage)
+            .await
+            .unwrap_err();
+        assert!(error.is::<PathNotFoundError>());
+        Ok(())
+    }
+}

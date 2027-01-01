@@ -1,5 +1,9 @@
 use super::*;
 use docs_rs_config::AppConfig as _;
+use docs_rs_database::{
+    build::BuildState,
+    crate_details::{Release, release_and_latest},
+};
 use docs_rs_types::RustcVersion;
 use pretty_assertions::assert_eq;
 
@@ -9,63 +13,23 @@ fn environment() -> Result<TestEnvironment> {
     TestEnvironment::builder().config(config).build()
 }
 
-#[derive(Debug, sqlx::FromRow)]
-pub(super) struct PublishedBuild {
-    pub id: BuildId,
-    pub status: BuildStatus,
-    pub errors: Option<String>,
-    pub rustdoc_status: Option<bool>,
-    pub doc_targets: Option<sqlx::types::Json<Vec<String>>>,
-}
-
+/// The newest build of a release, and the release itself.
 pub(super) fn fetch_build_result(
     env: &TestEnvironment,
     name: &KrateName,
-) -> Result<PublishedBuild> {
+    version: &Version,
+) -> Result<(Build, Release)> {
     env.runtime().block_on(async {
         let mut conn = env.pool()?.get_async().await?;
-        Ok(sqlx::query_as::<_, PublishedBuild>(
-            r#"
-            SELECT
-                b.id,
-                b.build_status AS status,
-                b.errors,
-                r.rustdoc_status,
-                r.doc_targets
-            FROM builds b
-            JOIN releases r ON r.id = b.rid
-            JOIN crates c ON c.id = r.crate_id
-            WHERE
-                c.name = $1
-            ORDER BY b.id DESC
-            LIMIT 1
-        "#,
-        )
-        .bind(name)
-        .fetch_one(&mut *conn)
-        .await?)
-    })
-}
-
-pub(super) fn fetch_build_logs(
-    env: &TestEnvironment,
-    build_id: BuildId,
-) -> Result<Vec<(String, bool)>> {
-    env.runtime().block_on(async {
-        let mut conn = env.pool()?.get_async().await?;
-        Ok(sqlx::query_as(
-            r#"
-            SELECT
-                log_filename,
-                success
-            FROM builds_logs
-            WHERE build_id = $1
-            ORDER BY log_filename
-        "#,
-        )
-        .bind(build_id)
-        .fetch_all(&mut *conn)
-        .await?)
+        let build = Build::for_release(&mut conn, name, version)
+            .await?
+            .into_iter()
+            .next()
+            .context("missing build")?;
+        let (_, release, _) = release_and_latest(&mut conn, name, Some(version))
+            .await?
+            .context("missing crate")?;
+        Ok((build, release.context("missing release")?))
     })
 }
 
@@ -77,15 +41,16 @@ fn publish_release(
     name: &KrateName,
     release: BuiltRelease,
 ) -> Result<BuildPackageSummary> {
-    let (crate_id, release_id, build_id) = env.runtime().block_on(async {
+    let (crate_id, release_id, mut build) = env.runtime().block_on(async {
         let mut conn = env.pool()?.get_async().await?;
         let crate_id = initialize_crate(&mut conn, name).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build_id = initialize_build(&mut conn, release_id, None).await?;
-        Ok::<_, Error>((crate_id, release_id, build_id))
+        let build = Build::start(release_id).save(&mut conn).await?;
+        Ok::<_, Error>((crate_id, release_id, build))
     })?;
-    let result = builder.publish_release(name, &V0_1, crate_id, release_id, build_id, release);
-    builder.finish_package_build(build_id, result)
+    let rustc_version = release.rustc_version.clone();
+    let result = builder.publish_release(name, &V0_1, crate_id, release_id, &mut build, release);
+    builder.finish_package_build(build, &rustc_version, None, result)
 }
 
 #[test]
@@ -139,7 +104,7 @@ fn main() {{
     )?;
 
     let mut builder = env.build_builder()?;
-    let release = builder.build_release(&name, &V0_1)?.unwrap();
+    let release = builder.build_release(&name, &V0_1)?;
     // the symlink is rejected when the output is collected, as a failure of this target's step
     let step_error = release
         .result
@@ -164,13 +129,13 @@ fn main() {{
             "host-secret.txt"
         ))?
     );
-    let row = fetch_build_result(&env, &name)?;
-    assert_eq!(row.status, BuildStatus::Failure);
+    let (build, release) = fetch_build_result(&env, &name, &V0_1)?;
+    assert_eq!(build.status(), BuildStatus::Failure);
     // the release is finished as a normal failed build, without documentation
-    assert_eq!(row.rustdoc_status, Some(false));
+    assert_eq!(release.rustdoc_status, Some(false));
     // the public error explains the failure, without host paths
     assert_eq!(
-        row.errors.as_deref(),
+        build.error().and_then(|err| err.message()),
         Some("refusing to use build output: symlink or special file")
     );
     Ok(())
@@ -184,7 +149,7 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
     let name = KrateName::from_static("invalid-json-format");
     mock_package(&env, &name, &V0_1, Some("lib.rs"), "pub fn example() {}")?;
     let mut builder = env.build_builder()?;
-    let release = builder.build_release(&name, &V0_1)?.unwrap();
+    let release = builder.build_release(&name, &V0_1)?;
     fs::write(
         release
             .result
@@ -199,24 +164,24 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
     let summary = publish_release(&env, &builder, &name, release)?;
     assert!(summary.successful);
     assert!(!summary.should_reattempt);
-    let row = fetch_build_result(&env, &name)?;
-    assert_eq!(row.status, BuildStatus::Success);
-    assert_eq!(row.rustdoc_status, Some(true));
+    let (build, release) = fetch_build_result(&env, &name, &V0_1)?;
+    assert_eq!(build.status(), BuildStatus::Success);
+    assert_eq!(release.rustdoc_status, Some(true));
     assert!(blocking_storage.exists_in_archive(
         &rustdoc_archive_path(&name, &V0_1),
         None,
         "invalid_json_format/index.html"
     )?);
-    let entries = fetch_build_logs(&env, row.id)?;
     assert_eq!(
-        entries
+        build
+            .logs()
             .iter()
-            .filter(|(path, _)| path.ends_with("_json.txt"))
+            .filter(|log| log.kind() == Some(BuildLogKind::Json))
             .count(),
         1
     );
-    for (path, _) in entries {
-        assert!(blocking_storage.exists(&format!("build-logs/{}/{path}", row.id))?);
+    for log in build.logs() {
+        assert!(blocking_storage.exists(&log.storage_path())?);
     }
     assert!(
         blocking_storage
@@ -243,6 +208,10 @@ fn invalid_json_format_is_nonfatal() -> Result<()> {
     |p| p.starts_with("build-logs/") && !p.ends_with("_json.txt"), true;
     "html_log_upload_failure_requests_reattempt"
 )]
+#[test_case::test_case(
+    |p| p.starts_with("sources/"), true;
+    "source_upload_failure_requests_reattempt"
+)]
 #[ignore]
 fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
     let env = environment()?;
@@ -255,9 +224,9 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
     let summary = builder.build_package(&name, &V0_1)?;
     assert_eq!(summary.successful, !fatal);
     assert_eq!(summary.should_reattempt, fatal);
-    let row = fetch_build_result(&env, &name)?;
+    let (build, release) = fetch_build_result(&env, &name, &V0_1)?;
     assert_eq!(
-        row.status,
+        build.status(),
         if fatal {
             BuildStatus::Failure
         } else {
@@ -265,24 +234,36 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
         }
     );
     if fatal {
-        assert!(row.errors.unwrap().contains("injected upload failure"));
+        assert!(
+            build
+                .error()
+                .and_then(|err| err.message())
+                .unwrap()
+                .contains("injected upload failure")
+        );
+        // Source upload fails during fetch, whereas documentation/log upload
+        // fails after compilation. Both end the attempt; only the latter
+        // has compiler metadata.
+        let compiled = !reject(&source_archive_path(&name, &V0_1));
+        assert_eq!(matches!(build.state(), BuildState::Finished(_)), compiled);
+        assert!(build.finished_at().is_some());
     } else {
-        assert_eq!(row.rustdoc_status, Some(true));
+        assert_eq!(release.rustdoc_status, Some(true));
         assert!(blocking_storage.exists_in_archive(
             &rustdoc_archive_path(&name, &V0_1),
             None,
             "publication_failure/index.html"
         )?);
-        let entries = fetch_build_logs(&env, row.id)?;
         assert_eq!(
-            entries
+            build
+                .logs()
                 .iter()
-                .filter(|(p, _)| p.ends_with("_json.txt"))
+                .filter(|log| log.kind() == Some(BuildLogKind::Json))
                 .count(),
             1
         );
-        for (path, _) in entries {
-            assert!(blocking_storage.exists(&format!("build-logs/{}/{path}", row.id))?);
+        for log in build.logs() {
+            assert!(blocking_storage.exists(&log.storage_path())?);
         }
         assert!(
             blocking_storage
@@ -314,14 +295,16 @@ fn failed_additional_target_is_excluded_from_publication() -> Result<()> {
     let summary = env.build_builder()?.build_package(&name, &V0_1)?;
     assert!(summary.successful);
     assert!(!summary.should_reattempt);
-    let row = fetch_build_result(&env, &name)?;
+    let (build, release) = fetch_build_result(&env, &name, &V0_1)?;
     assert_eq!(
-        row.doc_targets.unwrap().0,
+        release.doc_targets().unwrap(),
         vec!["x86_64-unknown-linux-gnu".to_string()]
     );
-    let entries = fetch_build_logs(&env, row.id)?;
-    assert!(entries.contains(&("docsrs-invalid-target.txt".into(), false)));
-    assert!(blocking_storage.exists(&format!("build-logs/{}/docsrs-invalid-target.txt", row.id))?);
+    let log = build
+        .target_log("docsrs-invalid-target", BuildLogKind::Html)
+        .unwrap();
+    assert_eq!(log.successful(), Some(false));
+    assert!(blocking_storage.exists(&log.storage_path())?);
     assert!(blocking_storage.exists_in_archive(
         &rustdoc_archive_path(&name, &V0_1),
         None,
@@ -347,14 +330,13 @@ fn command_failure_is_recorded_without_queue_reattempt() -> Result<()> {
     let summary = env.build_builder()?.build_package(&name, &V0_1)?;
     assert!(!summary.successful);
     assert!(!summary.should_reattempt);
-    let row = fetch_build_result(&env, &name)?;
-    assert_eq!(row.status, BuildStatus::Failure);
-    assert!(row.errors.is_some());
-    let entries = fetch_build_logs(&env, row.id)?;
-    assert!(!entries.is_empty());
-    for (filename, success) in entries {
-        assert!(!success);
-        let blob = runtime.block_on(storage.get(&format!("build-logs/{}/{filename}", row.id)))?;
+    let (build, _) = fetch_build_result(&env, &name, &V0_1)?;
+    assert_eq!(build.status(), BuildStatus::Failure);
+    assert!(build.error().is_some());
+    assert!(!build.logs().is_empty());
+    for log in build.logs() {
+        assert_eq!(log.successful(), Some(false));
+        let blob = runtime.block_on(log.fetch(storage))?;
         assert!(String::from_utf8(blob.content.into())?.contains("intentional compile failure"));
     }
     Ok(())
@@ -379,7 +361,10 @@ fn registry_metadata_errors_are_nonfatal() -> Result<()> {
     let summary = env.build_builder()?.build_package(&name, &V0_1)?;
     assert!(summary.successful);
     assert!(!summary.should_reattempt);
-    assert_eq!(fetch_build_result(&env, &name)?.rustdoc_status, Some(true));
+    assert_eq!(
+        fetch_build_result(&env, &name, &V0_1)?.1.rustdoc_status,
+        Some(true)
+    );
     assert!(
         env.blocking_storage()?
             .exists(&rustdoc_archive_path(&name, &V0_1))?
@@ -403,7 +388,16 @@ fn blacklisted_crate_is_skipped_without_reattempt() -> Result<()> {
     assert!(!summary.should_reattempt);
     assert!(!blocking_storage.exists(&source_archive_path(&name, &V0_1))?);
     assert!(!blocking_storage.exists(&rustdoc_archive_path(&name, &V0_1))?);
-    assert!(fetch_build_logs(&env, fetch_build_result(&env, &name)?.id)?.is_empty());
+    let crates: i64 = env.runtime().block_on(async {
+        let mut conn = env.pool()?.get_async().await?;
+        Ok::<_, Error>(
+            sqlx::query_scalar("SELECT COUNT(*) FROM crates WHERE name = $1")
+                .bind(&name)
+                .fetch_one(&mut *conn)
+                .await?,
+        )
+    })?;
+    assert_eq!(crates, 0, "no crate, release or build should be created");
     Ok(())
 }
 
@@ -513,6 +507,7 @@ fn regeneration_failure_does_not_request_queue_reattempt() -> Result<()> {
         Ok(build.build_docs())
     })?;
     let release = BuiltRelease {
+        rustc_version: builder.environment.rustc_version()?,
         statistics: full_build_result.statistics().clone(),
         result: full_build_result.into_inner(),
         source_dir,
@@ -529,15 +524,14 @@ fn regeneration_failure_does_not_request_queue_reattempt() -> Result<()> {
     let summary = publish_release(&env, &builder, &name, release)?;
     assert!(!summary.successful);
     assert!(!summary.should_reattempt);
-    let row = fetch_build_result(&env, &name)?;
-    assert_eq!(row.status, BuildStatus::Failure);
-    assert!(row.errors.is_some());
-    let entries = fetch_build_logs(&env, row.id)?;
-    assert!(!entries.is_empty());
-    for (filename, success) in entries {
-        assert!(!success);
-        let log = runtime.block_on(storage.get(&format!("build-logs/{}/{filename}", row.id)))?;
-        assert!(String::from_utf8(log.content.into())?.contains("Cargo.toml"));
+    let (build, _) = fetch_build_result(&env, &name, &V0_1)?;
+    assert_eq!(build.status(), BuildStatus::Failure);
+    assert!(build.error().is_some());
+    assert!(!build.logs().is_empty());
+    for log in build.logs() {
+        assert_eq!(log.successful(), Some(false));
+        let blob = runtime.block_on(log.fetch(storage))?;
+        assert!(String::from_utf8(blob.content.into())?.contains("Cargo.toml"));
     }
     Ok(())
 }

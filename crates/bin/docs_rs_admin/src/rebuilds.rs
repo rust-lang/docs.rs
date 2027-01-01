@@ -68,10 +68,7 @@ mod tests {
     use super::*;
     use crate::testing::TestEnvironment;
     use docs_rs_test_fakes::FakeBuild;
-    use docs_rs_types::{
-        BuildStatus,
-        testing::{BAR, FOO, V1, V2},
-    };
+    use docs_rs_types::testing::{BAR, FOO, V1, V2};
     use jiff::civil::date;
     use pretty_assertions::assert_eq;
 
@@ -97,9 +94,10 @@ mod tests {
                 .name(&crate_name)
                 .version(version)
                 .builds(vec![
-                    FakeBuild::default()
+                    FakeBuild::finished()
                         .rustc_version_date(year, month, day)
-                        .build_status(BuildStatus::Failure),
+                        .successful(false)
+                        .build(),
                 ])
                 .create()
                 .await?;
@@ -146,9 +144,10 @@ mod tests {
                 .name(&crate_name)
                 .version(version)
                 .builds(vec![
-                    FakeBuild::default()
+                    FakeBuild::finished()
                         .rustc_version_date(year, month, day)
-                        .build_status(BuildStatus::Failure),
+                        .successful(false)
+                        .build(),
                 ])
                 .create()
                 .await?;
@@ -188,9 +187,10 @@ mod tests {
                 .name(&crate_name)
                 .version(version)
                 .builds(vec![
-                    FakeBuild::default()
+                    FakeBuild::finished()
                         .rustc_version_date(year, month, day)
-                        .build_status(BuildStatus::Failure),
+                        .successful(false)
+                        .build(),
                 ])
                 .create()
                 .await?;

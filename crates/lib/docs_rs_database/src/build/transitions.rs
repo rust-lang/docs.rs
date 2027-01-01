@@ -1,0 +1,553 @@
+use super::{Build, EarlyFailure, Finished, InProgress, NewBuildLog, StoredError};
+use crate::release_build_status::ReleaseBuildStatus;
+use anyhow::{Context as _, Result};
+use docs_rs_storage::AsyncStorage;
+use docs_rs_types::{BuildId, BuildStatus, ByteSize, ReleaseId, RustcVersion};
+use docs_rs_utils::BUILD_VERSION;
+use jiff_sqlx::ToSqlx as _;
+use sqlx::Acquire as _;
+use tracing::debug;
+
+#[bon::bon]
+impl Build<InProgress> {
+    /// Start a new attempt with `.save(conn).await`, marking any previous in-progress
+    /// attempts aborted.
+    ///
+    /// ```ignore
+    /// let build = Build::start(release_id).save(conn).await?;
+    /// let finished = build.finish()
+    ///     .rustc_version(&"rustc 1.84.0-nightly (000000000 2024-10-01)".parse()?)
+    ///     .successful(false)
+    ///     .error(&error)
+    ///     .save(conn)
+    ///     .await?;
+    /// ```
+    #[builder(finish_fn = save)]
+    pub async fn start(
+        #[builder(start_fn)] release_id: ReleaseId,
+        #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
+        /// Name of the build server running the build, the machine's hostname when unset.
+        #[builder(into, default = hostname::get().unwrap_or_default().to_string_lossy().into_owned())]
+        build_server: String,
+    ) -> Result<Self> {
+        let mut transaction = conn.begin().await?;
+
+        sqlx::query!(
+            r#"UPDATE builds
+               SET
+                   build_status = $1,
+                   errors = $2,
+                   build_finished = NOW()
+               WHERE
+                   rid = $3
+                   AND build_status = $4"#,
+            BuildStatus::Failure as BuildStatus,
+            "build aborted: builder process restarted before completion",
+            release_id as _,
+            BuildStatus::InProgress as BuildStatus,
+        )
+        .execute(&mut *transaction)
+        .await?;
+
+        let row = sqlx::query!(
+            r#"INSERT INTO builds(rid, build_status, build_server, build_started)
+               VALUES ($1, $2, $3, NOW())
+               RETURNING id as "id: BuildId", build_started"#,
+            release_id as _,
+            BuildStatus::InProgress as BuildStatus,
+            build_server,
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
+
+        ReleaseBuildStatus::update(&mut transaction, release_id).await?;
+
+        transaction.commit().await?;
+
+        Ok(Self {
+            id: row.id,
+            status: BuildStatus::InProgress,
+            started_at: Some(row.build_started.expect("we just inserted it").to_jiff()),
+            build_server: Some(build_server),
+            logs: Vec::new(),
+            state: InProgress,
+        })
+    }
+
+    /// Upload a log, then register it in the database. A repeated upload replaces
+    /// the earlier one.
+    pub async fn upload_log(
+        &mut self,
+        conn: &mut sqlx::PgConnection,
+        storage: &AsyncStorage,
+        log: NewBuildLog,
+    ) -> Result<()> {
+        let uploaded = log.upload(conn, storage, self.id).await?;
+        self.logs
+            .retain(|log| log.filename() != uploaded.filename());
+        self.logs.push(uploaded);
+        self.logs.sort();
+        Ok(())
+    }
+
+    /// Stops at the first error, logs before it stay registered.
+    pub async fn upload_logs(
+        &mut self,
+        conn: &mut sqlx::PgConnection,
+        storage: &AsyncStorage,
+        logs: impl IntoIterator<Item = NewBuildLog>,
+    ) -> Result<()> {
+        for log in logs {
+            self.upload_log(&mut *conn, storage, log).await?;
+        }
+        Ok(())
+    }
+
+    /// Configure completion data, then persist the transition with `.save(conn).await`.
+    #[builder(finish_fn = save)]
+    pub async fn finish(
+        self,
+        #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
+        rustc_version: &RustcVersion,
+        #[builder(into, default = format!("docsrs {BUILD_VERSION}"))] docsrs_version: String,
+        successful: bool,
+        documentation_size: Option<ByteSize>,
+        documentation_file_count: Option<u64>,
+        memory_peak: Option<ByteSize>,
+        #[builder(into)] error: Option<StoredError>,
+    ) -> Result<Build<Finished>> {
+        let mut transaction = conn.begin().await?;
+
+        let status = if successful {
+            BuildStatus::Success
+        } else {
+            BuildStatus::Failure
+        };
+
+        debug!("updating build after finishing");
+        let db_file_count = documentation_file_count
+            .map(i64::try_from)
+            .transpose()
+            .context("documentation file count exceeds PostgreSQL BIGINT range")?;
+
+        let row = sqlx::query!(
+            r#"UPDATE builds
+               SET
+                   rustc_version = $1,
+                   docsrs_version = $2,
+                   build_status = $3,
+                   errors = $4,
+                   documentation_size = $5,
+                   documentation_file_count = $10,
+                   rustc_nightly_date = $6,
+                   build_finished = NOW(),
+                   error_kind = $7,
+                   memory_peak = $8
+               WHERE
+                  id = $9
+               RETURNING
+                  rid as "rid: ReleaseId",
+                  build_finished"#,
+            rustc_version as _,
+            docsrs_version,
+            status as BuildStatus,
+            error.as_ref().and_then(StoredError::message),
+            documentation_size as _,
+            rustc_version.date().to_sqlx(),
+            error.as_ref().and_then(StoredError::kind),
+            memory_peak as _,
+            self.id as _,
+            db_file_count,
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
+
+        ReleaseBuildStatus::update(&mut transaction, row.rid).await?;
+
+        transaction.commit().await?;
+
+        Ok(self.into_state(
+            status,
+            Finished {
+                error,
+                finished_at: Some(row.build_finished.expect("we just filled it").to_jiff()),
+                rustc_version: Some(rustc_version.clone()),
+                docsrs_version: Some(docsrs_version),
+                memory_peak,
+                documentation_size,
+                documentation_file_count,
+            },
+        ))
+    }
+
+    /// Configure an early failure, then persist it with `.save(conn).await`.
+    #[builder(finish_fn = save)]
+    pub async fn fail_early(
+        self,
+        #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
+        #[builder(into)] error: Option<StoredError>,
+    ) -> Result<Build<EarlyFailure>> {
+        let mut transaction = conn.begin().await?;
+
+        debug!("updating build with error");
+        let row = sqlx::query!(
+            r#"UPDATE builds
+               SET
+                   build_status = $1,
+                   errors = $2,
+                   error_kind = $3,
+                   build_finished = NOW()
+               WHERE id = $4
+               RETURNING rid as "rid: ReleaseId", build_finished"#,
+            BuildStatus::Failure as BuildStatus,
+            error.as_ref().and_then(StoredError::message),
+            error.as_ref().and_then(StoredError::kind),
+            self.id as _,
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
+
+        ReleaseBuildStatus::update(&mut transaction, row.rid).await?;
+
+        transaction.commit().await?;
+
+        Ok(self.into_state(
+            BuildStatus::Failure,
+            EarlyFailure {
+                finished_at: Some(row.build_finished.expect("we just set it").to_jiff()),
+                error,
+            },
+        ))
+    }
+}
+
+impl Build<InProgress> {
+    fn into_state<State>(self, status: BuildStatus, state: State) -> Build<State> {
+        Build {
+            id: self.id,
+            status,
+            started_at: self.started_at,
+            build_server: self.build_server,
+            logs: self.logs,
+            state,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{logs::tests::log, tests::*, *},
+        *,
+    };
+    use docs_rs_types::{
+        SimpleBuildError,
+        testing::{KRATE, V0_1},
+    };
+    use jiff::civil::date;
+
+    fn new_log(target: &str, content: &'static str, successful: bool) -> NewBuildLog {
+        NewBuildLog::builder()
+            .target(target)
+            .content(content)
+            .successful(successful)
+            .build()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn completed_snapshot_preserves_metadata() -> Result<()> {
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        build
+            .upload_log(
+                &mut conn,
+                &storage,
+                NewBuildLog::builder()
+                    .target("target")
+                    .content("log")
+                    .successful(false)
+                    .build(),
+            )
+            .await?;
+        let error = SimpleBuildError("failure".into());
+        let stored_error = StoredError {
+            message: Some("build error: failure".into()),
+            kind: Some("SimpleBuildError".into()),
+        };
+        let finished = build
+            .finish()
+            .rustc_version(&RUSTC_VERSION.parse()?)
+            .docsrs_version("docs.rs test")
+            .successful(false)
+            .memory_peak(ByteSize::mib(12))
+            .documentation_size(ByteSize::b(42))
+            .error(&error)
+            .save(&mut conn)
+            .await?;
+        assert_eq!(
+            finished.logs(),
+            [log(finished.id(), "target.txt", Some(false))]
+        );
+        assert_eq!(finished.state().error, Some(stored_error.clone()));
+        assert_eq!(finished.state().memory_peak, Some(ByteSize::mib(12)));
+        assert_eq!(finished.state().documentation_size, Some(ByteSize::b(42)));
+        let reopened = Build::open(&mut conn, finished.id()).await?;
+        assert_eq!(reopened.id(), finished.id());
+        assert_eq!(reopened.status(), finished.status());
+        assert_eq!(reopened.started_at, finished.started_at);
+        assert_eq!(reopened.logs(), finished.logs());
+        assert_eq!(
+            reopened.state(),
+            &BuildState::Finished(finished.state().clone())
+        );
+        let early = Build::start(release_id)
+            .save(&mut conn)
+            .await?
+            .fail_early()
+            .error(&error)
+            .save(&mut conn)
+            .await?;
+        assert_eq!(early.state().error, Some(stored_error.clone()));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_set_build_to_error() -> Result<()> {
+        let (_db, mut conn, release_id) = test_release().await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
+        let build = build
+            .fail_early()
+            .error(&SimpleBuildError("error message".into()))
+            .save(&mut conn)
+            .await?;
+
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
+        assert!(reopened.started_at.is_some());
+        assert!(reopened.finished_at().is_some());
+        assert_eq!(reopened.status(), BuildStatus::Failure);
+        let error = reopened.error().unwrap();
+        assert_eq!(error.message(), Some("build error: error message"));
+        assert_eq!(error.kind(), Some("SimpleBuildError"));
+
+        assert_eq!(
+            ReleaseBuildStatus::get(&mut conn, release_id).await?,
+            Some(ReleaseBuildStatus {
+                release_id,
+                last_build_time: reopened.finished_at(),
+                build_status: BuildStatus::Failure,
+            })
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_finish_build_success_with_statistics() -> Result<()> {
+        let (_db, mut conn, release_id) = test_release().await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
+        let build = build
+            .finish()
+            .rustc_version(&RUSTC_VERSION.parse()?)
+            .docsrs_version("docsrs_version")
+            .successful(true)
+            .documentation_size(42u64.into())
+            .documentation_file_count(7)
+            .memory_peak(23u64.into())
+            .save(&mut conn)
+            .await?;
+
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert_eq!(reopened.status(), BuildStatus::Success);
+        assert_eq!(reopened.error(), None);
+        let finished = reopened.finished().unwrap();
+        assert_eq!(finished.rustc_version(), Some(&RUSTC_VERSION.parse()?));
+        assert_eq!(finished.docsrs_version(), Some("docsrs_version"));
+        assert_eq!(finished.documentation_size, Some(42u64.into()));
+        assert_eq!(finished.documentation_file_count, Some(7));
+        assert_eq!(finished.memory_peak(), Some(23u64.into()));
+
+        // not part of `Build`, other queries filter on it
+        let nightly_date = sqlx::query_scalar!(
+            "SELECT rustc_nightly_date FROM builds WHERE id = $1",
+            build.id().0
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!(nightly_date, Some(date(2024, 10, 15).to_sqlx()));
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_finish_build_error() -> Result<()> {
+        let (_db, mut conn, release_id) = test_release().await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
+        let build = build
+            .finish()
+            .rustc_version(&RUSTC_VERSION.parse()?)
+            .docsrs_version("docsrs_version")
+            .successful(false)
+            .error(&SimpleBuildError("error message".into()))
+            .save(&mut conn)
+            .await?;
+
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert_eq!(reopened.status(), BuildStatus::Failure);
+        let error = reopened.error().unwrap();
+        assert_eq!(error.message(), Some("build error: error message"));
+        assert_eq!(error.kind(), Some("SimpleBuildError"));
+        let finished = reopened.finished().unwrap();
+        assert_eq!(finished.rustc_version(), Some(&RUSTC_VERSION.parse()?));
+        assert_eq!(finished.docsrs_version(), Some("docsrs_version"));
+        assert_eq!(finished.documentation_size, None);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_initialize_build() -> Result<()> {
+        let (_db, mut conn, release_id) = test_release().await?;
+
+        let build = Build::start(release_id).save(&mut conn).await?;
+        assert_eq!(build.build_server(), hostname::get()?.to_str());
+
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::InProgress));
+        assert_eq!(reopened.started_at, build.started_at);
+        assert_eq!(reopened.build_server(), build.build_server());
+
+        // the configured name is kept when the build finishes
+        let named = Build::start(release_id)
+            .build_server("builder-1")
+            .save(&mut conn)
+            .await?;
+        let named = finish(named, &mut conn).await?;
+        assert_eq!(named.build_server(), Some("builder-1"));
+        let reopened = Build::open(&mut conn, named.id()).await?;
+        assert_eq!(reopened.build_server(), Some("builder-1"));
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_initialize_build_marks_previous_attempt_as_failure() -> Result<()> {
+        let (_db, mut conn, release_id) = test_release().await?;
+
+        let first_build_id = Build::start(release_id).save(&mut conn).await?.id();
+        let second_build_id = Build::start(release_id).save(&mut conn).await?.id();
+        assert_ne!(first_build_id, second_build_id);
+
+        // newest first
+        let builds = Build::for_release(&mut conn, &KRATE, &V0_1).await?;
+        assert_eq!(builds.len(), 2);
+
+        assert_eq!(builds[0].id(), second_build_id);
+        assert_eq!(builds[0].status(), BuildStatus::InProgress);
+        assert!(matches!(builds[0].state(), BuildState::InProgress));
+
+        assert_eq!(builds[1].id(), first_build_id);
+        assert_eq!(builds[1].status(), BuildStatus::Failure);
+        assert!(matches!(builds[1].state(), BuildState::EarlyFailure(_)));
+        assert!(builds[1].finished_at().is_some());
+        assert_eq!(
+            builds[1].error(),
+            Some(&StoredError {
+                message: Some("build aborted: builder process restarted before completion".into()),
+                kind: None,
+            })
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_before_a_failed_upload_stay_registered() -> Result<()> {
+        let storage = test_storage().await?;
+        storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
+        let (_db, mut conn, release_id) = test_release().await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let logs = [
+            new_log("target", "html", true),
+            NewBuildLog::builder()
+                .target("target")
+                .kind(BuildLogKind::Json)
+                .content("json")
+                .successful(false)
+                .build(),
+            new_log("rejected", "log", false),
+        ];
+        assert!(build.upload_logs(&mut conn, &storage, logs).await.is_err());
+        let expected = [
+            log(build.id(), "target.txt", Some(true)),
+            log(build.id(), "target_json.txt", Some(false)),
+        ];
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(build.logs()[0].fetch(&storage).await?.content, &b"html"[..]);
+        assert_eq!(build.logs()[1].fetch(&storage).await?.content, &b"json"[..]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_are_kept_by_both_transitions() -> Result<()> {
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let expected = |id| [log(id, "target.txt", Some(true))];
+        build
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
+            .await?;
+        let build = finish(build, &mut conn).await?;
+        assert_eq!(build.logs(), expected(build.id()));
+        assert_eq!(
+            Build::open(&mut conn, build.id()).await?.logs(),
+            expected(build.id())
+        );
+
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        build
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
+            .await?;
+        let build = build.fail_early().save(&mut conn).await?;
+        assert_eq!(build.logs(), expected(build.id()));
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
+        assert_eq!(reopened.logs(), expected(build.id()));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeated_upload_replaces_log() -> Result<()> {
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        for (content, successful) in [("failed", false), ("succeeded", true)] {
+            build
+                .upload_log(&mut conn, &storage, new_log("target", content, successful))
+                .await?;
+        }
+        let expected = [log(build.id(), "target.txt", Some(true))];
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(
+            build.logs()[0].fetch(&storage).await?.content,
+            &b"succeeded"[..]
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_are_sorted_by_filename() -> Result<()> {
+        let storage = test_storage().await?;
+        let (_db, mut conn, release_id) = test_release().await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let logs = ["b", "c", "a"].map(|target| new_log(target, "log", true));
+        build.upload_logs(&mut conn, &storage, logs).await?;
+        let expected = ["a.txt", "b.txt", "c.txt"].map(|name| log(build.id(), name, Some(true)));
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        Ok(())
+    }
+}
