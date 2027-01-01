@@ -13,7 +13,8 @@ pub struct ReleaseBuildStatus {
 }
 
 impl ReleaseBuildStatus {
-    pub async fn get(conn: &mut sqlx::PgConnection, release_id: ReleaseId) -> Result<Self> {
+    /// `None` for an unknown release.
+    pub async fn get(conn: &mut sqlx::PgConnection, release_id: ReleaseId) -> Result<Option<Self>> {
         Ok(sqlx::query_as!(
             Self,
             r#"SELECT
@@ -24,7 +25,7 @@ impl ReleaseBuildStatus {
              WHERE rid = $1"#,
             release_id.0,
         )
-        .fetch_one(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?)
     }
 
@@ -33,8 +34,7 @@ impl ReleaseBuildStatus {
     /// Also updates the latest version of the crate, which skips releases that are still
     /// in progress.
     pub async fn update(conn: &mut sqlx::PgConnection, release_id: ReleaseId) -> Result<Self> {
-        let status = sqlx::query_as!(
-            Self,
+        let row = sqlx::query!(
             r#"INSERT INTO release_build_status(rid, last_build_time, build_status)
              SELECT
              summary.id,
@@ -65,33 +65,26 @@ impl ReleaseBuildStatus {
                  build_status = EXCLUDED.build_status
              RETURNING
                  rid as "release_id: ReleaseId",
-                 last_build_time as "last_build_time!: NullableTimestamp",
-                 build_status as "build_status: BuildStatus""#,
+                 last_build_time,
+                 build_status as "build_status: BuildStatus",
+                 (
+                     SELECT releases.crate_id
+                     FROM releases
+                     WHERE releases.id = release_build_status.rid
+                 ) as "crate_id!: CrateId""#,
             release_id.0,
         )
         .fetch_one(&mut *conn)
         .await?;
 
-        let crate_id = crate_id_from_release_id(&mut *conn, release_id).await?;
-        update_latest_version_id(&mut *conn, crate_id)
+        update_latest_version_id(&mut *conn, row.crate_id)
             .await
             .context("couldn't update latest version id")?;
 
-        Ok(status)
+        Ok(Self {
+            release_id: row.release_id,
+            last_build_time: row.last_build_time.map(|time| time.to_jiff()),
+            build_status: row.build_status,
+        })
     }
-}
-
-async fn crate_id_from_release_id(
-    conn: &mut sqlx::PgConnection,
-    release_id: ReleaseId,
-) -> Result<CrateId> {
-    Ok(sqlx::query_scalar!(
-        r#"
-        SELECT crate_id as "crate_id: CrateId"
-        FROM releases
-        WHERE id = $1"#,
-        release_id.0,
-    )
-    .fetch_one(&mut *conn)
-    .await?)
 }

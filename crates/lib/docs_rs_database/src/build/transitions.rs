@@ -333,11 +333,11 @@ mod tests {
 
         assert_eq!(
             ReleaseBuildStatus::get(&mut conn, release_id).await?,
-            ReleaseBuildStatus {
+            Some(ReleaseBuildStatus {
                 release_id,
                 last_build_time: reopened.finished_at(),
                 build_status: BuildStatus::Failure,
-            }
+            })
         );
 
         Ok(())

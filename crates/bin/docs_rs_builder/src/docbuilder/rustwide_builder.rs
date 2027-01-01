@@ -593,9 +593,9 @@ impl RustwideBuilder {
         let current_release_build_status = self
             .runtime
             .block_on(ReleaseBuildStatus::get(&mut async_conn, release_id))?
-            .build_status;
+            .map(|status| status.build_status);
 
-        if !build_succeeded && current_release_build_status == BuildStatus::Success {
+        if !build_succeeded && current_release_build_status == Some(BuildStatus::Success) {
             info!(
                 "build was unsuccessful, but the release was already successfully built in the past. Skipping release record update."
             );
