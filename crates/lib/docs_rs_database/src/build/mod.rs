@@ -162,18 +162,6 @@ impl BuildRow {
 
 impl Build {
     /// Open an existing attempt without creating a new one or changing its state.
-    ///
-    /// ```ignore
-    /// if let Some(build) = Build::open(conn, build_id).await?.into_in_progress() {
-    ///     let finished = build.finish()
-    ///         .rustc_version(&"rustc 1.84.0-nightly (000000000 2024-10-01)".parse()?)
-    ///         .docsrs_version("docs.rs 1.0.0")
-    ///         .successful(false)
-    ///         .error(&error)
-    ///         .save(conn)
-    ///         .await?;
-    /// }
-    /// ```
     pub async fn open(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Self> {
         sqlx::query_as::<_, BuildRow>(READ_BUILDS)
             .bind(None::<&str>)
@@ -218,8 +206,9 @@ impl Build {
             .transpose()
     }
 
-    /// Get the handle for completing the build, if it is still in progress.
-    pub fn into_in_progress(self) -> Option<Build<InProgress>> {
+    /// A second handle to a running build, to test stale handles.
+    #[cfg(test)]
+    fn into_in_progress(self) -> Option<Build<InProgress>> {
         matches!(self.state, BuildState::InProgress).then_some(Build {
             id: self.id,
             status: self.status,
@@ -326,6 +315,17 @@ impl Build<InProgress> {
     ///
     /// `build_server` is the name of the build server running the build,
     /// the machine's hostname when unset.
+    ///
+    /// ```ignore
+    /// let build = Build::start(conn, release_id, None).await?;
+    /// let finished = build.finish()
+    ///     .rustc_version(&"rustc 1.84.0-nightly (000000000 2024-10-01)".parse()?)
+    ///     .docsrs_version("docs.rs 1.0.0")
+    ///     .successful(false)
+    ///     .error(&error)
+    ///     .save(conn)
+    ///     .await?;
+    /// ```
     pub async fn start(
         conn: &mut sqlx::PgConnection,
         release_id: ReleaseId,
