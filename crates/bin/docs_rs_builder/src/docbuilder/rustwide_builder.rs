@@ -484,28 +484,16 @@ impl RustwideBuilder {
             // if these would be useful for crate developers at all, and leave them as they
             // are right now.
             let logs = release_build_result.targets().flat_map(|target| {
+                let (html, json) = (target.documentation(), target.rustdoc_json());
+                let html_ok = target.documentation_succeeded();
                 [
-                    (
-                        BuildLogKind::Html,
-                        target.documentation().log(),
-                        target.documentation_succeeded(),
-                    ),
-                    (
-                        BuildLogKind::Json,
-                        target.rustdoc_json().log(),
-                        target.rustdoc_json().is_ok(),
-                    ),
+                    (BuildLogKind::Html, html.log(), html_ok),
+                    (BuildLogKind::Json, json.log(), json.is_ok()),
                 ]
                 .into_iter()
                 .filter_map(move |(kind, log, successful)| {
-                    log.map(|log| {
-                        NewBuildLog::builder()
-                            .target(target.target())
-                            .kind(kind)
-                            .log(log)
-                            .successful(successful)
-                            .build()
-                    })
+                    let log = NewBuildLog::builder().kind(kind).log(log?);
+                    Some(log.target(target.target()).successful(successful).build())
                 })
             });
             let mut async_conn = self.runtime.block_on(self.db.get_async())?;
