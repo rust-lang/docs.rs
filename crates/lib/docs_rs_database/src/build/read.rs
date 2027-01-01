@@ -84,8 +84,8 @@ impl BuildRow {
 }
 
 impl Build {
-    /// Open an existing attempt without creating a new one or changing its state.
-    pub async fn open(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) async fn open(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Self> {
         Ok(QueryBuilder::new(SELECT_BUILDS)
             .push("WHERE builds.id = ")
             .push_bind(id)
