@@ -564,6 +564,27 @@ mod tests {
         }
     }
 
+    fn new_log(target: &str, log: &str, successful: bool) -> NewBuildLog {
+        NewBuildLog::builder()
+            .target(target)
+            .log(log)
+            .successful(successful)
+            .build()
+    }
+
+    async fn finish(
+        build: Build<InProgress>,
+        conn: &mut sqlx::PgConnection,
+    ) -> Result<Build<Finished>> {
+        build
+            .finish()
+            .rustc_version(&RUSTC_VERSION.parse()?)
+            .docsrs_version("docs.rs test")
+            .successful(true)
+            .save(conn)
+            .await
+    }
+
     #[test]
     fn finished_duration_uses_completion_not_now() {
         let now = seconds(0);
@@ -853,6 +874,7 @@ mod tests {
         ));
         Ok(())
     }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_set_build_to_error() -> Result<()> {
         let test_metrics = TestMetrics::new();
@@ -1137,6 +1159,156 @@ mod tests {
         assert_eq!(builds[1].build_status, BuildStatus::InProgress);
         assert!(builds[1].build_finished.is_none());
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_registration_is_an_error_and_keeps_no_log() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
+        sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
+        let error = build
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("injected registration failure"));
+        assert!(build.logs().is_empty());
+        assert_eq!(
+            BuildLog::list_stored(&storage, build.id()).await?,
+            [log(build.id(), "target.txt", None)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_before_a_failed_upload_stay_registered() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        storage.reject_uploads_for_testing(Some(|path| path.ends_with("rejected.txt")));
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let logs = [
+            new_log("target", "html", true),
+            NewBuildLog::builder()
+                .target("target")
+                .kind(BuildLogKind::Json)
+                .log("json")
+                .successful(false)
+                .build(),
+            new_log("rejected", "log", false),
+        ];
+        assert!(build.upload_logs(&mut conn, &storage, logs).await.is_err());
+        let expected = [
+            log(build.id(), "target.txt", Some(true)),
+            log(build.id(), "target_json.txt", Some(false)),
+        ];
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(build.logs()[0].fetch(&storage).await?.content, &b"html"[..]);
+        assert_eq!(build.logs()[1].fetch(&storage).await?.content, &b"json"[..]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn logs_are_kept_by_both_transitions() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        let expected = |id| [log(id, "target.txt", Some(true))];
+        build
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
+            .await?;
+        let build = finish(build, &mut conn).await?;
+        assert_eq!(build.logs(), expected(build.id()));
+        assert_eq!(
+            Build::open(&mut conn, build.id()).await?.logs(),
+            expected(build.id())
+        );
+
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        build
+            .upload_log(&mut conn, &storage, new_log("target", "log", true))
+            .await?;
+        let build = build.fail_early().save(&mut conn).await?;
+        assert_eq!(build.logs(), expected(build.id()));
+        let reopened = Build::open(&mut conn, build.id()).await?;
+        assert!(matches!(reopened.state(), BuildState::EarlyFailure(_)));
+        assert_eq!(reopened.logs(), expected(build.id()));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeated_upload_is_rejected() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
+        build
+            .upload_log(&mut conn, &storage, new_log("target", "first", true))
+            .await?;
+        assert!(
+            build
+                .upload_log(&mut conn, &storage, new_log("target", "second", false))
+                .await
+                .is_err()
+        );
+        let expected = [log(build.id(), "target.txt", Some(true))];
+        assert_eq!(build.logs(), expected);
+        assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
+        assert_eq!(
+            build.logs()[0].fetch(&storage).await?.content,
+            &b"first"[..]
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn legacy_output_is_fetched_on_demand() -> Result<()> {
+        let metrics = TestMetrics::new();
+        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
+        let mut conn = db.async_conn().await?;
+        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
+        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
+        sqlx::query("UPDATE builds SET output = 'legacy log' WHERE id = $1")
+            .bind(build.id().0)
+            .execute(&mut *conn)
+            .await?;
+        let legacy = Build::open(&mut conn, build.id()).await?;
+        assert_eq!(
+            legacy.fetch_legacy_output(&mut conn).await?.unwrap(),
+            "legacy log"
+        );
+        // Content is read at fetch time, not carried by the build snapshot.
+        sqlx::query("UPDATE builds SET output = 'updated log' WHERE id = $1")
+            .bind(build.id().0)
+            .execute(&mut *conn)
+            .await?;
+        assert_eq!(
+            legacy.fetch_legacy_output(&mut conn).await?.unwrap(),
+            "updated log"
+        );
+        sqlx::query("UPDATE builds SET output = NULL WHERE id = $1")
+            .bind(build.id().0)
+            .execute(&mut *conn)
+            .await?;
+        assert!(legacy.fetch_legacy_output(&mut conn).await?.is_none());
         Ok(())
     }
 }
