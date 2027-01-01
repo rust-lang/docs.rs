@@ -417,7 +417,9 @@ impl<'a> FakeRelease<'a> {
         debug!("added source files");
 
         // If the test didn't add custom builds, inject a default one
-        let builds = self.builds.unwrap_or_else(|| vec![FakeBuild::default()]);
+        let builds = self
+            .builds
+            .unwrap_or_else(|| vec![FakeBuild::finished().build()]);
 
         if self.has_docs {
             let index = [&package.name, "index.html"].join("/");

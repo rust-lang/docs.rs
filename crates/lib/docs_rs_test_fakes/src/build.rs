@@ -113,12 +113,6 @@ impl FakeBuild {
     }
 }
 
-impl Default for FakeBuild {
-    fn default() -> Self {
-        Self::finished().build()
-    }
-}
-
 impl<S: finished_build_builder::State> FinishedBuildBuilder<S> {
     pub fn build(self) -> FakeBuild
     where
@@ -191,7 +185,7 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &FOO).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
 
-        for fake in [FakeBuild::default(), FakeBuild::in_progress()] {
+        for fake in [FakeBuild::finished().build(), FakeBuild::in_progress()] {
             fake.create(&mut conn, &storage, release_id, "x86_64-unknown-linux-gnu")
                 .await?;
         }
