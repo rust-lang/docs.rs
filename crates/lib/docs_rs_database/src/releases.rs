@@ -163,7 +163,7 @@ pub async fn update_build_status(
 }
 
 /// The combined status of all builds of a release, `None` for an unknown release.
-pub async fn fetch_build_status(
+pub async fn fetch_release_build_status(
     conn: &mut sqlx::PgConnection,
     release_id: ReleaseId,
 ) -> Result<Option<BuildStatus>> {
