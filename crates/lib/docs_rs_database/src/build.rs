@@ -33,7 +33,7 @@ impl BuildLogKind {
     }
 }
 
-fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
+pub fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
     format!("{target}{}.{}", kind.suffix(), kind.ext())
 }
 
@@ -69,24 +69,13 @@ impl NewBuildLog {
     }
 }
 
-/// A readable log descriptor. Content is loaded only by calling `fetch`.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BuildLog {
     filename: String,
     successful: Option<bool>,
-    storage_path: String,
 }
 
 impl BuildLog {
-    pub fn storage(build_id: BuildId, filename: impl Into<String>, successful: bool) -> Self {
-        let filename = filename.into();
-        Self {
-            storage_path: build_log_storage_path(build_id, &filename),
-            filename,
-            successful: Some(successful),
-        }
-    }
-
     pub fn filename(&self) -> &str {
         &self.filename
     }
@@ -94,10 +83,6 @@ impl BuildLog {
     /// Unknown for older logs that have no registration record.
     pub fn successful(&self) -> Option<bool> {
         self.successful
-    }
-
-    pub async fn fetch(&self, storage: &AsyncStorage) -> Result<Blob> {
-        storage.get(&self.storage_path).await
     }
 }
 
@@ -115,6 +100,8 @@ pub struct Finished {
     pub docsrs_version: Option<String>,
     pub memory_peak: Option<ByteSize>,
     pub documentation_size: Option<ByteSize>,
+    /// At least one registered target log is marked as failed.
+    pub has_failed_targets: bool,
 }
 
 #[derive(Debug)]
@@ -152,9 +139,6 @@ impl BuildError for CompletionError {
 pub struct Build<State> {
     id: BuildId,
     started_at: Option<Timestamp>,
-    logs: Vec<(String, bool)>,
-    has_legacy_output: bool,
-    default_target: Option<String>,
     state: State,
 }
 
@@ -172,12 +156,9 @@ struct BuildRow {
     documentation_size: Option<ByteSize>,
     errors: Option<String>,
     error_kind: Option<String>,
-    has_legacy_output: bool,
-    default_target: Option<String>,
-    logs: Option<Vec<(String, bool)>>,
+    has_failed_targets: bool,
 }
 
-// All reads fetch log existence, never the potentially large legacy contents.
 const READ_BUILDS: &str = r#"
     SELECT
         b.id,
@@ -190,12 +171,9 @@ const READ_BUILDS: &str = r#"
         b.documentation_size,
         b.errors,
         b.error_kind,
-        b.output IS NOT NULL AS has_legacy_output,
-        r.default_target,
-        (
-            SELECT array_agg(row(l.log_filename, l.success) ORDER BY l.log_filename)
-            FROM builds_logs l WHERE l.build_id = b.id
-        ) AS logs
+        EXISTS (
+            SELECT 1 FROM builds_logs l WHERE l.build_id = b.id AND NOT l.success
+        ) AS has_failed_targets
     FROM builds b
     INNER JOIN releases r ON r.id = b.rid
     INNER JOIN crates c ON c.id = r.crate_id
@@ -207,7 +185,6 @@ const READ_BUILDS: &str = r#"
 
 impl BuildRow {
     fn into_build(self) -> Result<AnyBuild> {
-        let logs = self.logs.unwrap_or_default();
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
         let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
@@ -216,18 +193,12 @@ impl BuildRow {
                 AnyBuild::InProgress(Build {
                     id: self.id,
                     started_at: self.build_started,
-                    logs,
-                    has_legacy_output: self.has_legacy_output,
-                    default_target: self.default_target,
                     state: InProgress,
                 })
             }
             (BuildStatus::Failure, true) => AnyBuild::EarlyFailure(Build {
                 id: self.id,
                 started_at: self.build_started,
-                logs,
-                has_legacy_output: self.has_legacy_output,
-                default_target: self.default_target,
                 state: EarlyFailure {
                     finished_at: self.build_finished,
                     errors: self.errors,
@@ -237,9 +208,6 @@ impl BuildRow {
             (status, _) if status != BuildStatus::InProgress => AnyBuild::Finished(Build {
                 id: self.id,
                 started_at: self.build_started,
-                logs,
-                has_legacy_output: self.has_legacy_output,
-                default_target: self.default_target,
                 state: Finished {
                     status,
                     errors: self.errors,
@@ -249,6 +217,7 @@ impl BuildRow {
                     docsrs_version: self.docsrs_version,
                     memory_peak: self.memory_peak,
                     documentation_size: self.documentation_size,
+                    has_failed_targets: self.has_failed_targets,
                 },
             }),
             _ => {
@@ -261,41 +230,75 @@ impl BuildRow {
     }
 }
 
-// Keep forwarding signatures visible while sharing the variant dispatch.
-macro_rules! forward_build_methods {
-    ($($(#[$attr:meta])* $vis:vis fn $name:ident(&self $(, $arg:ident: $arg_ty:ty)*) -> $ret:ty;)*) => {
-        $(
-            $(#[$attr])*
-            $vis fn $name(&self $(, $arg: $arg_ty)*) -> $ret {
-                match self {
-                    Self::InProgress(build) => build.$name($($arg),*),
-                    Self::Finished(build) => build.$name($($arg),*),
-                    Self::EarlyFailure(build) => build.$name($($arg),*),
-                }
-            }
-        )*
-    };
-}
-
 impl AnyBuild {
-    forward_build_methods! {
-        pub fn id(&self) -> BuildId;
-        pub fn started_at(&self) -> Option<Timestamp>;
-        pub fn logs(&self) -> &[(String, bool)];
-        pub fn has_legacy_output(&self) -> bool;
-        pub fn default_target(&self) -> Option<&str>;
-        pub fn build_log(&self, filename: &str) -> BuildLog;
+    pub fn id(&self) -> BuildId {
+        match self {
+            Self::InProgress(build) => build.id,
+            Self::Finished(build) => build.id,
+            Self::EarlyFailure(build) => build.id,
+        }
     }
 
+    pub fn started_at(&self) -> Option<Timestamp> {
+        match self {
+            Self::InProgress(build) => build.started_at,
+            Self::Finished(build) => build.started_at,
+            Self::EarlyFailure(build) => build.started_at,
+        }
+    }
+
+    /// Output of old builds, which stored it in the database instead of in log files.
     pub async fn fetch_legacy_output(
         &self,
         conn: &mut sqlx::PgConnection,
     ) -> Result<Option<String>> {
-        match self {
-            Self::InProgress(build) => build.fetch_legacy_output(conn).await,
-            Self::Finished(build) => build.fetch_legacy_output(conn).await,
-            Self::EarlyFailure(build) => build.fetch_legacy_output(conn).await,
-        }
+        Ok(
+            sqlx::query_scalar!("SELECT output FROM builds WHERE id = $1", self.id().0)
+                .fetch_optional(conn)
+                .await?
+                .flatten(),
+        )
+    }
+
+    /// Empty for older builds, whose logs can only be found via [`Self::stored_logs`].
+    pub async fn registered_logs(&self, conn: &mut sqlx::PgConnection) -> Result<Vec<BuildLog>> {
+        Ok(sqlx::query!(
+            r#"SELECT log_filename as "log_filename!", success
+             FROM builds_logs
+             WHERE build_id = $1
+             ORDER BY log_filename"#,
+            self.id().0,
+        )
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|row| BuildLog {
+            filename: row.log_filename,
+            successful: row.success,
+        })
+        .collect())
+    }
+
+    pub async fn stored_logs(&self, storage: &AsyncStorage) -> Result<Vec<BuildLog>> {
+        let prefix = build_log_storage_path(self.id(), "");
+        storage
+            .list_prefix(&prefix)
+            .await
+            .map_ok(|path| BuildLog {
+                filename: path
+                    .strip_prefix(&prefix)
+                    .expect("storage lists only keys under the requested prefix")
+                    .into(),
+                successful: None,
+            })
+            .try_collect()
+            .await
+    }
+
+    pub async fn fetch_log(&self, storage: &AsyncStorage, filename: &str) -> Result<Blob> {
+        storage
+            .get(&build_log_storage_path(self.id(), filename))
+            .await
     }
 
     /// Open an existing attempt without creating a new one or changing its state.
@@ -324,7 +327,7 @@ impl AnyBuild {
             .into_build()
     }
 
-    /// Load all attempts in one query, without loading legacy log contents.
+    /// Load all attempts in one query, newest first.
     pub async fn for_release(
         conn: &mut sqlx::PgConnection,
         name: &KrateName,
@@ -358,19 +361,6 @@ impl AnyBuild {
             .transpose()
     }
 
-    pub fn default_log_filename(&self) -> Option<String> {
-        self.default_target()
-            .map(|default_target| build_log_filename(default_target, BuildLogKind::Html))
-    }
-
-    pub async fn list_build_logs(&self, storage: &AsyncStorage) -> Result<Vec<BuildLog>> {
-        match self {
-            Self::InProgress(build) => build.list_build_logs(storage).await,
-            Self::Finished(build) => build.list_build_logs(storage).await,
-            Self::EarlyFailure(build) => build.list_build_logs(storage).await,
-        }
-    }
-
     pub fn errors(&self) -> Option<&str> {
         match self {
             Self::InProgress(_) => None,
@@ -397,11 +387,13 @@ impl AnyBuild {
 
     /// Target failures only downgrade a successful build, never an existing failure.
     pub fn display_status(&self) -> BuildStatus {
-        if self.status() == BuildStatus::Success && self.logs().iter().any(|(_, success)| !success)
-        {
-            BuildStatus::PartialFailure
-        } else {
-            self.status()
+        match self {
+            Self::Finished(build)
+                if build.state.status == BuildStatus::Success && build.state.has_failed_targets =>
+            {
+                BuildStatus::PartialFailure
+            }
+            _ => self.status(),
         }
     }
 
@@ -437,84 +429,12 @@ pub enum AnyBuild {
 }
 
 impl<State> Build<State> {
-    /// Describe a storage log, including its registered status when available.
-    pub fn build_log(&self, filename: &str) -> BuildLog {
-        BuildLog {
-            filename: filename.into(),
-            successful: self
-                .logs
-                .iter()
-                .find(|(name, _)| name == filename)
-                .map(|(_, successful)| *successful),
-            storage_path: build_log_storage_path(self.id, filename),
-        }
-    }
-
-    /// Fetch legacy database output lazily. Missing output is a not-found error.
-    pub async fn fetch_legacy_output(
-        &self,
-        conn: &mut sqlx::PgConnection,
-    ) -> Result<Option<String>> {
-        Ok(
-            sqlx::query_scalar::<_, Option<String>>("SELECT output FROM builds WHERE id = $1")
-                .bind(self.id.0)
-                .fetch_optional(&mut *conn)
-                .await?
-                .flatten(),
-        )
-    }
-
-    /// List registered logs, falling back to storage for older attempts without
-    /// log records. Legacy database output is fetched separately and has no files.
-    pub async fn list_build_logs(&self, storage: &AsyncStorage) -> Result<Vec<BuildLog>> {
-        if self.has_legacy_output {
-            return Ok(Vec::new());
-        }
-        if !self.logs.is_empty() {
-            Ok(self
-                .logs
-                .iter()
-                .map(|(filename, success)| BuildLog {
-                    filename: filename.into(),
-                    successful: Some(*success),
-                    storage_path: build_log_storage_path(self.id, filename),
-                })
-                .collect())
-        } else {
-            let prefix = format!("build-logs/{}/", self.id);
-            storage
-                .list_prefix(&prefix)
-                .await
-                .map_ok(|path| BuildLog {
-                    filename: path
-                        .strip_prefix(&prefix)
-                        .expect("storage lists only keys under the requested prefix")
-                        .into(),
-                    storage_path: path,
-                    successful: None,
-                })
-                .try_collect()
-                .await
-        }
+    pub fn id(&self) -> BuildId {
+        self.id
     }
 
     pub fn started_at(&self) -> Option<Timestamp> {
         self.started_at
-    }
-
-    pub fn logs(&self) -> &[(String, bool)] {
-        &self.logs
-    }
-
-    pub fn has_legacy_output(&self) -> bool {
-        self.has_legacy_output
-    }
-
-    pub fn default_target(&self) -> Option<&str> {
-        self.default_target.as_deref()
-    }
-    pub fn id(&self) -> BuildId {
-        self.id
     }
 
     pub fn state(&self) -> &State {
@@ -558,10 +478,10 @@ impl Build<InProgress> {
         .execute(&mut *conn)
         .await?;
 
-        let build_id = sqlx::query_scalar!(
+        let row = sqlx::query!(
             r#"INSERT INTO builds(rid, build_status, build_server, build_started)
                VALUES ($1, $2, $3, NOW())
-               RETURNING id as "id: BuildId" "#,
+               RETURNING id as "id: BuildId", build_started"#,
             release_id.0,
             BuildStatus::InProgress as BuildStatus,
             build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
@@ -571,18 +491,19 @@ impl Build<InProgress> {
 
         update_build_status(conn, release_id).await?;
 
-        let AnyBuild::InProgress(build) = AnyBuild::open(conn, build_id).await? else {
-            unreachable!("new build is in progress");
-        };
         transaction.commit().await?;
-        Ok(build)
+        Ok(Self {
+            id: row.id,
+            started_at: row.build_started.map(|ts| ts.to_jiff()),
+            state: InProgress,
+        })
     }
 
     /// Upload a target log, then register it in the database. Missing logs
     /// are reported and omitted; failed uploads never create a log record.
     #[builder(finish_fn = save)]
     pub async fn publish_build_log(
-        &mut self,
+        &self,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
         #[builder(finish_fn)] storage: &AsyncStorage,
         #[builder(into)] target: String,
@@ -607,7 +528,7 @@ impl Build<InProgress> {
     /// in one SQL statement using the supplied connection. Upload errors are reported
     /// after registration so other logs remain available even when one fails.
     pub async fn publish_build_logs(
-        &mut self,
+        &self,
         conn: &mut sqlx::PgConnection,
         storage: &AsyncStorage,
         logs: impl IntoIterator<Item = NewBuildLog>,
@@ -642,7 +563,7 @@ impl Build<InProgress> {
     }
 
     async fn register_logs(
-        &mut self,
+        &self,
         conn: &mut sqlx::PgConnection,
         build_logs: impl IntoIterator<Item = (String, bool)>,
     ) -> Result<()> {
@@ -658,17 +579,6 @@ impl Build<InProgress> {
         )
         .execute(conn)
         .await?;
-        // Mirror the upsert only after SQL succeeds, preserving the same ordering
-        // as reads. Failed uploads and failed registrations leave these untouched.
-        for (filename, successful) in logs_filename.into_iter().zip(successes) {
-            match self
-                .logs
-                .binary_search_by(|(existing, _)| existing.cmp(&filename))
-            {
-                Ok(index) => self.logs[index].1 = successful,
-                Err(index) => self.logs.insert(index, (filename, successful)),
-            }
-        }
         Ok(())
     }
 
@@ -703,7 +613,7 @@ impl Build<InProgress> {
             .transpose()
             .context("documentation file count exceeds PostgreSQL BIGINT range")?;
 
-        let release_id = sqlx::query_scalar!(
+        let row = sqlx::query!(
             r#"UPDATE builds
          SET
              rustc_version = $1,
@@ -718,7 +628,12 @@ impl Build<InProgress> {
              memory_peak = $8
          WHERE
             id = $9
-         RETURNING rid as "rid: ReleaseId" "#,
+         RETURNING
+            rid as "rid: ReleaseId",
+            build_finished,
+            EXISTS (
+                SELECT 1 FROM builds_logs l WHERE l.build_id = builds.id AND NOT l.success
+            ) as "has_failed_targets!" "#,
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
@@ -733,13 +648,24 @@ impl Build<InProgress> {
         .fetch_one(&mut *conn)
         .await?;
 
-        update_build_status(conn, release_id).await?;
+        update_build_status(conn, row.rid).await?;
 
-        let AnyBuild::Finished(build) = AnyBuild::open(conn, self.id).await? else {
-            unreachable!("just completed build is finished");
-        };
         transaction.commit().await?;
-        Ok(build)
+        Ok(Build {
+            id: self.id,
+            started_at: self.started_at,
+            state: Finished {
+                status,
+                errors: error.as_ref().map(|err| err.to_string()),
+                error_kind: error.as_ref().map(|err| err.kind().to_owned()),
+                finished_at: row.build_finished.map(|ts| ts.to_jiff()),
+                rustc_version: Some(rustc_version.clone()),
+                docsrs_version: Some(docsrs_version.to_owned()),
+                memory_peak,
+                documentation_size,
+                has_failed_targets: row.has_failed_targets,
+            },
+        })
     }
 
     /// Configure an early failure, then persist it with `.save(conn).await`.
@@ -757,7 +683,7 @@ impl Build<InProgress> {
         self.lock_in_progress(&mut transaction).await?;
         let conn = &mut *transaction;
         debug!("updating build with error");
-        let release_id = sqlx::query_scalar::<_, ReleaseId>(
+        let row = sqlx::query!(
             r#"UPDATE builds
          SET
              build_status = $1,
@@ -765,22 +691,27 @@ impl Build<InProgress> {
              error_kind = $3,
              build_finished = NOW()
          WHERE id = $4
-         RETURNING rid"#,
+         RETURNING rid as "rid: ReleaseId", build_finished"#,
+            BuildStatus::Failure as BuildStatus,
+            error.as_ref().map(|err| err.to_string()),
+            error.as_ref().map(|err| err.kind()),
+            self.id.0,
         )
-        .bind(BuildStatus::Failure)
-        .bind(error.as_ref().map(|err| err.to_string()))
-        .bind(error.as_ref().map(|err| err.kind()))
-        .bind(self.id.0)
         .fetch_one(&mut *conn)
         .await?;
 
-        update_build_status(conn, release_id).await?;
+        update_build_status(conn, row.rid).await?;
 
-        let AnyBuild::EarlyFailure(build) = AnyBuild::open(conn, self.id).await? else {
-            unreachable!("just failed build is an early failure");
-        };
         transaction.commit().await?;
-        Ok(build)
+        Ok(Build {
+            id: self.id,
+            started_at: self.started_at,
+            state: EarlyFailure {
+                finished_at: row.build_finished.map(|ts| ts.to_jiff()),
+                errors: error.as_ref().map(|err| err.to_string()),
+                error_kind: error.as_ref().map(|err| err.kind().to_owned()),
+            },
+        })
     }
 
     /// Recheck under a row lock: another process may have completed this
@@ -829,9 +760,6 @@ mod tests {
         Build {
             id: BuildId(1),
             started_at: Some(seconds(1_000)),
-            logs: Vec::new(),
-            has_legacy_output: false,
-            default_target: None,
             state,
         }
     }
@@ -888,6 +816,14 @@ mod tests {
             docsrs_version: None,
             memory_peak: None,
             documentation_size: None,
+            has_failed_targets: false,
+        }
+    }
+
+    fn log(filename: &str, successful: Option<bool>) -> BuildLog {
+        BuildLog {
+            filename: filename.into(),
+            successful,
         }
     }
 
@@ -914,20 +850,6 @@ mod tests {
     }
 
     #[test]
-    fn default_log_filename_requires_a_target() {
-        let mut build = snapshot(InProgress);
-        assert_eq!(AnyBuild::InProgress(build).default_log_filename(), None);
-        build = snapshot(InProgress);
-        build.default_target = Some("x86_64-unknown-linux-gnu".into());
-        assert_eq!(
-            AnyBuild::InProgress(build)
-                .default_log_filename()
-                .as_deref(),
-            Some("x86_64-unknown-linux-gnu.txt")
-        );
-    }
-
-    #[test]
     fn early_failure_duration_uses_completion_time() {
         let finished_at = Some(seconds(1_042));
         let build = AnyBuild::EarlyFailure(snapshot(EarlyFailure {
@@ -945,9 +867,6 @@ mod tests {
     #[test]
     fn published_log_filenames_match_default_and_json_formats() {
         let target = "x86_64-unknown-linux-gnu";
-        let mut build = snapshot(InProgress);
-        build.default_target = Some(target.into());
-        let build = AnyBuild::InProgress(build);
         for (kind, expected) in [
             (BuildLogKind::Html, "x86_64-unknown-linux-gnu.txt"),
             (BuildLogKind::Json, "x86_64-unknown-linux-gnu_json.txt"),
@@ -960,66 +879,56 @@ mod tests {
                 .build();
             assert_eq!(log.filename(), expected);
             assert_eq!(
-                log.storage_path(build.id()),
+                log.storage_path(BuildId(1)),
                 format!("build-logs/1/{expected}")
             );
-            if matches!(kind, BuildLogKind::Html) {
-                assert_eq!(build.default_log_filename().as_deref(), Some(expected));
-            }
         }
     }
 
     #[test]
     fn display_status_only_downgrades_success() {
-        for logs in [
-            vec![],
-            vec![("a".into(), true), ("b".into(), true)],
-            vec![("a".into(), true), ("b".into(), false)],
-        ] {
+        for has_failed_targets in [false, true] {
             for status in [
                 BuildStatus::Success,
                 BuildStatus::Failure,
                 BuildStatus::PartialFailure,
             ] {
-                let mut build = snapshot(finished_state(status));
-                build.logs = logs.clone();
-                let expected = if status == BuildStatus::Success
-                    && logs.iter().any(|(_, successful)| !successful)
-                {
+                let build = snapshot(Finished {
+                    has_failed_targets,
+                    ..finished_state(status)
+                });
+                let expected = if status == BuildStatus::Success && has_failed_targets {
                     BuildStatus::PartialFailure
                 } else {
                     status
                 };
                 assert_eq!(AnyBuild::Finished(build).display_status(), expected);
             }
-            let mut build = snapshot(InProgress);
-            build.logs = logs.clone();
-            assert_eq!(
-                AnyBuild::InProgress(build).display_status(),
-                BuildStatus::InProgress
-            );
-            let mut build = snapshot(EarlyFailure {
+        }
+        assert_eq!(
+            AnyBuild::InProgress(snapshot(InProgress)).display_status(),
+            BuildStatus::InProgress
+        );
+        assert_eq!(
+            AnyBuild::EarlyFailure(snapshot(EarlyFailure {
                 finished_at: None,
                 errors: None,
                 error_kind: None,
-            });
-            build.logs = logs;
-            assert_eq!(
-                AnyBuild::EarlyFailure(build).display_status(),
-                BuildStatus::Failure
-            );
-        }
+            }))
+            .display_status(),
+            BuildStatus::Failure
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn batch_registration_failure_preserves_snapshot_and_empty_batch_is_noop() -> Result<()> {
+    async fn batch_registration_failure_keeps_logs_and_empty_batch_is_noop() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         build
             .publish_build_log()
             .target("existing")
@@ -1027,9 +936,8 @@ mod tests {
             .successful(false)
             .save(&mut conn, &storage)
             .await?;
-        let previous = build.logs().to_vec();
+        let previous = [log("existing.txt", Some(false))];
         build.publish_build_logs(&mut conn, &storage, []).await?;
-        assert_eq!(build.logs(), previous);
         // A transaction-local trigger rejects SQL without preventing uploads.
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *tx).await?;
@@ -1058,10 +966,9 @@ mod tests {
                 .to_string()
                 .contains("injected registration failure")
         );
-        assert_eq!(build.logs(), previous);
         tx.rollback().await?;
         let persisted = AnyBuild::open(&mut conn, build.id()).await?;
-        assert_eq!(persisted.logs(), previous);
+        assert_eq!(persisted.registered_logs(&mut conn).await?, previous);
         assert!(
             storage
                 .exists(&format!("build-logs/{}/new.txt", build.id()))
@@ -1078,8 +985,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
-        assert_eq!(build.default_target(), None);
+        let build = Build::start(&mut conn, release_id, None).await?;
         build
             .publish_build_log()
             .target("target")
@@ -1090,10 +996,6 @@ mod tests {
         let AnyBuild::InProgress(stale) = AnyBuild::open(&mut conn, build.id()).await? else {
             panic!("expected in-progress build")
         };
-        sqlx::query("UPDATE releases SET default_target = 'target' WHERE id = $1")
-            .bind(release_id.0)
-            .execute(&mut *conn)
-            .await?;
         let error = SimpleBuildError("failure".into());
         let finished = build
             .finish()
@@ -1105,8 +1007,7 @@ mod tests {
             .error(&error)
             .save(&mut conn)
             .await?;
-        assert_eq!(finished.default_target(), Some("target"));
-        assert_eq!(finished.logs(), &[("target.txt".into(), false)]);
+        assert!(finished.state().has_failed_targets);
         assert_eq!(
             finished.state().errors.as_deref(),
             Some("build error: failure")
@@ -1137,7 +1038,6 @@ mod tests {
             .error(&error)
             .save(&mut conn)
             .await?;
-        assert_eq!(early.default_target(), Some("target"));
         assert_eq!(
             early.state().errors.as_deref(),
             Some("build error: failure")
@@ -1155,9 +1055,6 @@ mod tests {
         let mut build = AnyBuild::InProgress(Build {
             id: BuildId(1),
             started_at: Some(started_at),
-            logs: Vec::new(),
-            has_legacy_output: false,
-            default_target: None,
             state: InProgress,
         });
         assert_eq!(
@@ -1195,24 +1092,17 @@ mod tests {
                 )
                 .await?;
         }
-        let listed = build.list_build_logs(&storage).await?;
-        assert_eq!(listed[0].fetch(&storage).await?.content, &b"a.txt"[..]);
+        let build = AnyBuild::InProgress(build);
+        assert!(build.registered_logs(&mut conn).await?.is_empty());
         assert_eq!(
-            listed
-                .into_iter()
-                .map(|log| (log.filename().to_owned(), log.successful()))
-                .collect::<Vec<_>>(),
-            vec![("a.txt".into(), None), ("b.txt".into(), None)]
+            build.stored_logs(&storage).await?,
+            [log("a.txt", None), log("b.txt", None)]
         );
         assert_eq!(
-            build.build_log("a.txt").fetch(&storage).await?.content,
+            build.fetch_log(&storage, "a.txt").await?.content,
             &b"a.txt"[..]
         );
-        let error = build
-            .build_log("missing.txt")
-            .fetch(&storage)
-            .await
-            .unwrap_err();
+        let error = build.fetch_log(&storage, "missing.txt").await.unwrap_err();
         assert!(error.is::<PathNotFoundError>());
 
         sqlx::query("UPDATE builds SET output = 'legacy log' WHERE id = $1")
@@ -1220,7 +1110,6 @@ mod tests {
             .execute(&mut *conn)
             .await?;
         let legacy = AnyBuild::open(&mut conn, build.id()).await?;
-        assert!(legacy.list_build_logs(&storage).await?.is_empty());
         assert_eq!(
             legacy.fetch_legacy_output(&mut conn).await?.unwrap(),
             "legacy log"
@@ -1245,7 +1134,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_reads_preserve_metadata_scope_and_legacy_builds() -> Result<()> {
         let metrics = TestMetrics::new();
-        let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
@@ -1281,8 +1169,7 @@ mod tests {
         let AnyBuild::Finished(detail) = detail else {
             panic!("completed build should be finished");
         };
-        assert!(detail.has_legacy_output());
-        assert_eq!(detail.logs(), &[("target.txt".into(), false)]);
+        assert!(detail.state().has_failed_targets);
         assert!(
             AnyBuild::find_for_release(&mut conn, &KRATE, &docs_rs_types::testing::V1, id)
                 .await?
@@ -1295,9 +1182,7 @@ mod tests {
             builds.iter().map(AnyBuild::id).collect::<Vec<_>>(),
             vec![in_progress.id(), id]
         );
-        assert!(!builds[0].has_legacy_output());
-        assert!(builds[1].has_legacy_output());
-        assert!(builds[1].list_build_logs(&storage).await?.is_empty());
+        assert!(builds[0].fetch_legacy_output(&mut conn).await?.is_none());
         assert_eq!(
             builds[1].fetch_legacy_output(&mut conn).await?.unwrap(),
             "legacy log"
@@ -1326,7 +1211,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
 
         // Failed uploads are omitted even when using a single connection.
         let rejected = || {
@@ -1367,43 +1252,23 @@ mod tests {
             .await?
             .is_err()
         );
-        let logs = sqlx::query_as::<_, (String, bool)>(
-            "SELECT log_filename, success FROM builds_logs WHERE build_id = $1 ORDER BY log_filename",
-        )
-        .bind(build.id().0)
-        .fetch_all(&mut *conn)
-        .await?;
+        let build = AnyBuild::InProgress(build);
+        let logs = build.registered_logs(&mut conn).await?;
         assert_eq!(
             logs,
-            vec![
-                ("target.txt".into(), true),
-                ("target_json.txt".into(), false)
-            ]
-        );
-        assert_eq!(build.logs(), logs.as_slice());
-        assert_eq!(
-            build
-                .list_build_logs(&storage)
-                .await?
-                .into_iter()
-                .map(|log| (log.filename().to_owned(), log.successful()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("target.txt".into(), Some(true)),
-                ("target_json.txt".into(), Some(false))
+            [
+                log("target.txt", Some(true)),
+                log("target_json.txt", Some(false))
             ]
         );
         assert_eq!(
-            build.build_log("target.txt").fetch(&storage).await?.content,
+            build.fetch_log(&storage, "target.txt").await?.content,
             &b"html"[..]
         );
-        for (filename, _) in logs {
-            assert!(
-                storage
-                    .exists(&format!("build-logs/{}/{filename}", build.id()))
-                    .await?
-            );
-        }
+        assert_eq!(
+            build.fetch_log(&storage, "target_json.txt").await?.content,
+            &b"json"[..]
+        );
         Ok(())
     }
 
@@ -1487,8 +1352,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
-        let build_id = build.id();
+        let build = Build::start(&mut conn, release_id, None).await?;
         build
             .publish_build_log()
             .target("target")
@@ -1503,14 +1367,12 @@ mod tests {
             .successful(true)
             .save(&mut conn, &storage)
             .await?;
-        let logs = sqlx::query_as::<_, (String, bool)>(
-            "SELECT log_filename, success FROM builds_logs WHERE build_id = $1",
-        )
-        .bind(build_id.0)
-        .fetch_all(&mut *conn)
-        .await?;
-        assert_eq!(logs, vec![("target.txt".into(), true)]);
-        assert_eq!(build.logs(), logs.as_slice());
+        assert_eq!(
+            AnyBuild::InProgress(build)
+                .registered_logs(&mut conn)
+                .await?,
+            [log("target.txt", Some(true))]
+        );
         Ok(())
     }
 

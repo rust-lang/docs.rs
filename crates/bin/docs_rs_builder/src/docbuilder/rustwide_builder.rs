@@ -434,7 +434,7 @@ impl RustwideBuilder {
         version: &Version,
         crate_id: CrateId,
         release_id: ReleaseId,
-        mut build: Build<InProgress>,
+        build: Build<InProgress>,
         release: BuiltRelease,
     ) -> Result<(Build<Finished>, BuildPackageSummary)> {
         let BuiltRelease {

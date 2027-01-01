@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{AnyBuild, BuildLog};
+use docs_rs_database::build::{AnyBuild, BuildLog, BuildLogKind, build_log_filename};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
@@ -83,46 +83,48 @@ pub(crate) async fn build_details_handler(
     .await?;
     let params = params.apply_metadata(&metadata);
 
-    let (output, logs, current_filename) = if build.has_legacy_output() {
-        // legacy case, for old builds the build log was stored in the database.
-        let output = build
-            .fetch_legacy_output(&mut conn)
-            .await?
-            .expect("we checked that it exists");
-        (output, Vec::new(), None)
-    } else {
-        // NOTE: we want to give back the db connection to the pool
-        // before we do the long S3 requests.
-        drop(conn);
-
-        let logs = build.list_build_logs(&storage).await?;
-
-        let current_filename = if let Some(filename) = build_params.filename {
-            // if we have a given filename in the URL, we use that one.
-            Some(filename)
-        } else if let Some(default_filename) = build.default_log_filename() {
-            // without a filename in the URL, we try to show the build log
-            // for the default target, if we have one.
-            logs.iter()
-                .any(|log| log.filename() == default_filename)
-                .then_some(default_filename)
+    let (output, logs, current_filename) =
+        if let Some(output) = build.fetch_legacy_output(&mut conn).await? {
+            // legacy case, for old builds the build log was stored in the database.
+            (output, Vec::new(), None)
         } else {
-            // this can only happen when `releases.default_target` is NULL,
-            // which is the case for in-progress builds or builds which errored
-            // before we could determine the target.
-            // For early failures we show the build's error instead.
-            None
-        };
+            let mut logs = build.registered_logs(&mut conn).await?;
 
-        let output = if let Some(ref filename) = current_filename {
-            let blob = build.build_log(filename).fetch(&storage).await?;
-            String::from_utf8(blob.content.into()).context("non-utf8 build log")?
-        } else {
-            "".to_string()
-        };
+            // NOTE: we want to give back the db connection to the pool
+            // before we do the long S3 requests.
+            drop(conn);
 
-        (output, logs, current_filename)
-    };
+            if logs.is_empty() {
+                logs = build.stored_logs(&storage).await?;
+            }
+
+            let current_filename = if let Some(filename) = build_params.filename {
+                // if we have a given filename in the URL, we use that one.
+                Some(filename)
+            } else if let Some(default_target) = &metadata.default_target {
+                // without a filename in the URL, we try to show the build log
+                // for the default target, if we have one.
+                let default_filename = build_log_filename(default_target, BuildLogKind::Html);
+                logs.iter()
+                    .any(|log| log.filename() == default_filename)
+                    .then_some(default_filename)
+            } else {
+                // this can only happen when `releases.default_target` is NULL,
+                // which is the case for in-progress builds or builds which errored
+                // before we could determine the target.
+                // For early failures we show the build's error instead.
+                None
+            };
+
+            let output = if let Some(ref filename) = current_filename {
+                let blob = build.fetch_log(&storage, filename).await?;
+                String::from_utf8(blob.content.into()).context("non-utf8 build log")?
+            } else {
+                "".to_string()
+            };
+
+            (output, logs, current_filename)
+        };
 
     Ok(BuildDetailsPage {
         metadata,

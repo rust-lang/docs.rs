@@ -181,7 +181,7 @@ impl FakeBuild {
         release_id: ReleaseId,
         default_target: &str,
     ) -> Result<AnyBuild> {
-        let mut build = Build::start(conn, release_id, None).await?;
+        let build = Build::start(conn, release_id, None).await?;
         match self.lifecycle {
             Lifecycle::InProgress => return Ok(AnyBuild::InProgress(build)),
             Lifecycle::EarlyFailure => {

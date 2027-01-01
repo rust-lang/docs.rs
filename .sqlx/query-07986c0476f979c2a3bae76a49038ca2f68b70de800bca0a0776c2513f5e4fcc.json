@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE builds\n         SET\n             rustc_version = $1,\n             docsrs_version = $2,\n             build_status = $3,\n             errors = $4,\n             documentation_size = $5,\n             documentation_file_count = $10,\n             rustc_nightly_date = $6,\n             build_finished = NOW(),\n             error_kind = $7,\n             memory_peak = $8\n         WHERE\n            id = $9\n         RETURNING rid as \"rid: ReleaseId\" ",
+  "query": "UPDATE builds\n         SET\n             build_status = $1,\n             errors = $2,\n             error_kind = $3,\n             build_finished = NOW()\n         WHERE id = $4\n         RETURNING rid as \"rid: ReleaseId\", build_finished",
   "describe": {
     "columns": [
       {
@@ -13,12 +13,21 @@
             "name": "rid"
           }
         }
+      },
+      {
+        "ordinal": 1,
+        "name": "build_finished",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "builds",
+            "name": "build_finished"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Varchar",
-        "Varchar",
         {
           "Custom": {
             "name": "build_status",
@@ -33,17 +42,14 @@
           }
         },
         "Text",
-        "Int8",
-        "Date",
         "Text",
-        "Int8",
-        "Int4",
-        "Int8"
+        "Int4"
       ]
     },
     "nullable": [
-      false
+      false,
+      true
     ]
   },
-  "hash": "57d65bde100e5cbd68052427baa68b75cf73e6e9801e94100b20611945a8e4f8"
+  "hash": "07986c0476f979c2a3bae76a49038ca2f68b70de800bca0a0776c2513f5e4fcc"
 }
