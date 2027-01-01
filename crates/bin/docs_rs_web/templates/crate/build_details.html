@@ -78,18 +78,20 @@
                         {%- endif -%}
                     {%- endif -%}
 
-                    {%- if let Some(rustc_version) = build.finished().and_then(Finished::rustc_version) -%}
-                        <p>
-                        # rustc version
-                        {{ rustc_version }}
-                        </p>
-                    {%- endif -%}
+                    {%- if let Some(finished) = build.finished() -%}
+                        {%- if let Some(rustc_version) = finished.rustc_version() -%}
+                            <p>
+                            # rustc version
+                            {{ rustc_version }}
+                            </p>
+                        {%- endif -%}
 
-                    {%- if let Some(docsrs_version) = build.finished().and_then(Finished::docsrs_version) -%}
-                        <p>
-                        # docs.rs version
-                        {{ docsrs_version }}
-                        </p>
+                        {%- if let Some(docsrs_version) = finished.docsrs_version() -%}
+                            <p>
+                            # docs.rs version
+                            {{ docsrs_version }}
+                            </p>
+                        {%- endif -%}
                     {%- endif -%}
 
                     {%- if !output.is_empty() -%}
