@@ -61,10 +61,6 @@ impl NewBuildLog {
         build_log_filename(&self.target, self.kind)
     }
 
-    fn storage_path(&self, build_id: BuildId) -> String {
-        build_log_storage_path(build_id, &self.filename())
-    }
-
     /// Store the log file, then register it in the database. Overwrites an existing log
     /// with the same filename.
     pub(super) async fn upload(
@@ -78,9 +74,7 @@ impl NewBuildLog {
             filename: self.filename(),
             successful: Some(self.successful),
         };
-        storage
-            .store_one(self.storage_path(build_id), self.log)
-            .await?;
+        storage.store_one(uploaded.storage_path(), self.log).await?;
 
         sqlx::query!(
             "INSERT INTO builds_logs(build_id, log_filename, success)
@@ -158,7 +152,7 @@ impl BuildLog {
         parse_build_log_filename(&self.filename).map(|(_, kind)| kind)
     }
 
-    /// Unknown for older logs that have no registration record.
+    /// Unknown when the database has no recorded result.
     pub fn successful(&self) -> Option<bool> {
         self.successful
     }
@@ -199,7 +193,7 @@ pub(super) mod tests {
                 .build();
             assert_eq!(log.filename(), expected);
             assert_eq!(
-                log.storage_path(BuildId(1)),
+                build_log_storage_path(BuildId(1), &log.filename()),
                 format!("build-logs/1/{expected}")
             );
         }

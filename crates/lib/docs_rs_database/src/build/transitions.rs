@@ -17,7 +17,6 @@ impl Build<InProgress> {
     /// let build = Build::start(release_id).save(conn).await?;
     /// let finished = build.finish()
     ///     .rustc_version(&"rustc 1.84.0-nightly (000000000 2024-10-01)".parse()?)
-    ///     .docsrs_version("docs.rs 1.0.0")
     ///     .successful(false)
     ///     .error(&error)
     ///     .save(conn)
@@ -175,7 +174,7 @@ impl Build<InProgress> {
                 error,
                 finished_at: Some(row.build_finished.expect("we just filled it").to_jiff()),
                 rustc_version: Some(rustc_version.clone()),
-                docsrs_version: Some(docsrs_version.to_owned()),
+                docsrs_version: Some(docsrs_version),
                 memory_peak,
                 documentation_size,
             },
@@ -480,7 +479,7 @@ mod tests {
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
             .docsrs_version("docsrs_version")
-            .successful(BuildStatus::Failure == BuildStatus::Success)
+            .successful(false)
             .maybe_error(Some(&SimpleBuildError("error message".into())))
             .save(&mut conn)
             .await?;
@@ -613,7 +612,7 @@ mod tests {
         assert_eq!(
             aborted.error(),
             Some(&StoredError {
-                message: Some("build aborted: builder process restarted before completion".into(),),
+                message: Some("build aborted: builder process restarted before completion".into()),
                 kind: None,
             })
         );
