@@ -1,6 +1,11 @@
 use crate::{
-    error::AxumNope, extractors::RequestedHost, middleware::csp::Csp, page::templates::TemplateData,
+    config::Config,
+    error::AxumNope,
+    extractors::RequestedHost,
+    middleware::csp::Csp,
+    page::templates::{Globals, TemplateData},
 };
+use askama::DynTemplate;
 use axum::{
     body::Body,
     extract::{Request as AxumRequest, State},
@@ -10,14 +15,7 @@ use axum::{
 use futures_util::future::{BoxFuture, FutureExt};
 use http::header::CONTENT_LENGTH;
 use std::sync::Arc;
-
-pub(crate) trait AddCspNonce: IntoResponse {
-    fn render_with_request_context(
-        &mut self,
-        csp_nonce: String,
-        requested_host: RequestedHost,
-    ) -> askama::Result<String>;
-}
+use tracing::info_span;
 
 #[macro_export]
 macro_rules! impl_axum_webpage {
@@ -29,27 +27,6 @@ macro_rules! impl_axum_webpage {
         $(, cpu_intensive_rendering = $cpu_intensive_rendering:expr)?
         $(,)?
     ) => {
-        impl $crate::page::web_page::AddCspNonce for $page {
-            #[tracing::instrument(skip_all, fields(template = std::any::type_name::<Self>()))]
-            fn render_with_request_context(
-                &mut self,
-                csp_nonce: String,
-                requested_host: $crate::extractors::RequestedHost,
-            ) -> askama::Result<String> {
-                let values = [
-                    (
-                        "csp_nonce",
-                        Box::new(csp_nonce) as Box<dyn std::any::Any>,
-                    ),
-                    (
-                        "requested_host",
-                        Box::new(requested_host) as Box<dyn std::any::Any>,
-                    ),
-                ];
-                self.render_with_values(&values)
-            }
-        }
-
         impl axum::response::IntoResponse for $page
         {
             fn into_response(self) -> ::axum::response::Response {
@@ -87,7 +64,8 @@ macro_rules! impl_axum_webpage {
                 )?
 
                 response.extensions_mut().insert($crate::page::web_page::DelayedTemplateRender {
-                    template: std::sync::Arc::new(Box::new(self)),
+                    template: std::sync::Arc::new(self),
+                    template_name: std::any::type_name::<$page>(),
                     cpu_intensive_rendering,
                 });
                 response
@@ -97,42 +75,38 @@ macro_rules! impl_axum_webpage {
 }
 
 /// adding this to the axum response extensions will lead
-/// to the template being rendered, adding the csp_nonce to
-/// the context.
+/// to the template being rendered with the [`Globals`].
 #[derive(Clone)]
 pub(crate) struct DelayedTemplateRender {
-    pub template: Arc<Box<dyn AddCspNonce + Send + Sync>>,
+    pub template: Arc<dyn DynTemplate + Send + Sync>,
+    pub template_name: &'static str,
     pub cpu_intensive_rendering: bool,
 }
 
 fn render_response(
     mut response: AxumResponse,
     templates: Arc<TemplateData>,
-    csp_nonce: String,
-    requested_host: RequestedHost,
+    globals: Globals,
 ) -> BoxFuture<'static, AxumResponse> {
     async move {
         if let Some(render) = response.extensions_mut().remove::<DelayedTemplateRender>() {
             let DelayedTemplateRender {
                 template,
+                template_name,
                 cpu_intensive_rendering,
             } = render;
-            let mut template = Arc::into_inner(template).unwrap();
-            let csp_nonce_clone = csp_nonce.clone();
-            let requested_host_clone = requested_host.clone();
+            let render = move |globals: &Globals| {
+                let _span = info_span!("render_template", template = template_name).entered();
+                template.dyn_render_with_values(globals).map_err(Into::into)
+            };
 
             let result: Result<String, anyhow::Error> = if cpu_intensive_rendering {
+                let globals = globals.clone();
                 templates
-                    .render_in_threadpool(move || {
-                        template
-                            .render_with_request_context(csp_nonce_clone, requested_host_clone)
-                            .map_err(|err| err.into())
-                    })
+                    .render_in_threadpool(move || render(&globals))
                     .await
             } else {
-                template
-                    .render_with_request_context(csp_nonce_clone, requested_host_clone)
-                    .map_err(|err| err.into())
+                render(&globals)
             };
 
             let rendered = match result {
@@ -145,8 +119,7 @@ fn render_response(
                         return render_response(
                             AxumNope::InternalError(err).into_response(),
                             templates,
-                            csp_nonce,
-                            requested_host,
+                            globals,
                         )
                         .await;
                     }
@@ -167,6 +140,7 @@ fn render_response(
 
 pub(crate) async fn render_templates_middleware(
     State(templates): State<Arc<TemplateData>>,
+    State(config): State<Arc<Config>>,
     requested_host: RequestedHost,
     req: AxumRequest,
     next: Next,
@@ -178,7 +152,72 @@ pub(crate) async fn render_templates_middleware(
         .nonce()
         .to_owned();
 
+    let globals = Globals {
+        csp_nonce,
+        requested_host,
+        config,
+    };
+
     let response = next.run(req).await;
 
-    render_response(response, templates, csp_nonce, requested_host).await
+    render_response(response, templates, globals).await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Config,
+        testing::{
+            AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
+        },
+    };
+    use anyhow::Result;
+    use http::header::CONTENT_SECURITY_POLICY;
+    use kuchikiki::traits::TendrilSink as _;
+    use test_case::test_case;
+
+    const FIRST: &str = "/first.js";
+    const SECOND: &str = "https://example.com/second.js";
+
+    #[test_case("/about", &[Some(FIRST), Some(SECOND)]; "normal page")]
+    #[test_case("/does/not/exist", &[Some(FIRST), Some(SECOND)]; "error page")]
+    // rustdoc pages load this in an iframe, and already have the scripts themselves.
+    #[test_case("/-/storage-change-detection.html", &[None]; "only its own inline script")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn head_scripts_come_first_and_are_allowed_by_csp(
+        path: &str,
+        expected: &[Option<&str>],
+    ) -> Result<()> {
+        let env = TestEnvironment::builder()
+            .config(
+                Config::builder()
+                    .test_config()?
+                    .head_scripts([FIRST.parse()?, SECOND.parse()?])
+                    .build(),
+            )
+            .build()
+            .await?;
+
+        let response = env.web_app().await.get(path).await?;
+        let csp = response.headers()[CONTENT_SECURITY_POLICY]
+            .to_str()?
+            .to_owned();
+        assert!(csp.contains("; worker-src blob:"), "{csp}");
+
+        let scripts: Vec<_> = kuchikiki::parse_html()
+            .one(response.text().await?)
+            .select("script")
+            .unwrap()
+            .take(2)
+            .map(|script| {
+                let attributes = script.attributes.borrow();
+                let nonce = attributes.get("nonce").unwrap();
+                assert!(csp.contains(&format!("'nonce-{nonce}'")), "{csp}");
+                attributes.get("src").map(ToOwned::to_owned)
+            })
+            .collect();
+        let scripts: Vec<_> = scripts.iter().map(Option::as_deref).collect();
+        assert_eq!(scripts, expected);
+        Ok(())
+    }
 }

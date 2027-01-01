@@ -972,17 +972,16 @@ pub(crate) async fn build_queue_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::templates::Globals;
     use crate::testing::{
         AxumResponseTestExt, AxumRouterTestExt, TestEnvironment, TestEnvironmentExt as _,
         async_wrapper,
     };
-    use crate::{extractors::RequestedHost, page::web_page::AddCspNonce};
     use anyhow::Error;
     use docs_rs_database::releases::{
         finish_build, initialize_build, initialize_crate, initialize_release,
     };
     use docs_rs_database::service_config::set_config;
-    use docs_rs_headers::testing::APEX_HOST;
     use docs_rs_registry_api::{CrateOwner, OwnerKind, SearchQuery, testing::TestRegistry};
     use docs_rs_test_fakes::{FakeBuild, fake_release_that_failed_before_build};
     use docs_rs_types::timestamp;
@@ -1008,7 +1007,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let mut page = BuildQueuePage {
+        let page = BuildQueuePage {
             description: "test",
             queue: Vec::new(),
             rebuild_queue: Vec::new(),
@@ -1018,10 +1017,7 @@ mod tests {
             show_length_warning: false,
             graph_urls: urls.clone(),
         };
-        let html = kuchikiki::parse_html().one(
-            page.render_with_request_context("test-nonce".into(), RequestedHost::test(APEX_HOST))
-                .unwrap(),
-        );
+        let html = kuchikiki::parse_html().one(page.render_with_values(&Globals::test()).unwrap());
         let frames: Vec<_> = html
             .select(".build-queue-metrics iframe")
             .unwrap()
@@ -2241,7 +2237,7 @@ mod tests {
     #[test]
     fn home_page_description_title_escapes_quotes() {
         let description = r#"A "quoted" crate description"#;
-        let mut page = HomePage {
+        let page = HomePage {
             documentation_statistics: None,
             recent_releases: vec![Release {
                 name: FOO,
@@ -2256,10 +2252,7 @@ mod tests {
             }],
         };
 
-        let html = kuchikiki::parse_html().one(
-            page.render_with_request_context("test-nonce".into(), RequestedHost::test(APEX_HOST))
-                .unwrap(),
-        );
+        let html = kuchikiki::parse_html().one(page.render_with_values(&Globals::test()).unwrap());
         let description_element = html
             .select_first(".recent-releases-container .description")
             .expect("missing release description");

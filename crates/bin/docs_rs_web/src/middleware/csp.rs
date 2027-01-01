@@ -25,6 +25,8 @@ pub(crate) struct Csp {
     /// Set on crate subdomains: our own pages there load styles,
     /// fonts & partials from the apex.
     apex_origin: Option<ApexUrl>,
+    /// The configured head scripts may start workers from `blob:` URLs.
+    allow_blob_workers: bool,
 }
 
 impl Csp {
@@ -39,6 +41,7 @@ impl Csp {
             suppress: AtomicBool::new(false),
             frame_origins: Mutex::new(BTreeSet::new()),
             apex_origin: None,
+            allow_blob_workers: false,
         }
     }
 
@@ -124,6 +127,12 @@ impl Csp {
         //
         // This `.unwrap` is safe since the `Write` impl on str can never fail.
         write!(result, "; script-src 'nonce-{}'", self.nonce).unwrap();
+
+        // Only scripts that are already running can create `blob:` URLs, so this doesn't
+        // allow starting workers from uploaded .js files.
+        if self.allow_blob_workers {
+            result.push_str("; worker-src blob:");
+        }
     }
 
     fn render_svg(&self, result: &mut String) {
@@ -160,6 +169,7 @@ pub(crate) async fn csp_middleware(
         .then(|| requested_host.apex_domain())
         .flatten()
         .cloned();
+    csp.allow_blob_workers = !config.head_scripts.is_empty();
 
     let csp = Arc::new(csp);
     req.extensions_mut().insert(csp.clone());
@@ -203,6 +213,7 @@ pub(crate) async fn csp_middleware(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_case::test_case;
 
     #[test]
     fn test_random_nonce() {
@@ -277,6 +288,19 @@ mod tests {
                 csp.nonce()
             )),
             csp.render(ContentType::Html)
+        );
+    }
+
+    #[test_case(true)]
+    #[test_case(false)]
+    fn test_csp_blob_workers(allowed: bool) {
+        let mut csp = Csp::new();
+        csp.allow_blob_workers = allowed;
+        assert_eq!(
+            csp.render(ContentType::Html)
+                .unwrap()
+                .contains("; worker-src blob:"),
+            allowed
         );
     }
 }

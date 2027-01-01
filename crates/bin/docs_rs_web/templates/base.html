@@ -8,6 +8,13 @@
         <meta name="generator" content="docs.rs {{ crate::BUILD_VERSION }}">
         {%- block meta -%}{%- endblock meta -%}
 
+        {%- let csp_nonce = askama::get_value::<String>("csp_nonce").unwrap() -%}
+
+        {#- Have to come before all other scripts -#}
+        {%- for script in askama::get_value::<Vec<docs_rs_uri::EscapedURI>>("head_scripts").unwrap() -%}
+            <script nonce="{{ csp_nonce }}" src="{{ script }}"></script>
+        {%- endfor -%}
+
         {#- Docs.rs styles -#}
         <link rel="stylesheet" href="{{ requested_host.build_static_url("vendored.css") }}" media="all" />
         <link rel="stylesheet" href="{{ requested_host.build_static_url("style.css") }}" media="all" />
@@ -16,8 +23,6 @@
         <link rel="search" href="{{ requested_host.build_static_url("opensearch.xml") }}" type="application/opensearchdescription+xml" title="Docs.rs" />
 
         <title>{%- block title -%} Docs.rs {%- endblock title -%}</title>
-
-        {%- let csp_nonce = askama::get_value::<String>("csp_nonce").unwrap() -%}
 
         <script nonce="{{ csp_nonce }}">{%- include "theme.js" -%}</script>
         {%- block css -%}{%- endblock css -%}

@@ -393,6 +393,8 @@ pub struct RustdocPage {
     pub metadata: MetaData,
     pub current_target: String,
     params: RustdocParams,
+    /// rendered into the `<head>`, part of this struct so changes end up in the ETag.
+    pub(crate) head_scripts: Vec<EscapedURI>,
 }
 
 impl RustdocPage {
@@ -750,6 +752,7 @@ pub(crate) async fn rustdoc_html_server_handler(
         metadata,
         current_target: current_target.to_owned(),
         params,
+        head_scripts: config.head_scripts.clone(),
     });
     Ok(page
         .into_response(
