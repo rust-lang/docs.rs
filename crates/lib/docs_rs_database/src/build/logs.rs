@@ -44,7 +44,7 @@ pub struct NewBuildLog {
 }
 
 impl NewBuildLog {
-    pub(super) fn filename(&self) -> String {
+    fn filename(&self) -> String {
         build_log_filename(&self.target, self.kind)
     }
 
@@ -52,7 +52,8 @@ impl NewBuildLog {
         build_log_storage_path(build_id, &self.filename())
     }
 
-    /// Store the log file, then register it in the database.
+    /// Store the log file, then register it in the database. Overwrites an existing log
+    /// with the same filename.
     pub(super) async fn upload(
         self,
         conn: &mut sqlx::PgConnection,
@@ -70,7 +71,8 @@ impl NewBuildLog {
 
         sqlx::query!(
             "INSERT INTO builds_logs(build_id, log_filename, success)
-             VALUES ($1, $2, $3)",
+             VALUES ($1, $2, $3)
+             ON CONFLICT (build_id, log_filename) DO UPDATE SET success = EXCLUDED.success",
             build_id.0,
             uploaded.filename,
             uploaded.successful,

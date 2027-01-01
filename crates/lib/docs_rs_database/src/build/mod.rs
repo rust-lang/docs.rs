@@ -364,22 +364,18 @@ impl Build<InProgress> {
         })
     }
 
-    /// Upload a log, then register it in the database. Each log can only be uploaded once.
+    /// Upload a log, then register it in the database. A repeated upload replaces
+    /// the earlier one.
     pub async fn upload_log(
         &mut self,
         conn: &mut sqlx::PgConnection,
         storage: &AsyncStorage,
         log: NewBuildLog,
     ) -> Result<()> {
-        // check before the upload, which would overwrite the stored file
-        let filename = log.filename();
-
-        anyhow::ensure!(
-            !self.logs.iter().any(|log| log.filename() == filename),
-            "build log {filename} was already uploaded"
-        );
-
-        self.logs.push(log.upload(conn, storage, self.id).await?);
+        let uploaded = log.upload(conn, storage, self.id).await?;
+        self.logs
+            .retain(|log| log.filename() != uploaded.filename());
+        self.logs.push(uploaded);
         self.logs.sort();
         Ok(())
     }
@@ -1251,7 +1247,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn repeated_upload_is_rejected() -> Result<()> {
+    async fn repeated_upload_replaces_log() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
@@ -1259,21 +1255,17 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
         let mut build = Build::start(release_id).save(&mut conn).await?;
-        build
-            .upload_log(&mut conn, &storage, new_log("target", "first", true))
-            .await?;
-        assert!(
+        for (content, successful) in [("failed", false), ("succeeded", true)] {
             build
-                .upload_log(&mut conn, &storage, new_log("target", "second", false))
-                .await
-                .is_err()
-        );
+                .upload_log(&mut conn, &storage, new_log("target", content, successful))
+                .await?;
+        }
         let expected = [log(build.id(), "target.txt", Some(true))];
         assert_eq!(build.logs(), expected);
         assert_eq!(Build::open(&mut conn, build.id()).await?.logs(), expected);
         assert_eq!(
             build.logs()[0].fetch(&storage).await?.content,
-            &b"first"[..]
+            &b"succeeded"[..]
         );
         Ok(())
     }
