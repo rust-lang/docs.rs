@@ -329,11 +329,10 @@ impl Build<InProgress> {
         #[builder(start_fn)] release_id: ReleaseId,
         #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
         /// Name of the build server running the build, the machine's hostname when unset.
-        build_server: Option<&str>,
+        #[builder(into, default = hostname::get().unwrap_or_default().to_string_lossy().into_owned())]
+        build_server: String,
     ) -> Result<Self> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
-        let hostname = hostname::get()?;
-
         sqlx::query!(
             r#"UPDATE builds
            SET
@@ -355,7 +354,7 @@ impl Build<InProgress> {
                RETURNING id as "id: BuildId", build_started"#,
             release_id.0,
             BuildStatus::InProgress as BuildStatus,
-            build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
+            build_server,
         )
         .fetch_one(&mut *transaction)
         .await?;
