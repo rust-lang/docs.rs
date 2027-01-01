@@ -9,7 +9,7 @@ use docs_rs_database::{
     Pool,
     build::{Build, BuildLogKind, InProgress, NewBuildLog, StoredError},
     build_servers::BuildServerReport,
-    release_build_status::fetch_release_build_status,
+    release_build_status::ReleaseBuildStatus,
     releases::{
         add_doc_coverage, finish_release, initialize_crate, initialize_release,
         update_crate_data_in_database,
@@ -592,9 +592,10 @@ impl RustwideBuilder {
         let repository = self.get_repo(cargo_metadata)?;
         let current_release_build_status = self
             .runtime
-            .block_on(fetch_release_build_status(&mut async_conn, release_id))?;
+            .block_on(ReleaseBuildStatus::get(&mut async_conn, release_id))?
+            .build_status;
 
-        if !build_succeeded && current_release_build_status == Some(BuildStatus::Success) {
+        if !build_succeeded && current_release_build_status == BuildStatus::Success {
             info!(
                 "build was unsuccessful, but the release was already successfully built in the past. Skipping release record update."
             );

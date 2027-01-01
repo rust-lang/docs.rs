@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                 rid as \"release_id: ReleaseId\",\n                 last_build_time as \"last_build_time!: NullableTimestamp\",\n                 build_status as \"build_status: BuildStatus\"\n             FROM release_build_status\n             WHERE rid = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "release_id: ReleaseId",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "rid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "last_build_time!: NullableTimestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "last_build_time"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "build_status: BuildStatus",
+        "type_info": {
+          "Custom": {
+            "name": "build_status",
+            "kind": {
+              "Enum": [
+                "in_progress",
+                "success",
+                "failure",
+                "partial_failure"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "build_status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "2a19675b97a1073e02d1cbaea6a7bc0f30dddaeae6c0135b3efeb214bbadefa3"
+}

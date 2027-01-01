@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO release_build_status(rid, last_build_time, build_status)\n             SELECT\n             summary.id,\n             summary.last_build_time,\n             CASE\n               WHEN summary.success_count > 0 THEN 'success'::build_status\n               WHEN summary.failure_count > 0 THEN 'failure'::build_status\n               ELSE 'in_progress'::build_status\n             END as build_status\n\n             FROM (\n                 SELECT\n                   r.id,\n                   MAX(b.build_finished) as last_build_time,\n                   SUM(CASE WHEN b.build_status = 'success' THEN 1 ELSE 0 END) as success_count,\n                   SUM(CASE WHEN b.build_status = 'failure' THEN 1 ELSE 0 END) as failure_count\n                 FROM\n                   releases as r\n                   LEFT OUTER JOIN builds AS b on b.rid = r.id\n                 WHERE\n                   r.id = $1\n                 GROUP BY r.id\n             ) as summary\n\n             ON CONFLICT (rid) DO UPDATE\n             SET\n                 last_build_time = EXCLUDED.last_build_time,\n                 build_status = EXCLUDED.build_status\n             RETURNING\n                 rid as \"release_id: ReleaseId\",\n                 last_build_time as \"last_build_time!: NullableTimestamp\",\n                 build_status as \"build_status: BuildStatus\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "release_id: ReleaseId",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "rid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "last_build_time!: NullableTimestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "last_build_time"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "build_status: BuildStatus",
+        "type_info": {
+          "Custom": {
+            "name": "build_status",
+            "kind": {
+              "Enum": [
+                "in_progress",
+                "success",
+                "failure",
+                "partial_failure"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "release_build_status",
+            "name": "build_status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5968bd2af104e5993393cc43373e653477a5a9390b12bbb3ced85a72177b5030"
+}

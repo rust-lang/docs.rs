@@ -1,4 +1,4 @@
-use crate::{crate_details::update_latest_version_id, release_build_status::update_build_status};
+use crate::{crate_details::update_latest_version_id, release_build_status::ReleaseBuildStatus};
 use anyhow::{Context, Result, anyhow};
 use docs_rs_cargo_metadata::{MetadataPackage, ReleaseDependencyList};
 use docs_rs_registry_api::{CrateData, CrateOwner, ReleaseData};
@@ -106,11 +106,7 @@ pub async fn finish_release(
 
     add_compression_into_database(conn, compression_algorithms.into_iter(), release_id).await?;
 
-    update_latest_version_id(&mut *conn, crate_id)
-        .await
-        .context("couldn't update latest version id")?;
-
-    update_build_status(conn, release_id).await?;
+    ReleaseBuildStatus::update(conn, release_id).await?;
 
     Ok(())
 }
@@ -179,7 +175,7 @@ pub async fn initialize_release(
     .fetch_one(&mut *conn)
     .await?;
 
-    update_build_status(conn, release_id).await?;
+    ReleaseBuildStatus::update(conn, release_id).await?;
 
     Ok(release_id)
 }

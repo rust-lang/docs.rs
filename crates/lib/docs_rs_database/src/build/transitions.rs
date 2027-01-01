@@ -1,5 +1,5 @@
 use super::{Build, EarlyFailure, Finished, InProgress, NewBuildLog, StoredError};
-use crate::release_build_status::update_build_status;
+use crate::release_build_status::ReleaseBuildStatus;
 use anyhow::{Context as _, Result};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus, ByteSize, ReleaseId, RustcVersion};
@@ -60,7 +60,7 @@ impl Build<InProgress> {
         .fetch_one(&mut *transaction)
         .await?;
 
-        update_build_status(&mut transaction, release_id).await?;
+        ReleaseBuildStatus::update(&mut transaction, release_id).await?;
 
         transaction.commit().await?;
 
@@ -162,7 +162,7 @@ impl Build<InProgress> {
         .fetch_one(&mut *transaction)
         .await?;
 
-        update_build_status(&mut transaction, row.rid).await?;
+        ReleaseBuildStatus::update(&mut transaction, row.rid).await?;
 
         transaction.commit().await?;
 
@@ -206,7 +206,7 @@ impl Build<InProgress> {
         .fetch_one(&mut *transaction)
         .await?;
 
-        update_build_status(&mut transaction, row.rid).await?;
+        ReleaseBuildStatus::update(&mut transaction, row.rid).await?;
 
         transaction.commit().await?;
 
@@ -331,15 +331,13 @@ mod tests {
         assert_eq!(error.message(), Some("build error: error message"));
         assert_eq!(error.kind(), Some("SimpleBuildError"));
 
-        let last_build_time = sqlx::query_scalar!(
-            "SELECT last_build_time FROM release_build_status WHERE rid = $1",
-            release_id.0,
-        )
-        .fetch_one(&mut *conn)
-        .await?;
         assert_eq!(
-            last_build_time.map(|time| time.to_jiff()),
-            reopened.finished_at()
+            ReleaseBuildStatus::get(&mut conn, release_id).await?,
+            ReleaseBuildStatus {
+                release_id,
+                last_build_time: reopened.finished_at(),
+                build_status: BuildStatus::Failure,
+            }
         );
 
         Ok(())

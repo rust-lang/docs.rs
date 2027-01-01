@@ -722,7 +722,7 @@ mod tests {
     use axum_extra::headers::{AccessControlAllowOrigin, HeaderMapExt as _, Vary};
     use docs_rs_database::Pool;
     use docs_rs_database::{
-        crate_details::releases_for_crate, release_build_status::update_build_status,
+        crate_details::releases_for_crate, release_build_status::ReleaseBuildStatus,
     };
     use docs_rs_headers::{Origin, X_FORWARDED_HOST};
     use docs_rs_registry_api::CrateOwner;
@@ -2179,7 +2179,7 @@ path = "src/lib.rs"
                 .execute(&mut *conn)
                 .await?;
 
-            update_build_status(&mut conn, release_id).await?;
+            ReleaseBuildStatus::update(&mut conn, release_id).await?;
 
             assert_eq!(
                 release_build_status(&mut conn, "dummy", "0.1.0").await,
