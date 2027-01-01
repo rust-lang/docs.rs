@@ -5,7 +5,7 @@
 mod logs;
 
 pub use logs::{BuildLog, BuildLogKind, NewBuildLog, build_log_filename};
-use sqlx::Acquire as _;
+use sqlx::{Acquire as _, QueryBuilder};
 
 use self::logs::LogRows;
 use crate::releases::update_build_status;
@@ -94,7 +94,8 @@ struct BuildRow {
     logs: LogRows,
 }
 
-const READ_BUILDS: &str = r#"
+/// Without a `WHERE`, callers add their own.
+const SELECT_BUILDS: &str = r#"
     SELECT
         b.id,
         b.build_status,
@@ -114,10 +115,6 @@ const READ_BUILDS: &str = r#"
     FROM builds b
     INNER JOIN releases r ON r.id = b.rid
     INNER JOIN crates c ON c.id = r.crate_id
-    WHERE ($1::text IS NULL OR c.name = $1)
-      AND ($2::text IS NULL OR r.version = $2)
-      AND ($3::integer IS NULL OR b.id = $3)
-    ORDER BY b.id DESC
 "#;
 
 impl BuildRow {
@@ -164,10 +161,10 @@ impl BuildRow {
 impl Build {
     /// Open an existing attempt without creating a new one or changing its state.
     pub async fn open(conn: &mut sqlx::PgConnection, id: BuildId) -> Result<Self> {
-        sqlx::query_as::<_, BuildRow>(READ_BUILDS)
-            .bind(None::<&str>)
-            .bind(None::<&str>)
-            .bind(id)
+        QueryBuilder::new(SELECT_BUILDS)
+            .push("WHERE b.id = ")
+            .push_bind(id)
+            .build_query_as::<BuildRow>()
             .fetch_one(conn)
             .await?
             .into_build()
@@ -179,10 +176,13 @@ impl Build {
         name: &KrateName,
         version: &Version,
     ) -> Result<Vec<Self>> {
-        sqlx::query_as::<_, BuildRow>(READ_BUILDS)
-            .bind(name.to_string())
-            .bind(version.to_string())
-            .bind(None::<i32>)
+        QueryBuilder::new(SELECT_BUILDS)
+            .push("WHERE c.name = ")
+            .push_bind(name)
+            .push(" AND r.version = ")
+            .push_bind(version)
+            .push(" ORDER BY b.id DESC")
+            .build_query_as::<BuildRow>()
             .fetch_all(conn)
             .await?
             .into_iter()
@@ -197,10 +197,14 @@ impl Build {
         version: &Version,
         id: BuildId,
     ) -> Result<Option<Self>> {
-        sqlx::query_as::<_, BuildRow>(READ_BUILDS)
-            .bind(name.to_string())
-            .bind(version.to_string())
-            .bind(id)
+        QueryBuilder::new(SELECT_BUILDS)
+            .push("WHERE b.id = ")
+            .push_bind(id)
+            .push(" AND c.name = ")
+            .push_bind(name)
+            .push(" AND r.version = ")
+            .push_bind(version)
+            .build_query_as::<BuildRow>()
             .fetch_optional(conn)
             .await?
             .map(BuildRow::into_build)
