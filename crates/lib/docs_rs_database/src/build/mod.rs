@@ -1,6 +1,6 @@
 //! Typed build handles and lifecycle transitions.
 //!
-//! A transition consumes its in-progress handle and checks the database state.
+//! A transition consumes its in-progress handle.
 
 mod logs;
 
@@ -207,18 +207,6 @@ impl Build {
             .transpose()
     }
 
-    /// A second handle to a running build, to test stale handles.
-    #[cfg(test)]
-    fn into_in_progress(self) -> Option<Build<InProgress>> {
-        matches!(self.state, BuildState::InProgress).then_some(Build {
-            id: self.id,
-            status: self.status,
-            started_at: self.started_at,
-            logs: self.logs,
-            state: InProgress,
-        })
-    }
-
     pub fn error(&self) -> Option<&StoredError> {
         match &self.state {
             BuildState::InProgress => None,
@@ -419,7 +407,6 @@ impl Build<InProgress> {
         #[builder(into)] error: Option<StoredError>,
     ) -> Result<Build<Finished>> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
-        self.lock_in_progress(&mut transaction).await?;
         let status = if successful {
             BuildStatus::Success
         } else {
@@ -491,7 +478,6 @@ impl Build<InProgress> {
         #[builder(into)] error: Option<StoredError>,
     ) -> Result<Build<EarlyFailure>> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
-        self.lock_in_progress(&mut transaction).await?;
         debug!("updating build with error");
         let row = sqlx::query!(
             r#"UPDATE builds
@@ -523,24 +509,6 @@ impl Build<InProgress> {
                 error,
             },
         })
-    }
-
-    /// Recheck under a row lock: another process may have completed this
-    /// attempt since the handle was created. Hold the lock through the write
-    /// and release status update, so the transition is atomic.
-    async fn lock_in_progress(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
-        let status = sqlx::query_scalar::<_, BuildStatus>(
-            "SELECT build_status FROM builds WHERE id = $1 FOR UPDATE",
-        )
-        .bind(self.id.0)
-        .fetch_one(conn)
-        .await?;
-        anyhow::ensure!(
-            status == BuildStatus::InProgress,
-            "build {} is no longer in progress",
-            self.id
-        );
-        Ok(())
     }
 }
 
@@ -686,7 +654,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn completed_snapshot_preserves_metadata_and_stale_finish_is_rejected() -> Result<()> {
+    async fn completed_snapshot_preserves_metadata() -> Result<()> {
         let metrics = TestMetrics::new();
         let storage = TestStorage::from_kind(StorageKind::Memory, metrics.provider()).await?;
         let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
@@ -705,10 +673,6 @@ mod tests {
                     .build(),
             )
             .await?;
-        let stale = Build::open(&mut conn, build.id())
-            .await?
-            .into_in_progress()
-            .expect("expected in-progress build");
         let error = SimpleBuildError("failure".into());
         let stored_error = StoredError {
             message: "build error: failure".into(),
@@ -731,16 +695,6 @@ mod tests {
         assert_eq!(finished.state().error, Some(stored_error.clone()));
         assert_eq!(finished.state().memory_peak, Some(ByteSize::mib(12)));
         assert_eq!(finished.state().documentation_size, Some(ByteSize::b(42)));
-        assert!(
-            stale
-                .finish()
-                .rustc_version(&RUSTC_VERSION.parse()?)
-                .docsrs_version("stale")
-                .successful(true)
-                .save(&mut conn)
-                .await
-                .is_err()
-        );
         let reopened = Build::open(&mut conn, finished.id()).await?;
         assert_eq!(reopened.id(), finished.id());
         assert_eq!(reopened.status(), finished.status());
@@ -846,33 +800,6 @@ mod tests {
         assert!(matches!(legacy.state(), BuildState::Finished(_)));
         assert!(legacy.build_time().is_none());
         assert!(legacy.duration().is_none());
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn stale_handle_cannot_overwrite_completed_build() -> Result<()> {
-        let metrics = TestMetrics::new();
-        let db = TestDatabase::new(&Config::test_config()?, metrics.provider()).await?;
-        let mut conn = db.async_conn().await?;
-        let crate_id = initialize_crate(&mut conn, &KRATE).await?;
-        let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(release_id).save(&mut conn).await?;
-        let id = build.id();
-        let stale = Build::open(&mut conn, id)
-            .await?
-            .into_in_progress()
-            .expect("new attempt should be in progress");
-        build
-            .finish()
-            .rustc_version(&RUSTC_VERSION.parse()?)
-            .docsrs_version("docs.rs test")
-            .successful(true)
-            .save(&mut conn)
-            .await?;
-        assert!(stale.fail_early().save(&mut conn).await.is_err());
-        let finished = Build::open(&mut conn, id).await?;
-        assert!(matches!(finished.state(), BuildState::Finished(_)));
-        assert_eq!(finished.status(), BuildStatus::Success);
         Ok(())
     }
 
