@@ -1,6 +1,51 @@
 {% extends "base.html" %}
 {%- import "header/package_navigation.html" as navigation -%}
 
+{#- The link, status icon and grid of a build that is no longer running; the caller adds the cells. -#}
+{%- macro completed_row(build, params) -%}
+    {%- decl icon %}
+    {%- decl title %}
+    {%- match build.display_status() %}
+        {%- when BuildStatus::Success -%}
+            {%- let icon = crate::icons::IconCheck.render_solid(false, false, "") %}
+            {%- let title = "All builds succeeded" %}
+        {%- when BuildStatus::PartialFailure -%}
+            {%- let icon = crate::icons::IconTriangleExclamation.render_solid(false, false, "") %}
+            {%- let title = "Some builds failed" %}
+        {%- when BuildStatus::Failure -%}
+            {%- let icon = crate::icons::IconXmark.render_solid(false, false, "") %}
+            {%- let title = "All builds failed" %}
+        {%- when BuildStatus::InProgress -%}
+            {%- let icon = String::new()|safe %}
+            {%- let title = "" %}
+    {%- endmatch -%}
+    <a href="{{ params.build_details_url(build.id(), None) }}" class="release" title="{{ title }}"> {#- -#}
+        <div class="pure-g"> {#- -#}
+            <div class="pure-u-1 pure-u-sm-1-24 build">
+                {{- icon -}}
+            </div> {#- -#}
+            {{- caller() -}}
+        </div> {#- -#}
+    </a>
+{%- endmacro -%}
+
+{%- macro timing(build) -%}
+    <div class="pure-u-1 pure-u-sm-3-24 date">
+        {%- if let Some(build_time) = build.build_time() -%}
+            {{ build_time|timeformat }}
+        {%- else -%}
+            &mdash;
+        {%- endif -%}
+    </div>
+    <div class="pure-u-1 pure-u-sm-4-24 duration">
+        {%- if let Some(build_duration) = build.duration() -%}
+            took {{ build_duration|format_duration }}
+        {%- else -%}
+            &mdash;
+        {%- endif -%}
+    </div>
+{%- endmacro -%}
+
 {%- block title -%}
     {% call macros::doc_title(name=metadata.name, version=metadata.version) %}{% endcall %}
 {%- endblock title -%}
@@ -21,96 +66,70 @@
                 <ul>
                     {%- for build in builds -%}
                         <li>
-                            {%- if build.display_status() != BuildStatus::InProgress %}
-                                {%- decl icon %}
-                                {%- decl title %}
-                                {%- match build.display_status() %}
-                                    {%- when BuildStatus::Success -%}
-                                        {%- let icon = crate::icons::IconCheck.render_solid(false, false, "") %}
-                                        {%- let title = "All builds succeeded" %}
-                                    {%- when BuildStatus::PartialFailure -%}
-                                        {%- let icon = crate::icons::IconTriangleExclamation.render_solid(false, false, "") %}
-                                        {%- let title = "Some builds failed" %}
-                                    {%- when BuildStatus::Failure -%}
-                                        {%- let icon = crate::icons::IconXmark.render_solid(false, false, "") %}
-                                        {%- let title = "All builds failed" %}
-                                    {%- when BuildStatus::InProgress -%}
-                                        {%- let icon = String::new()|safe %}
-                                        {%- let title = "" %}
-                                {%- endmatch -%}
-                                <a href="{{ params.build_details_url(build.id(), None) }}" class="release" title="{{ title }}"> {#- -#}
-                                    <div class="pure-g"> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-1-24 build">
-                                            {{- icon -}}
-                                        </div> {#- -#}
+                            {%- match build.state() -%}
+                                {%- when BuildState::InProgress -%}
+                                    <div class="build-in-progress">
+                                        <div class="pure-g"> {#- -#}
+                                            <div class="pure-u-1 pure-u-sm-1-24 build">
+                                                {{- crate::icons::IconGear.render_solid(false, true, "") -}}
+                                            </div> {#- -#}
+                                            <div class="pure-u-1 pure-u-sm-7-24 build"> {#- -#}
+                                                <a href="/releases/queue" class="normal">in progress</a> {#- -#}
+                                            </div>
+                                            <div class="pure-u-1 pure-u-sm-6-24">
+                                                &mdash;
+                                            </div> {#- -#}
+                                            <div class="pure-u-1 pure-u-sm-3-24 date">
+                                                &mdash;
+                                            </div> {#- -#}
+                                            <div class="pure-u-1 pure-u-sm-4-24 duration">
+                                                {%- if let Some(build_duration) = build.duration() -%}
+                                                    since {{ build_duration|format_duration }}
+                                                {%- else -%}
+                                                    &mdash;
+                                                {%- endif -%}
+                                            </div>
+                                            <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">
+                                                &mdash;
+                                            </div>
+                                        </div>
+                                    </div>
+                                {%- when BuildState::Finished with (finished) -%}
+                                    {%- call completed_row(build=build, params=params) -%}
                                         <div class="pure-u-1 pure-u-sm-7-24"
-                                            {%- if let Some(rustc_version) = build.finished().and_then(Finished::rustc_version) %} title="{{ rustc_version }}"{% endif -%}
+                                            {%- if let Some(rustc_version) = finished.rustc_version() %} title="{{ rustc_version }}"{% endif -%}
                                         >
-                                            {%- if let Some(rustc_version) = build.finished().and_then(Finished::rustc_version) -%}
+                                            {%- if let Some(rustc_version) = finished.rustc_version() -%}
                                                 {{ rustc_version.release() }} ({{ rustc_version.date() }})
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-6-24">
-                                            {%- if let Some(docsrs_version) = build.finished().and_then(Finished::docsrs_version) -%}
+                                            {%- if let Some(docsrs_version) = finished.docsrs_version() -%}
                                                 {{ docsrs_version }}
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-3-24 date">
-                                            {%- if let Some(build_time) = build.build_time() -%}
-                                                {{ build_time|timeformat }}
-                                            {%- else -%}
-                                                &mdash;
-                                            {%- endif -%}
-                                        </div>
-                                        <div class="pure-u-1 pure-u-sm-4-24 duration">
-                                            {%- if let Some(build_duration) = build.duration() -%}
-                                                took {{ build_duration|format_duration }}
-                                            {%- else -%}
-                                                &mdash;
-                                            {%- endif -%}
-                                        </div>
+                                        {%- call timing(build=build) %}{% endcall -%}
                                         <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">
-                                            {%- if let Some(memory_peak) = build.finished().and_then(Finished::memory_peak) -%}
+                                            {%- if let Some(memory_peak) = finished.memory_peak() -%}
                                                 {{ crate::icons::IconMemory.render_solid(false, false, "") }}
                                                 {{ memory_peak.display().si() }}
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
                                         </div>
-                                    </div> {#- -#}
-                                </a>
-                            {%- else -%}
-                                <div class="build-in-progress">
-                                    <div class="pure-g"> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-1-24 build">
-                                            {{- crate::icons::IconGear.render_solid(false, true, "") -}}
-                                        </div> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-7-24 build"> {#- -#}
-                                            <a href="/releases/queue" class="normal">in progress</a> {#- -#}
-                                        </div>
-                                        <div class="pure-u-1 pure-u-sm-6-24">
-                                            &mdash;
-                                        </div> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-3-24 date">
-                                            &mdash;
-                                        </div> {#- -#}
-                                        <div class="pure-u-1 pure-u-sm-4-24 duration">
-                                            {%- if let Some(build_duration) = build.duration() -%}
-                                                since {{ build_duration|format_duration }}
-                                            {%- else -%}
-                                                &mdash;
-                                            {%- endif -%}
-                                        </div>
-                                        <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">
-                                            &mdash;
-                                        </div>
-                                    </div>
-                                </div>
-                            {%- endif -%}
+                                    {%- endcall -%}
+                                {%- when BuildState::EarlyFailure with (_) -%}
+                                    {%- call completed_row(build=build, params=params) -%}
+                                        <div class="pure-u-1 pure-u-sm-7-24">&mdash;</div> {#- -#}
+                                        <div class="pure-u-1 pure-u-sm-6-24">&mdash;</div> {#- -#}
+                                        {%- call timing(build=build) %}{% endcall -%}
+                                        <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">&mdash;</div>
+                                    {%- endcall -%}
+                            {%- endmatch -%}
                         </li>
                     {%- endfor -%}
                 </ul>
