@@ -143,7 +143,7 @@ fn main() {{
     assert_eq!(release.rustdoc_status, Some(false));
     // the public error explains the failure, without host paths
     assert_eq!(
-        build.error().map(|err| err.message.as_str()),
+        build.error().and_then(|err| err.message()),
         Some("refusing to use build output: symlink or special file")
     );
     Ok(())
@@ -241,8 +241,8 @@ fn upload_failure(reject: fn(&str) -> bool, fatal: bool) -> Result<()> {
         assert!(
             build
                 .error()
+                .and_then(|err| err.message())
                 .unwrap()
-                .message
                 .contains("injected upload failure")
         );
         // Source upload fails during fetch, whereas documentation/log upload

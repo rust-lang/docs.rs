@@ -64,16 +64,18 @@
             {%- filter dedent(None)|safe -%}
                 <pre>
                     {%- if let Some(error) = build.error() -%}
-                        {%- if let Some(error_kind) = error.kind -%}
+                        {%- if let Some(error_kind) = error.kind() -%}
                             <p>
                             # error kind
                             {{ error_kind }}
                             </p>
                         {%- endif -%}
-                        <p>
-                        # pre-build errors
-                        {{ error.message }}
-                        </p>
+                        {%- if let Some(message) = error.message() -%}
+                            <p>
+                            # pre-build errors
+                            {{ message }}
+                            </p>
+                        {%- endif -%}
                     {%- endif -%}
 
                     {%- if let Some(rustc_version) = build.rustc_version() -%}

@@ -25,15 +25,25 @@ pub struct InProgress;
 /// Message and kind of a [`BuildError`], as stored in the database.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredError {
-    pub message: String,
+    message: Option<String>,
     /// Missing for aborted builds, and for builds older than the column.
-    pub kind: Option<String>,
+    kind: Option<String>,
+}
+
+impl StoredError {
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    pub fn kind(&self) -> Option<&str> {
+        self.kind.as_deref()
+    }
 }
 
 impl<E: BuildError> From<&E> for StoredError {
     fn from(error: &E) -> Self {
         Self {
-            message: error.to_string(),
+            message: Some(error.to_string()),
             kind: Some(error.kind().to_owned()),
         }
     }
@@ -127,8 +137,8 @@ impl BuildRow {
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
         let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
-        let error = self.errors.map(|message| StoredError {
-            message,
+        let error = (self.errors.is_some() || self.error_kind.is_some()).then_some(StoredError {
+            message: self.errors,
             kind: self.error_kind,
         });
         let state = match (self.build_status, early_failure) {
@@ -470,10 +480,10 @@ impl Build<InProgress> {
             rustc_version as _,
             docsrs_version,
             status as BuildStatus,
-            error.as_ref().map(|err| err.message.as_str()),
+            error.as_ref().and_then(StoredError::message),
             documentation_size as _,
             rustc_version.date().to_sqlx(),
-            error.as_ref().and_then(|err| err.kind.as_deref()),
+            error.as_ref().and_then(StoredError::kind),
             memory_peak as _,
             self.id as _,
             documentation_file_count,
@@ -522,8 +532,8 @@ impl Build<InProgress> {
                WHERE id = $4
                RETURNING rid as "rid: ReleaseId", build_finished"#,
             BuildStatus::Failure as BuildStatus,
-            error.as_ref().map(|err| err.message.as_str()),
-            error.as_ref().and_then(|err| err.kind.as_deref()),
+            error.as_ref().and_then(StoredError::message),
+            error.as_ref().and_then(StoredError::kind),
             self.id as _,
         )
         .fetch_one(&mut *transaction)
@@ -730,7 +740,7 @@ mod tests {
             .await?;
         let error = SimpleBuildError("failure".into());
         let stored_error = StoredError {
-            message: "build error: failure".into(),
+            message: Some("build error: failure".into()),
             kind: Some("SimpleBuildError".into()),
         };
         let finished = build
@@ -876,6 +886,21 @@ mod tests {
             .await?;
         let reopened = Build::open(&mut conn, build.id()).await?;
         assert!(matches!(reopened.state(), BuildState::InProgress));
+
+        sqlx::query(
+            "UPDATE builds SET build_status = 'failure', error_kind = 'SomeKind' WHERE id = $1",
+        )
+        .bind(build.id().0)
+        .execute(&mut *conn)
+        .await?;
+        let error = Build::open(&mut conn, build.id()).await?.error().cloned();
+        assert_eq!(
+            error,
+            Some(StoredError {
+                message: None,
+                kind: Some("SomeKind".into()),
+            })
+        );
         Ok(())
     }
 
@@ -1220,7 +1245,7 @@ mod tests {
         assert_eq!(
             aborted.error(),
             Some(&StoredError {
-                message: "build aborted: builder process restarted before completion".into(),
+                message: Some("build aborted: builder process restarted before completion".into(),),
                 kind: None,
             })
         );
