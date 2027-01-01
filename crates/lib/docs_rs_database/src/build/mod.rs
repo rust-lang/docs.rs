@@ -366,7 +366,7 @@ impl Build<InProgress> {
         Ok(Self {
             id: row.id,
             status: BuildStatus::InProgress,
-            started_at: row.build_started.map(|ts| ts.to_jiff()),
+            started_at: Some(row.build_started.expect("we just inserted it").to_jiff()),
             logs: Vec::new(),
             state: InProgress,
         })
