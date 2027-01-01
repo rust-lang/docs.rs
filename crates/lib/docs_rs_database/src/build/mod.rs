@@ -4,10 +4,10 @@
 
 mod logs;
 
-pub use logs::{BuildLog, BuildLogKind, NewBuildLog, build_log_filename};
+pub use logs::{BuildLog, BuildLogKind, NewBuildLog};
 use sqlx::{Acquire as _, QueryBuilder};
 
-use self::logs::LogRows;
+use self::logs::{LogRows, build_log_filename};
 use crate::releases::update_build_status;
 use anyhow::{Context as _, Result, anyhow};
 use docs_rs_storage::AsyncStorage;
@@ -302,6 +302,10 @@ impl<State> Build<State> {
     /// Fails like [`Self::logs`], `None` for an unknown filename.
     pub fn log(&self, filename: &str) -> Result<Option<&BuildLog>> {
         Ok(self.logs()?.iter().find(|log| log.filename() == filename))
+    }
+
+    pub fn target_log(&self, target: &str, kind: BuildLogKind) -> Result<Option<&BuildLog>> {
+        self.log(&build_log_filename(target, kind))
     }
 
     /// Older builds have no logs registered in the database, look for them in the storage.

@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{Build, BuildLogKind, build_log_filename};
+use docs_rs_database::build::{Build, BuildLogKind};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
@@ -102,7 +102,7 @@ pub(crate) async fn build_details_handler(
         } else if let Some(default_target) = &metadata.default_target {
             // without a filename in the URL, we try to show the build log
             // for the default target, if we have one.
-            build.log(&build_log_filename(default_target, BuildLogKind::Html))?
+            build.target_log(default_target, BuildLogKind::Html)?
         } else {
             // this can only happen when `releases.default_target` is NULL,
             // which is the case for in-progress builds or builds which errored

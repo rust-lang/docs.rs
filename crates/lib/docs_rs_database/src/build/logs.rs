@@ -23,7 +23,7 @@ impl BuildLogKind {
     }
 }
 
-pub fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
+pub(super) fn build_log_filename(target: &str, kind: BuildLogKind) -> String {
     format!("{target}{}.{}", kind.suffix(), kind.ext())
 }
 

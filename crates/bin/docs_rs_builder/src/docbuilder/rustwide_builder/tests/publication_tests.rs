@@ -318,7 +318,7 @@ fn failed_additional_target_is_excluded_from_publication() -> Result<()> {
     );
     assert_eq!(
         build
-            .log("docsrs-invalid-target.txt")?
+            .target_log("docsrs-invalid-target", BuildLogKind::Html)?
             .unwrap()
             .successful(),
         Some(false)
