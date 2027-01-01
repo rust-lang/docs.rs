@@ -1,4 +1,4 @@
-use crate::{crate_details::update_latest_version_id, release_build_status::ReleaseBuildStatus};
+use crate::release_build_status::ReleaseBuildStatus;
 use anyhow::{Context, Result, anyhow};
 use docs_rs_cargo_metadata::{MetadataPackage, ReleaseDependencyList};
 use docs_rs_registry_api::{CrateData, CrateOwner, ReleaseData};
