@@ -14,7 +14,7 @@ pub(super) struct PublishedBuild {
     pub id: BuildId,
     pub status: BuildStatus,
     pub errors: Option<String>,
-    pub rustc_version: Option<String>,
+    pub rustc_version: Option<RustcVersion>,
     pub build_finished: bool,
     pub rustdoc_status: Option<bool>,
     pub doc_targets: Option<sqlx::types::Json<Vec<String>>>,
