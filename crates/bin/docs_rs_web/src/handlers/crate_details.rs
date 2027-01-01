@@ -21,7 +21,7 @@ use axum::{
 };
 use axum_extra::TypedHeader;
 use docs_rs_cargo_metadata::{Dependency, ReleaseDependencyList};
-use docs_rs_database::build::{AnyBuild, Build, Finished};
+use docs_rs_database::build::Build;
 use docs_rs_database::crate_details::{Release, parse_doc_targets};
 use docs_rs_headers::Origin;
 use docs_rs_registry_api::OwnerKind;
@@ -49,7 +49,7 @@ pub(crate) struct CrateDetails {
     build_status: BuildStatus,
     pub latest_build_id: Option<BuildId>,
     last_successful_build: Option<Version>,
-    pub latest_build: Option<Build<Finished>>,
+    pub latest_build: Option<Build>,
     pub rustdoc_status: Option<bool>,
     pub repository_url: Option<String>,
     pub homepage_url: Option<String>,
@@ -225,10 +225,6 @@ impl CrateDetails {
             .into_iter()
             .filter(|build| {
                 build.display_status() == BuildStatus::Success && build.build_time().is_some()
-            })
-            .filter_map(|build| match build {
-                AnyBuild::Finished(build) => Some(build),
-                AnyBuild::InProgress(_) | AnyBuild::EarlyFailure(_) => None,
             })
             .max_by_key(Build::build_time);
 

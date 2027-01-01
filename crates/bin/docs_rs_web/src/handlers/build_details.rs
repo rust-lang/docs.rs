@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Context as _;
 use askama::Template;
 use axum::{extract::State, response::IntoResponse};
-use docs_rs_database::build::{AnyBuild, BuildLog, BuildLogKind, build_log_filename};
+use docs_rs_database::build::{AnyState, Build, BuildLog, BuildLogKind, build_log_filename};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{BuildId, BuildStatus};
 use serde::Deserialize;
@@ -21,7 +21,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 struct BuildDetailsPage {
     metadata: MetaData,
-    build: AnyBuild,
+    build: Build,
     output: String,
     logs: Vec<BuildLog>,
     current_filename: Option<String>,
@@ -70,7 +70,7 @@ pub(crate) async fn build_details_handler(
         })?
         .into_version();
 
-    let build = AnyBuild::find_for_release(&mut conn, params.name(), &version, id)
+    let build = Build::find_for_release(&mut conn, params.name(), &version, id)
         .await?
         .ok_or(AxumNope::BuildNotFound)?;
 

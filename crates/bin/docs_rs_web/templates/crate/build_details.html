@@ -75,16 +75,16 @@
                         </p>
                     {%- endif -%}
 
-                    {%- match build -%}
-                    {%- when AnyBuild::Finished(finished) -%}
-                    {%- if let Some(rustc_version) = finished.state().rustc_version -%}
+                    {%- match build.state() -%}
+                    {%- when AnyState::Finished(finished) -%}
+                    {%- if let Some(rustc_version) = finished.rustc_version -%}
                         <p>
                         # rustc version
                         {{ rustc_version }}
                         </p>
                     {%- endif -%}
 
-                    {%- if let Some(docsrs_version) = finished.state().docsrs_version -%}
+                    {%- if let Some(docsrs_version) = finished.docsrs_version -%}
                         <p>
                         # docs.rs version
                         {{ docsrs_version }}

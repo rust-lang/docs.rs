@@ -20,7 +20,7 @@ use constant_time_eq::constant_time_eq;
 use docs_rs_build_limits::Limits;
 use docs_rs_build_queue::AsyncBuildQueue;
 use docs_rs_context::Context;
-use docs_rs_database::build::AnyBuild;
+use docs_rs_database::build::{AnyState, Build};
 use docs_rs_types::{BuildStatus, KrateName, Priority, Version};
 use http::StatusCode;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 struct BuildsPage {
     metadata: MetaData,
-    builds: Vec<AnyBuild>,
+    builds: Vec<Build>,
     limits: Limits,
     params: RustdocParams,
 }
@@ -167,8 +167,8 @@ pub(super) async fn get_builds(
     conn: &mut sqlx::PgConnection,
     name: &KrateName,
     version: &Version,
-) -> Result<Vec<AnyBuild>> {
-    AnyBuild::for_release(conn, name, version).await
+) -> Result<Vec<Build>> {
+    Build::for_release(conn, name, version).await
 }
 
 #[cfg(test)]

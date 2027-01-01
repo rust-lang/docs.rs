@@ -1,6 +1,6 @@
 use crate::errored_build::StoredBuildError;
 use anyhow::{Result, bail};
-use docs_rs_database::build::{AnyBuild, Build};
+use docs_rs_database::build::Build;
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{ByteSize, ReleaseId, RustcVersion, Version};
 use jiff::civil::{Date, date};
@@ -96,23 +96,18 @@ impl FakeBuild {
 }
 
 impl<S: fake_build_early_error_builder::State> FakeBuildEarlyErrorBuilder<S> {
-    pub async fn create(
-        self,
-        conn: &mut sqlx::PgConnection,
-        release_id: ReleaseId,
-    ) -> Result<AnyBuild>
+    pub async fn create(self, conn: &mut sqlx::PgConnection, release_id: ReleaseId) -> Result<Build>
     where
         S: fake_build_early_error_builder::IsComplete,
     {
         let fixture = self.build();
         let build = Build::start(conn, release_id, None).await?;
-        Ok(AnyBuild::EarlyFailure(
-            build
-                .fail_early()
-                .maybe_error(fixture.error.as_ref())
-                .save(conn)
-                .await?,
-        ))
+        let build = build
+            .fail_early()
+            .maybe_error(fixture.error.as_ref())
+            .save(conn)
+            .await?;
+        Build::open(conn, build.id()).await
     }
 }
 
@@ -157,7 +152,7 @@ impl<S: State> FakeBuildBuilder<S> {
         storage: &AsyncStorage,
         release_id: ReleaseId,
         default_target: &str,
-    ) -> Result<AnyBuild>
+    ) -> Result<Build>
     where
         S: IsComplete,
     {
@@ -180,22 +175,21 @@ impl FakeBuild {
         storage: &AsyncStorage,
         release_id: ReleaseId,
         default_target: &str,
-    ) -> Result<AnyBuild> {
+    ) -> Result<Build> {
         let build = Build::start(conn, release_id, None).await?;
+        let build_id = build.id();
         match self.lifecycle {
-            Lifecycle::InProgress => return Ok(AnyBuild::InProgress(build)),
+            Lifecycle::InProgress => return Build::open(conn, build_id).await,
             Lifecycle::EarlyFailure => {
-                return Ok(AnyBuild::EarlyFailure(
-                    build
-                        .fail_early()
-                        .maybe_error(self.error.as_ref())
-                        .save(conn)
-                        .await?,
-                ));
+                build
+                    .fail_early()
+                    .maybe_error(self.error.as_ref())
+                    .save(conn)
+                    .await?;
+                return Build::open(conn, build_id).await;
             }
             Lifecycle::Finished => {}
         }
-        let build_id = build.id();
         if let Some(db_build_log) = self.db_build_log.as_deref() {
             sqlx::query!(
                 "UPDATE builds SET output = $2 WHERE id = $1",
@@ -251,7 +245,7 @@ impl FakeBuild {
             .clone()
             .unwrap_or_else(|| fake_rustc_version(date(1970, 1, 1)));
 
-        let build = build
+        build
             .finish()
             .rustc_version(&rustc_version)
             .docsrs_version(&self.docsrs_version)
@@ -270,10 +264,9 @@ impl FakeBuild {
             )
             .execute(&mut *conn)
             .await?;
-            return AnyBuild::open(conn, build_id).await;
         }
 
-        Ok(AnyBuild::Finished(build))
+        Build::open(conn, build_id).await
     }
 }
 
@@ -291,6 +284,7 @@ mod tests {
     use docs_rs_config::AppConfig as _;
     use docs_rs_database::{
         Config,
+        build::AnyState,
         releases::{initialize_crate, initialize_release},
         testing::TestDatabase,
     };
@@ -328,9 +322,9 @@ mod tests {
                 .create(&mut conn, &storage, release_id, "x86_64-unknown-linux-gnu")
                 .await?;
             assert!(match index {
-                0 | 1 => matches!(build, AnyBuild::Finished(_)),
-                2 | 3 => matches!(build, AnyBuild::EarlyFailure(_)),
-                4 => matches!(build, AnyBuild::InProgress(_)),
+                0 | 1 => matches!(build.state(), AnyState::Finished(_)),
+                2 | 3 => matches!(build.state(), AnyState::EarlyFailure(_)),
+                4 => matches!(build.state(), AnyState::InProgress),
                 _ => unreachable!(),
             });
         }

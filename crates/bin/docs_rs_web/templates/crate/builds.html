@@ -44,23 +44,18 @@
                                             {{- icon -}}
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-7-24"
-                                            {%- if let AnyBuild::Finished(finished) = build %}{% if let Some(rustc_version) = finished.state().rustc_version %} title="{{ rustc_version }}"{% endif %}{% endif -%}
+                                            {%- if let Some(rustc_version) = build.rustc_version() %} title="{{ rustc_version }}"{% endif -%}
                                         >
-                                            {%- match build -%}
-                                            {%- when AnyBuild::Finished(finished) -%}
-                                            {%- if let Some(rustc_version) = finished.state().rustc_version -%}
+                                            {%- if let Some(rustc_version) = build.rustc_version() -%}
                                                 {{ rustc_version.release() }} ({{ rustc_version.date() }})
                                             {%- else -%}
                                                 &mdash;
                                             {%- endif -%}
-                                            {%- when _ -%}
-                                                &mdash;
-                                            {%- endmatch -%}
                                         </div> {#- -#}
                                         <div class="pure-u-1 pure-u-sm-6-24">
-                                            {%- match build -%}
-                                            {%- when AnyBuild::Finished(finished) -%}
-                                            {%- if let Some(docsrs_version) = finished.state().docsrs_version -%}
+                                            {%- match build.state() -%}
+                                            {%- when AnyState::Finished(finished) -%}
+                                            {%- if let Some(docsrs_version) = finished.docsrs_version -%}
                                                 {{ docsrs_version }}
                                             {%- else -%}
                                                 &mdash;
@@ -84,9 +79,9 @@
                                             {%- endif -%}
                                         </div>
                                         <div class="pure-u-1 pure-u-sm-3-24 memory" title="Peak memory usage">
-                                            {%- match build -%}
-                                            {%- when AnyBuild::Finished(finished) -%}
-                                            {%- if let Some(memory_peak) = finished.state().memory_peak -%}
+                                            {%- match build.state() -%}
+                                            {%- when AnyState::Finished(finished) -%}
+                                            {%- if let Some(memory_peak) = finished.memory_peak -%}
                                                 {{ crate::icons::IconMemory.render_solid(false, false, "") }}
                                                 {{ memory_peak.display().si() }}
                                             {%- else -%}
