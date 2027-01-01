@@ -1388,16 +1388,7 @@ mod tests {
         let old_docs = tempfile::tempdir()?;
         fs::write(old_docs.path().join("index.html"), "previous documentation")?;
         storage.store_all_in_archive(&rustdoc_archive_path(&crate_, &version), old_docs.path())?;
-        let previous_targets = block_on_async_with_conn!(env, |mut conn| async {
-            Ok(
-                sqlx::query_scalar::<_, Option<sqlx::types::Json<Vec<String>>>>(
-                    "SELECT doc_targets FROM releases WHERE id = $1",
-                )
-                .bind(release_id.0)
-                .fetch_one(&mut *conn)
-                .await?,
-            )
-        })?;
+        let (_, previous) = publication_tests::fetch_build_result(&env, &crate_, &version)?;
         block_on_async_with_conn!(env, |mut conn| async {
             sqlx::query("INSERT INTO doc_coverage (release_id, total_items, documented_items, total_items_needing_examples, items_with_examples) VALUES ($1, 10, 7, 3, 2)")
                 .bind(release_id.0).execute(&mut *conn).await?;
@@ -1412,10 +1403,10 @@ mod tests {
             !builder.build_package(&crate_, &version)?.successful
         );
 
-        let row = publication_tests::fetch_build_result(&env, &crate_)?;
-        assert_eq!(row.status, BuildStatus::Failure);
-        assert_eq!(row.doc_targets, previous_targets);
-        assert!(!publication_tests::fetch_build_logs(&env, row.id)?.is_empty());
+        let (build, release) = publication_tests::fetch_build_result(&env, &crate_, &version)?;
+        assert_eq!(build.status(), BuildStatus::Failure);
+        assert_eq!(release.doc_targets, previous.doc_targets);
+        assert!(!build.logs().is_empty());
         assert!(storage.exists_in_archive(
             &rustdoc_archive_path(&crate_, &version),
             None,
