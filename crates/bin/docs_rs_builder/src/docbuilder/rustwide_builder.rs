@@ -7,7 +7,7 @@ use docs_rs_cargo_metadata::MetadataPackage;
 use docs_rs_context::Context;
 use docs_rs_database::{
     Pool,
-    build::{AnyBuild, Build, BuildLogKind, CompletionError, Finished, InProgress, NewBuildLog},
+    build::{Build, BuildLogKind, CompletionError, Finished, InProgress, NewBuildLog},
     build_servers::BuildServerReport,
     releases::{
         add_doc_coverage, finish_release, initialize_crate, initialize_release,
@@ -328,7 +328,7 @@ impl RustwideBuilder {
             let mut conn = self.db.get_async().await?;
             let crate_id = initialize_crate(&mut conn, name).await?;
             let release_id = initialize_release(&mut conn, crate_id, version).await?;
-            let build = AnyBuild::start(&mut conn, release_id, self.config.name.as_deref()).await?;
+            let build = Build::start(&mut conn, release_id, self.config.name.as_deref()).await?;
             Ok::<_, Error>((crate_id, release_id, build))
         })?;
 
@@ -1363,7 +1363,7 @@ mod tests {
         let release_id = block_on_async_with_conn!(env, |mut conn| async {
             let crate_id = initialize_crate(&mut *conn, &crate_).await?;
             let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-            let build = AnyBuild::start(&mut *conn, release_id, None).await?;
+            let build = Build::start(&mut *conn, release_id, None).await?;
             build
                 .finish()
                 .rustc_version(&"rustc 1.84.0-nightly (e7c0d2750 2024-10-15)".parse()?)

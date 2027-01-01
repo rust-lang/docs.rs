@@ -978,7 +978,7 @@ mod tests {
     };
     use crate::{extractors::RequestedHost, page::web_page::AddCspNonce};
     use anyhow::Error;
-    use docs_rs_database::build::AnyBuild;
+    use docs_rs_database::build::Build;
     use docs_rs_database::releases::{initialize_crate, initialize_release};
     use docs_rs_database::service_config::set_config;
     use docs_rs_headers::testing::APEX_HOST;
@@ -1042,7 +1042,7 @@ mod tests {
 
             let crate_id = initialize_crate(&mut conn, &FOO).await?;
             let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
-            let build = AnyBuild::start(&mut conn, release_id, None).await?;
+            let build = Build::start(&mut conn, release_id, None).await?;
 
             build
                 .finish()

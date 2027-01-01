@@ -1,6 +1,6 @@
 use crate::errored_build::StoredBuildError;
 use anyhow::{Result, bail};
-use docs_rs_database::build::AnyBuild;
+use docs_rs_database::build::{AnyBuild, Build};
 use docs_rs_storage::AsyncStorage;
 use docs_rs_types::{ByteSize, ReleaseId, RustcVersion, Version};
 use jiff::civil::{Date, date};
@@ -105,7 +105,7 @@ impl<S: fake_build_early_error_builder::State> FakeBuildEarlyErrorBuilder<S> {
         S: fake_build_early_error_builder::IsComplete,
     {
         let fixture = self.build();
-        let build = AnyBuild::start(conn, release_id, None).await?;
+        let build = Build::start(conn, release_id, None).await?;
         Ok(AnyBuild::EarlyFailure(
             build
                 .fail_early()
@@ -181,7 +181,7 @@ impl FakeBuild {
         release_id: ReleaseId,
         default_target: &str,
     ) -> Result<AnyBuild> {
-        let mut build = AnyBuild::start(conn, release_id, None).await?;
+        let mut build = Build::start(conn, release_id, None).await?;
         match self.lifecycle {
             Lifecycle::InProgress => return Ok(AnyBuild::InProgress(build)),
             Lifecycle::EarlyFailure => {

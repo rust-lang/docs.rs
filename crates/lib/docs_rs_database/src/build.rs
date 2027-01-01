@@ -298,54 +298,6 @@ impl AnyBuild {
         }
     }
 
-    /// Start a new attempt, marking any previous in-progress attempts aborted.
-    ///
-    /// `build_server` is the name of the build server running the build,
-    /// the machine's hostname when unset.
-    pub async fn start(
-        conn: &mut sqlx::PgConnection,
-        release_id: ReleaseId,
-        build_server: Option<&str>,
-    ) -> Result<Build<InProgress>> {
-        let mut transaction = sqlx::Connection::begin(conn).await?;
-        let conn = &mut *transaction;
-        let hostname = hostname::get()?;
-
-        sqlx::query!(
-            r#"UPDATE builds
-           SET
-               build_status = 'failure',
-               errors = $1,
-               build_finished = NOW()
-           WHERE
-               rid = $2
-               AND build_status = 'in_progress'"#,
-            "build aborted: builder process restarted before completion",
-            release_id as _,
-        )
-        .execute(&mut *conn)
-        .await?;
-
-        let build_id = sqlx::query_scalar!(
-            r#"INSERT INTO builds(rid, build_status, build_server, build_started)
-               VALUES ($1, $2, $3, NOW())
-               RETURNING id as "id: BuildId" "#,
-            release_id.0,
-            BuildStatus::InProgress as BuildStatus,
-            build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-
-        update_build_status(conn, release_id).await?;
-
-        let AnyBuild::InProgress(build) = AnyBuild::open(conn, build_id).await? else {
-            unreachable!("new build is in progress");
-        };
-        transaction.commit().await?;
-        Ok(build)
-    }
-
     /// Open an existing attempt without creating a new one or changing its state.
     ///
     /// ```ignore
@@ -578,6 +530,54 @@ impl Build<Finished> {
 
 #[bon::bon]
 impl Build<InProgress> {
+    /// Start a new attempt, marking any previous in-progress attempts aborted.
+    ///
+    /// `build_server` is the name of the build server running the build,
+    /// the machine's hostname when unset.
+    pub async fn start(
+        conn: &mut sqlx::PgConnection,
+        release_id: ReleaseId,
+        build_server: Option<&str>,
+    ) -> Result<Self> {
+        let mut transaction = sqlx::Connection::begin(conn).await?;
+        let conn = &mut *transaction;
+        let hostname = hostname::get()?;
+
+        sqlx::query!(
+            r#"UPDATE builds
+           SET
+               build_status = 'failure',
+               errors = $1,
+               build_finished = NOW()
+           WHERE
+               rid = $2
+               AND build_status = 'in_progress'"#,
+            "build aborted: builder process restarted before completion",
+            release_id as _,
+        )
+        .execute(&mut *conn)
+        .await?;
+
+        let build_id = sqlx::query_scalar!(
+            r#"INSERT INTO builds(rid, build_status, build_server, build_started)
+               VALUES ($1, $2, $3, NOW())
+               RETURNING id as "id: BuildId" "#,
+            release_id.0,
+            BuildStatus::InProgress as BuildStatus,
+            build_server.unwrap_or_else(|| hostname.to_str().unwrap_or("")),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+
+        update_build_status(conn, release_id).await?;
+
+        let AnyBuild::InProgress(build) = AnyBuild::open(conn, build_id).await? else {
+            unreachable!("new build is in progress");
+        };
+        transaction.commit().await?;
+        Ok(build)
+    }
+
     /// Upload a target log, then register it in the database. Missing logs
     /// are reported and omitted; failed uploads never create a log record.
     #[builder(finish_fn = save)]
@@ -1019,7 +1019,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
         build
             .publish_build_log()
             .target("existing")
@@ -1078,7 +1078,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
         assert_eq!(build.default_target(), None);
         build
             .publish_build_log()
@@ -1131,7 +1131,7 @@ mod tests {
             panic!("expected finished build")
         };
         assert_eq!(reopened, finished);
-        let early = AnyBuild::start(&mut conn, release_id, None)
+        let early = Build::start(&mut conn, release_id, None)
             .await?
             .fail_early()
             .error(&error)
@@ -1186,7 +1186,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         for filename in ["b.txt", "a.txt"] {
             storage
                 .store_one(
@@ -1250,7 +1250,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let finished = AnyBuild::start(&mut conn, release_id, None)
+        let finished = Build::start(&mut conn, release_id, None)
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -1289,7 +1289,7 @@ mod tests {
                 .is_none()
         );
 
-        let in_progress = AnyBuild::start(&mut conn, release_id, None).await?;
+        let in_progress = Build::start(&mut conn, release_id, None).await?;
         let builds = AnyBuild::for_release(&mut conn, &KRATE, &V0_1).await?;
         assert_eq!(
             builds.iter().map(AnyBuild::id).collect::<Vec<_>>(),
@@ -1326,7 +1326,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
 
         // Failed uploads are omitted even when using a single connection.
         let rejected = || {
@@ -1414,7 +1414,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         let id = build.id();
         let AnyBuild::InProgress(stale) = AnyBuild::open(&mut conn, id).await? else {
             panic!("new attempt should be in progress");
@@ -1441,7 +1441,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let early = AnyBuild::start(&mut conn, release_id, None)
+        let early = Build::start(&mut conn, release_id, None)
             .await?
             .fail_early()
             .save(&mut conn)
@@ -1461,7 +1461,7 @@ mod tests {
         let historical = AnyBuild::open(&mut conn, early.id()).await?;
         assert!(matches!(&historical, AnyBuild::EarlyFailure(_)));
         assert!(historical.duration().is_none());
-        let finished = AnyBuild::start(&mut conn, release_id, None)
+        let finished = Build::start(&mut conn, release_id, None)
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -1487,7 +1487,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
         build
             .publish_build_log()
@@ -1522,7 +1522,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
@@ -1574,7 +1574,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
@@ -1618,7 +1618,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
@@ -1671,7 +1671,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         build
@@ -1719,7 +1719,7 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
 
-        let build = AnyBuild::start(&mut conn, release_id, None).await?;
+        let build = Build::start(&mut conn, release_id, None).await?;
         let build_id = build.id();
 
         let id = sqlx::query_scalar!(
@@ -1731,11 +1731,11 @@ mod tests {
 
         assert_eq!(build_id, id);
 
-        let another_build_id = AnyBuild::start(&mut conn, release_id, None).await?.id();
+        let another_build_id = Build::start(&mut conn, release_id, None).await?.id();
         assert_ne!(build_id, another_build_id);
 
         // the configured name is kept when the build finishes
-        let named = AnyBuild::start(&mut conn, release_id, Some("builder-1"))
+        let named = Build::start(&mut conn, release_id, Some("builder-1"))
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -1763,8 +1763,8 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
 
-        let first_build_id = AnyBuild::start(&mut conn, release_id, None).await?.id();
-        let second_build_id = AnyBuild::start(&mut conn, release_id, None).await?.id();
+        let first_build_id = Build::start(&mut conn, release_id, None).await?.id();
+        let second_build_id = Build::start(&mut conn, release_id, None).await?.id();
 
         assert_ne!(first_build_id, second_build_id);
 

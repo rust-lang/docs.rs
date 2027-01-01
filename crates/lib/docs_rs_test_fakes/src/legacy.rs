@@ -38,7 +38,7 @@ where
     let version = version.try_into()?;
     let crate_id = initialize_crate(&mut *conn, &name).await?;
     let release_id = initialize_release(&mut *conn, crate_id, &version).await?;
-    let build = docs_rs_database::build::AnyBuild::start(&mut *conn, release_id, None)
+    let build = docs_rs_database::build::Build::start(&mut *conn, release_id, None)
         .await?
         .fail_early()
         .error(&build_error)
