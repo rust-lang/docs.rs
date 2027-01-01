@@ -22,10 +22,26 @@ use tracing::debug;
 #[derive(Debug)]
 pub struct InProgress;
 
+/// Why a build failed, as stored in the database.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredError {
+    pub message: String,
+    /// Missing for aborted builds, and for builds older than the column.
+    pub kind: Option<String>,
+}
+
+impl From<CompletionError> for StoredError {
+    fn from(error: CompletionError) -> Self {
+        Self {
+            message: error.message,
+            kind: Some(error.kind.to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
-    pub errors: Option<String>,
-    pub error_kind: Option<String>,
+    pub error: Option<StoredError>,
     /// Historical builds may lack completion metadata.
     pub finished_at: Option<Timestamp>,
     pub rustc_version: Option<RustcVersion>,
@@ -38,8 +54,7 @@ pub struct Finished {
 pub struct EarlyFailure {
     /// Historical early failures may lack a completion timestamp.
     pub finished_at: Option<Timestamp>,
-    pub errors: Option<String>,
-    pub error_kind: Option<String>,
+    pub error: Option<StoredError>,
 }
 
 /// Error text and classification captured when configuring a transition.
@@ -132,16 +147,18 @@ impl BuildRow {
         // Compiler metadata distinguishes completed compilation from early failure;
         // completion timestamps describe when either kind of attempt ended.
         let early_failure = self.rustc_version.is_none() && self.docsrs_version.is_none();
+        let error = self.errors.map(|message| StoredError {
+            message,
+            kind: self.error_kind,
+        });
         let state = match (self.build_status, early_failure) {
             (BuildStatus::InProgress, _) if self.build_finished.is_none() => BuildState::InProgress,
             (BuildStatus::Failure, true) => BuildState::EarlyFailure(EarlyFailure {
                 finished_at: self.build_finished,
-                errors: self.errors,
-                error_kind: self.error_kind,
+                error,
             }),
             (status, _) if status != BuildStatus::InProgress => BuildState::Finished(Finished {
-                errors: self.errors,
-                error_kind: self.error_kind,
+                error,
                 finished_at: self.build_finished,
                 rustc_version: self.rustc_version,
                 docsrs_version: self.docsrs_version,
@@ -236,19 +253,11 @@ impl Build {
         })
     }
 
-    pub fn errors(&self) -> Option<&str> {
+    pub fn error(&self) -> Option<&StoredError> {
         match &self.state {
             BuildState::InProgress => None,
-            BuildState::Finished(state) => state.errors.as_deref(),
-            BuildState::EarlyFailure(state) => state.errors.as_deref(),
-        }
-    }
-
-    pub fn error_kind(&self) -> Option<&str> {
-        match &self.state {
-            BuildState::InProgress => None,
-            BuildState::Finished(state) => state.error_kind.as_deref(),
-            BuildState::EarlyFailure(state) => state.error_kind.as_deref(),
+            BuildState::Finished(state) => state.error.as_ref(),
+            BuildState::EarlyFailure(state) => state.error.as_ref(),
         }
     }
 
@@ -535,8 +544,7 @@ impl Build<InProgress> {
             logs: self.logs,
             has_legacy_output: self.has_legacy_output,
             state: Finished {
-                errors: error.as_ref().map(|err| err.to_string()),
-                error_kind: error.as_ref().map(|err| err.kind().to_owned()),
+                error: error.map(Into::into),
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
                 rustc_version: Some(rustc_version.clone()),
                 docsrs_version: Some(docsrs_version.to_owned()),
@@ -589,8 +597,7 @@ impl Build<InProgress> {
             has_legacy_output: self.has_legacy_output,
             state: EarlyFailure {
                 finished_at: row.build_finished.map(|ts| ts.to_jiff()),
-                errors: error.as_ref().map(|err| err.to_string()),
-                error_kind: error.as_ref().map(|err| err.kind().to_owned()),
+                error: error.map(Into::into),
             },
         })
     }
@@ -650,8 +657,7 @@ mod tests {
 
     fn finished_state() -> Finished {
         Finished {
-            errors: None,
-            error_kind: None,
+            error: None,
             finished_at: Some(seconds(1_042)),
             rustc_version: None,
             docsrs_version: None,
@@ -685,8 +691,7 @@ mod tests {
             BuildStatus::Failure,
             BuildState::EarlyFailure(EarlyFailure {
                 finished_at: None,
-                errors: None,
-                error_kind: None,
+                error: None,
             }),
         );
         assert_eq!(early.duration_at(now), None);
@@ -699,8 +704,7 @@ mod tests {
             BuildStatus::Failure,
             BuildState::EarlyFailure(EarlyFailure {
                 finished_at,
-                errors: None,
-                error_kind: None,
+                error: None,
             }),
         );
         assert_eq!(build.build_time(), finished_at);
@@ -741,8 +745,7 @@ mod tests {
                 BuildStatus::Failure,
                 BuildState::EarlyFailure(EarlyFailure {
                     finished_at: None,
-                    errors: None,
-                    error_kind: None,
+                    error: None,
                 })
             )
             .display_status(),
@@ -775,6 +778,10 @@ mod tests {
             .into_in_progress()
             .expect("expected in-progress build");
         let error = SimpleBuildError("failure".into());
+        let stored_error = StoredError {
+            message: "build error: failure".into(),
+            kind: Some("SimpleBuildError".into()),
+        };
         let finished = build
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -786,14 +793,7 @@ mod tests {
             .save(&mut conn)
             .await?;
         assert_eq!(finished.logs(), [log("target.txt", Some(false))]);
-        assert_eq!(
-            finished.state().errors.as_deref(),
-            Some("build error: failure")
-        );
-        assert_eq!(
-            finished.state().error_kind.as_deref(),
-            Some("SimpleBuildError")
-        );
+        assert_eq!(finished.state().error, Some(stored_error.clone()));
         assert_eq!(finished.state().memory_peak, Some(ByteSize::mib(12)));
         assert_eq!(finished.state().documentation_size, Some(ByteSize::b(42)));
         assert!(
@@ -821,14 +821,7 @@ mod tests {
             .error(&error)
             .save(&mut conn)
             .await?;
-        assert_eq!(
-            early.state().errors.as_deref(),
-            Some("build error: failure")
-        );
-        assert_eq!(
-            early.state().error_kind.as_deref(),
-            Some("SimpleBuildError")
-        );
+        assert_eq!(early.state().error, Some(stored_error.clone()));
         Ok(())
     }
 

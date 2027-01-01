@@ -61,17 +61,16 @@
 
             {%- filter dedent(None)|safe -%}
                 <pre>
-                    {%- if let Some(error_kind) = build.error_kind() -%}
-                        <p>
-                        # error kind
-                        {{ error_kind }}
-                        </p>
-                    {%- endif -%}
-
-                    {%- if let Some(errors) = build.errors() -%}
+                    {%- if let Some(error) = build.error() -%}
+                        {%- if let Some(error_kind) = error.kind -%}
+                            <p>
+                            # error kind
+                            {{ error_kind }}
+                            </p>
+                        {%- endif -%}
                         <p>
                         # pre-build errors
-                        {{ errors }}
+                        {{ error.message }}
                         </p>
                     {%- endif -%}
 
