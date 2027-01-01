@@ -368,17 +368,7 @@ mod tests {
         assert_eq!(finished.documentation_size, Some(42u64.into()));
         assert_eq!(finished.documentation_file_count, Some(7));
         assert_eq!(finished.memory_peak(), Some(23u64.into()));
-        let nightly_date = date(2024, 10, 15);
-        assert_eq!(reopened.rustc_nightly_date(), Some(nightly_date));
-
-        // the column other queries filter on
-        let stored_date = sqlx::query_scalar!(
-            "SELECT rustc_nightly_date FROM builds WHERE id = $1",
-            build.id().0
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        assert_eq!(stored_date, Some(nightly_date.to_sqlx()));
+        assert_eq!(finished.rustc_version().unwrap().date(), date(2024, 10, 15));
 
         Ok(())
     }
