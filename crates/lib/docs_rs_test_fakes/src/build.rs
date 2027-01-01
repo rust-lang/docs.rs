@@ -100,7 +100,7 @@ impl<S: fake_build_early_error_builder::State> FakeBuildEarlyErrorBuilder<S> {
         S: fake_build_early_error_builder::IsComplete,
     {
         let fixture = self.build();
-        let build = Build::start(conn, release_id, None).await?;
+        let build = Build::start(release_id).save(conn).await?;
         let build = build
             .fail_early()
             .maybe_error(fixture.error)
@@ -175,7 +175,7 @@ impl FakeBuild {
         release_id: ReleaseId,
         default_target: &str,
     ) -> Result<Build> {
-        let mut build = Build::start(conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(conn).await?;
         let build_id = build.id();
         match self.lifecycle {
             Lifecycle::InProgress => return Build::open(conn, build_id).await,

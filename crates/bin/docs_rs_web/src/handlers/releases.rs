@@ -1042,7 +1042,7 @@ mod tests {
 
             let crate_id = initialize_crate(&mut conn, &FOO).await?;
             let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
-            let build = Build::start(&mut conn, release_id, None).await?;
+            let build = Build::start(release_id).save(&mut conn).await?;
 
             build
                 .finish()

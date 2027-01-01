@@ -213,7 +213,7 @@ pub(super) mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
         sqlx::query("CREATE FUNCTION reject_test_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected registration failure'; END $$").execute(&mut *conn).await?;
         sqlx::query("CREATE TRIGGER reject_test_log BEFORE INSERT ON builds_logs FOR EACH ROW EXECUTE FUNCTION reject_test_log()").execute(&mut *conn).await?;
         let error = build
@@ -237,7 +237,7 @@ pub(super) mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         for filename in ["b.txt", "a.txt"] {
             storage
                 .store_one(
@@ -301,7 +301,7 @@ pub(super) mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
         let logs = [
             new_log("target", "html", true),
             NewBuildLog::builder()
@@ -332,7 +332,7 @@ pub(super) mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
         let expected = |id| [log(id, "target.txt", Some(true))];
         build
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
@@ -344,7 +344,7 @@ pub(super) mod tests {
             expected(build.id())
         );
 
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
         build
             .upload_log(&mut conn, &storage, new_log("target", "log", true))
             .await?;
@@ -364,7 +364,7 @@ pub(super) mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
         for (content, successful) in [("failed", false), ("succeeded", true)] {
             build
                 .upload_log(&mut conn, &storage, new_log("target", content, successful))

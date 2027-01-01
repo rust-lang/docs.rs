@@ -311,13 +311,11 @@ impl<State> Build<State> {
 
 #[bon::bon]
 impl Build<InProgress> {
-    /// Start a new attempt, marking any previous in-progress attempts aborted.
-    ///
-    /// `build_server` is the name of the build server running the build,
-    /// the machine's hostname when unset.
+    /// Start a new attempt with `.save(conn).await`, marking any previous in-progress
+    /// attempts aborted.
     ///
     /// ```ignore
-    /// let build = Build::start(conn, release_id, None).await?;
+    /// let build = Build::start(release_id).save(conn).await?;
     /// let finished = build.finish()
     ///     .rustc_version(&"rustc 1.84.0-nightly (000000000 2024-10-01)".parse()?)
     ///     .docsrs_version("docs.rs 1.0.0")
@@ -326,9 +324,11 @@ impl Build<InProgress> {
     ///     .save(conn)
     ///     .await?;
     /// ```
+    #[builder(finish_fn = save)]
     pub async fn start(
-        conn: &mut sqlx::PgConnection,
-        release_id: ReleaseId,
+        #[builder(start_fn)] release_id: ReleaseId,
+        #[builder(finish_fn)] conn: &mut sqlx::PgConnection,
+        /// Name of the build server running the build, the machine's hostname when unset.
         build_server: Option<&str>,
     ) -> Result<Self> {
         let mut transaction = sqlx::Connection::begin(conn).await?;
@@ -689,7 +689,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let mut build = Build::start(&mut conn, release_id, None).await?;
+        let mut build = Build::start(release_id).save(&mut conn).await?;
         build
             .upload_log(
                 &mut conn,
@@ -746,7 +746,8 @@ mod tests {
             reopened.state(),
             &BuildState::Finished(finished.state().clone())
         );
-        let early = Build::start(&mut conn, release_id, None)
+        let early = Build::start(release_id)
+            .save(&mut conn)
             .await?
             .fail_early()
             .error(&error)
@@ -783,7 +784,8 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let finished = Build::start(&mut conn, release_id, None)
+        let finished = Build::start(release_id)
+            .save(&mut conn)
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -819,7 +821,7 @@ mod tests {
                 .is_none()
         );
 
-        let in_progress = Build::start(&mut conn, release_id, None).await?;
+        let in_progress = Build::start(release_id).save(&mut conn).await?;
         let builds = Build::for_release(&mut conn, &KRATE, &V0_1).await?;
         assert_eq!(
             builds.iter().map(Build::id).collect::<Vec<_>>(),
@@ -850,7 +852,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         let id = build.id();
         let stale = Build::open(&mut conn, id)
             .await?
@@ -877,7 +879,8 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let early = Build::start(&mut conn, release_id, None)
+        let early = Build::start(release_id)
+            .save(&mut conn)
             .await?
             .fail_early()
             .save(&mut conn)
@@ -897,7 +900,8 @@ mod tests {
         let historical = Build::open(&mut conn, early.id()).await?;
         assert!(matches!(historical.state(), BuildState::EarlyFailure(_)));
         assert!(historical.duration().is_none());
-        let finished = Build::start(&mut conn, release_id, None)
+        let finished = Build::start(release_id)
+            .save(&mut conn)
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -919,7 +923,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
         build
@@ -971,7 +975,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
         build
@@ -1015,7 +1019,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
         build
@@ -1068,7 +1072,7 @@ mod tests {
         let mut conn = db.async_conn().await?;
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V0_1).await?;
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
         build
@@ -1116,7 +1120,7 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
 
-        let build = Build::start(&mut conn, release_id, None).await?;
+        let build = Build::start(release_id).save(&mut conn).await?;
         let build_id = build.id();
 
         let id = sqlx::query_scalar!(
@@ -1128,11 +1132,13 @@ mod tests {
 
         assert_eq!(build_id, id);
 
-        let another_build_id = Build::start(&mut conn, release_id, None).await?.id();
+        let another_build_id = Build::start(release_id).save(&mut conn).await?.id();
         assert_ne!(build_id, another_build_id);
 
         // the configured name is kept when the build finishes
-        let named = Build::start(&mut conn, release_id, Some("builder-1"))
+        let named = Build::start(release_id)
+            .build_server("builder-1")
+            .save(&mut conn)
             .await?
             .finish()
             .rustc_version(&RUSTC_VERSION.parse()?)
@@ -1160,8 +1166,8 @@ mod tests {
         let crate_id = initialize_crate(&mut conn, &KRATE).await?;
         let release_id = initialize_release(&mut conn, crate_id, &V1).await?;
 
-        let first_build_id = Build::start(&mut conn, release_id, None).await?.id();
-        let second_build_id = Build::start(&mut conn, release_id, None).await?.id();
+        let first_build_id = Build::start(release_id).save(&mut conn).await?.id();
+        let second_build_id = Build::start(release_id).save(&mut conn).await?.id();
 
         assert_ne!(first_build_id, second_build_id);
 
