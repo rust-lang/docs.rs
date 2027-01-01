@@ -5,6 +5,7 @@
 mod logs;
 
 pub use logs::{BuildLog, BuildLogKind, NewBuildLog, build_log_filename};
+use sqlx::Acquire as _;
 
 use self::logs::LogRows;
 use crate::releases::update_build_status;
@@ -332,18 +333,21 @@ impl Build<InProgress> {
         #[builder(into, default = hostname::get().unwrap_or_default().to_string_lossy().into_owned())]
         build_server: String,
     ) -> Result<Self> {
-        let mut transaction = sqlx::Connection::begin(conn).await?;
+        let mut transaction = conn.begin().await?;
+
         sqlx::query!(
             r#"UPDATE builds
-           SET
-               build_status = 'failure',
-               errors = $1,
-               build_finished = NOW()
-           WHERE
-               rid = $2
-               AND build_status = 'in_progress'"#,
+               SET
+                   build_status = $1,
+                   errors = $2,
+                   build_finished = NOW()
+               WHERE
+                   rid = $3
+                   AND build_status = $4"#,
+            BuildStatus::Failure as BuildStatus,
             "build aborted: builder process restarted before completion",
             release_id as _,
+            BuildStatus::InProgress as BuildStatus,
         )
         .execute(&mut *transaction)
         .await?;
@@ -362,6 +366,7 @@ impl Build<InProgress> {
         update_build_status(&mut transaction, release_id).await?;
 
         transaction.commit().await?;
+
         Ok(Self {
             id: row.id,
             status: BuildStatus::InProgress,
