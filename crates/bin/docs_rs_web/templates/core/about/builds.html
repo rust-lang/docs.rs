@@ -19,7 +19,7 @@
 
             {%- if !build_servers.is_empty() %}
             <table class="pure-table">
-                <thead><tr><th>Build server</th><th>rustc</th><th>Sandbox image</th></tr></thead>
+                <thead><tr><th>Build server</th><th>rustc</th><th>Sandbox image</th><th>Max. build memory</th></tr></thead>
                 <tbody>
                 {%- for server in build_servers %}
                     <tr>
@@ -31,6 +31,11 @@
                                 {%- if let Some(short) = server.sandbox_image_revision_short() %}
                                     (<code>{% if let Some(url) = server.sandbox_image_commit_url() %}<a href="{{ url }}">{{ short }}</a>{% else %}{{ short }}{% endif %}</code>)
                                 {%- endif -%}
+                            {%- endif -%}
+                        </td>
+                        <td>
+                            {%- if let Some(memory) = server.max_build_memory -%}
+                                {{ memory.display().si() }}
                             {%- endif -%}
                         </td>
                     </tr>

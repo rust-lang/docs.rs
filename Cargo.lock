@@ -1824,6 +1824,7 @@ dependencies = [
  "futures-util",
  "pretty_assertions",
  "sqlx",
+ "test-case",
  "thiserror",
  "tokio",
  "tracing",
@@ -1834,6 +1835,7 @@ name = "docs_rs_build_queue"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "docs_rs_build_limits",
  "docs_rs_config",
  "docs_rs_database",
  "docs_rs_env_vars",

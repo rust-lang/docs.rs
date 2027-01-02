@@ -143,6 +143,7 @@ mod tests {
             .sandbox_image("ghcr.io/rust-lang/crates-build-env/linux@sha256:61361fe0a1c2aabbccddeeff00112233445566778899aabbccddeeff00112233")
             .sandbox_image_revision("15458c19cf5eeadd48989c35dac7cd3664360390")
             .sandbox_image_repository("https://github.com/rust-lang/crates-build-env")
+            .max_build_memory(docs_rs_types::ByteSize::gib(6))
             .send(&mut conn)
         .await?;
 
@@ -158,6 +159,7 @@ mod tests {
         assert!(html.contains(r#"title="Last seen "#));
         assert!(html.contains("1.97.0-nightly (2026-12-18)"));
         assert!(html.contains("linux@sha256:61361fe0a1c2<"));
+        assert!(html.contains("<td>6.4 GB</td>"));
         assert!(html.contains(
             r#"(<code><a href="https://github.com/rust-lang/crates-build-env/commit/15458c19cf5eeadd48989c35dac7cd3664360390">15458c1</a></code>)"#
         ));

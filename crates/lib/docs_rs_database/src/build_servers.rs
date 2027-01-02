@@ -1,5 +1,5 @@
 use anyhow::Result;
-use docs_rs_types::RustcVersion;
+use docs_rs_types::{ByteSize, RustcVersion};
 use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx as _;
 use url::Url;
@@ -19,6 +19,8 @@ pub struct BuildServerReport {
     /// The repository URL of the sandbox image, from its OCI labels.
     #[builder(into)]
     pub sandbox_image_repository: Option<String>,
+    /// The server leaves crates that need more memory than this in the queue.
+    pub max_build_memory: Option<ByteSize>,
     /// When the build server was last known to be alive.
     #[builder(default = Timestamp::now())]
     pub last_ping: Timestamp,
@@ -117,19 +119,21 @@ impl BuildServerReport {
         sqlx::query!(
             "INSERT INTO build_servers (
                  name, rustc_version, sandbox_image,
-                 sandbox_image_revision, sandbox_image_repository, last_ping
+                 sandbox_image_revision, sandbox_image_repository, last_ping,
+                 max_build_memory_bytes
              )
-             VALUES ($1, $2, $3, $4, $5, $6)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (name) DO UPDATE
              SET rustc_version = $2, sandbox_image = $3,
                  sandbox_image_revision = $4, sandbox_image_repository = $5,
-                 last_ping = $6",
+                 last_ping = $6, max_build_memory_bytes = $7",
             self.name,
             &self.rustc_version as _,
             self.sandbox_image,
             self.sandbox_image_revision,
             self.sandbox_image_repository,
             self.last_ping.to_sqlx(),
+            self.max_build_memory as _,
         )
         .execute(conn)
         .await?;
@@ -147,6 +151,7 @@ impl BuildServerReport {
                    sandbox_image,
                    sandbox_image_revision,
                    sandbox_image_repository,
+                   max_build_memory_bytes as "max_build_memory: ByteSize",
                    last_ping as "last_ping: jiff_sqlx::Timestamp"
                FROM build_servers
                WHERE name = $1"#,
@@ -191,6 +196,7 @@ impl BuildServerReport {
                    sandbox_image,
                    sandbox_image_revision,
                    sandbox_image_repository,
+                   max_build_memory_bytes as "max_build_memory: ByteSize",
                    last_ping as "last_ping: jiff_sqlx::Timestamp"
                FROM build_servers
                ORDER BY name"#
@@ -355,6 +361,7 @@ mod tests {
             .sandbox_image(IMAGE)
             .sandbox_image_revision(REVISION)
             .sandbox_image_repository(REPOSITORY)
+            .max_build_memory(ByteSize::gib(6))
             .send(&mut conn)
             .await?;
 
@@ -366,6 +373,7 @@ mod tests {
         assert_eq!(stale.sandbox_image, None);
         assert_eq!(stale.sandbox_image_revision, None);
         assert_eq!(stale.sandbox_image_repository, None);
+        assert_eq!(stale.max_build_memory, None);
         assert!(stale.last_ping <= hour_ago());
 
         let fresh = BuildServerReport::fetch(&mut conn, BUILDER_2)
@@ -374,6 +382,7 @@ mod tests {
         assert_eq!(fresh.sandbox_image.as_deref(), Some(IMAGE));
         assert_eq!(fresh.sandbox_image_revision.as_deref(), Some(REVISION));
         assert_eq!(fresh.sandbox_image_repository.as_deref(), Some(REPOSITORY));
+        assert_eq!(fresh.max_build_memory, Some(ByteSize::gib(6)));
 
         Ok(())
     }

@@ -199,6 +199,7 @@ impl RustwideBuilder {
                 .maybe_sandbox_image(image)
                 .maybe_sandbox_image_revision(labels.revision)
                 .maybe_sandbox_image_repository(labels.repository)
+                .maybe_max_build_memory(self.config.build_limits.max_build_memory)
                 .build();
             self.runtime.block_on(async {
                 let mut conn = self.db.get_async().await?;
@@ -884,7 +885,13 @@ mod tests {
     #[test]
     #[ignore]
     fn build_server_info_is_reported() -> Result<()> {
-        let (env, builder) = named_builder(|_| {})?;
+        let max_build_memory = Some(docs_rs_types::ByteSize::gib(4));
+        let (env, builder) = named_builder(|config| {
+            config.build_limits = Arc::new(docs_rs_build_limits::Config {
+                max_build_memory,
+                ..Default::default()
+            });
+        })?;
 
         let fetch = || -> Result<BuildServerReport> {
             fetch_build_server(&env)?.context("missing build server row")
@@ -900,6 +907,7 @@ mod tests {
         let labels = builder.environment.sandbox_image_labels()?;
         assert_eq!(report.sandbox_image_revision, labels.revision);
         assert_eq!(report.sandbox_image_repository, labels.repository);
+        assert_eq!(report.max_build_memory, max_build_memory);
 
         // reporting again repairs stale data and refreshes the ping
         let hour_ago = report.last_ping - std::time::Duration::from_secs(3600);
@@ -927,6 +935,7 @@ mod tests {
             repaired.sandbox_image_repository,
             report.sandbox_image_repository
         );
+        assert_eq!(repaired.max_build_memory, max_build_memory);
         assert!(repaired.last_ping > stale.last_ping);
 
         Ok(())

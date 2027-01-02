@@ -30,6 +30,10 @@ impl Limits {
             limits.memory = memory_limit;
         }
 
+        if let Some(max_memory) = config.max_build_memory {
+            limits.memory = limits.memory.min(max_memory);
+        }
+
         limits
     }
 
@@ -86,6 +90,7 @@ mod test {
     use anyhow::Result;
     use docs_rs_database::testing::TestDatabase;
     use docs_rs_types::{KrateName, testing::KRATE};
+    use test_case::test_case;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn retrieve_limits() -> anyhow::Result<()> {
@@ -169,6 +174,7 @@ mod test {
 
         let cfg = Config {
             build_default_memory_limit: Some(ByteSize::gib(6)),
+            ..Default::default()
         };
 
         let mut conn = db.async_conn().await?;
@@ -177,6 +183,17 @@ mod test {
         assert_eq!(limits.memory, ByteSize::gib(6));
 
         Ok(())
+    }
+
+    #[test_case(Some(ByteSize::gib(8)), ByteSize::gib(6) => ByteSize::gib(6); "bigger default is reduced")]
+    #[test_case(Some(ByteSize::gib(4)), ByteSize::gib(6) => ByteSize::gib(4); "smaller default is kept")]
+    #[test_case(None, ByteSize::gib(2) => ByteSize::gib(2); "built-in default is reduced")]
+    fn max_build_memory_caps_default(default: Option<ByteSize>, max: ByteSize) -> ByteSize {
+        Limits::from_config(&Config {
+            build_default_memory_limit: default,
+            max_build_memory: Some(max),
+        })
+        .memory
     }
 
     #[tokio::test(flavor = "multi_thread")]

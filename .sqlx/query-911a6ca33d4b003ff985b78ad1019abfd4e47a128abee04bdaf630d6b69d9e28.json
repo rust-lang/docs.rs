@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                    id,\n                    name as \"name: KrateName\",\n                    version as \"version: Version\",\n                    priority as \"priority: Priority\",\n                    attempt,\n                    enqueued_at as \"enqueued_at!: NullableTimestamp\",\n                    (\n                        SELECT releases.id\n                        FROM releases\n                        INNER JOIN crates ON crates.id = releases.crate_id\n                        WHERE crates.name = queue.name AND releases.version = queue.version\n                    ) AS \"release_id?: ReleaseId\"\n                 FROM queue\n                 WHERE\n                    (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)\n                    AND priority <= $2\n                 ORDER BY priority ASC, attempt ASC, id ASC\n                 LIMIT 1\n                 FOR UPDATE SKIP LOCKED",
+  "query": "SELECT\n                    id,\n                    name as \"name: KrateName\",\n                    version as \"version: Version\",\n                    priority as \"priority: Priority\",\n                    attempt,\n                    enqueued_at as \"enqueued_at!: NullableTimestamp\",\n                    (\n                        SELECT releases.id\n                        FROM releases\n                        INNER JOIN crates ON crates.id = releases.crate_id\n                        WHERE crates.name = queue.name AND releases.version = queue.version\n                    ) AS \"release_id?: ReleaseId\"\n                 FROM queue\n                 WHERE\n                    (last_attempt IS NULL OR last_attempt < NOW() - $1::interval)\n                    AND priority <= $2\n                    AND NOT EXISTS (\n                        -- without a limit ($3 is NULL) this never matches\n                        SELECT 1\n                        FROM sandbox_overrides\n                        WHERE\n                            crate_name = queue.name\n                            AND max_memory_bytes > $3\n                    )\n                 ORDER BY priority ASC, attempt ASC, id ASC\n                 LIMIT 1\n                 FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -79,7 +79,8 @@
     "parameters": {
       "Left": [
         "Interval",
-        "Int4"
+        "Int4",
+        "Int8"
       ]
     },
     "nullable": [
@@ -92,5 +93,5 @@
       null
     ]
   },
-  "hash": "d76c66c04c48b5dae4ac6f5389132d014690f43687ec623e51332ef3c616e42d"
+  "hash": "911a6ca33d4b003ff985b78ad1019abfd4e47a128abee04bdaf630d6b69d9e28"
 }

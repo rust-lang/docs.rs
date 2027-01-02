@@ -12,6 +12,9 @@ pub struct Config {
     pub deprioritize_workspace_size: u16,
     pub delay_between_build_attempts: Duration,
     pub length_warning_threshold: usize,
+
+    // other module configs
+    pub build_limits: docs_rs_build_limits::Config,
 }
 
 impl Default for Config {
@@ -22,6 +25,7 @@ impl Default for Config {
             deprioritize_workspace_size: 20,
             delay_between_build_attempts: Duration::from_mins(1),
             length_warning_threshold: 1000,
+            build_limits: Default::default(),
         }
     }
 }
@@ -30,6 +34,7 @@ impl AppConfig for Config {
     fn from_environment() -> Result<Self> {
         let mut config = Self {
             max_process_priority: maybe_env("DOCSRS_MAX_PROCESS_PRIORITY")?,
+            build_limits: docs_rs_build_limits::Config::from_environment()?,
             ..Default::default()
         };
 
