@@ -429,8 +429,17 @@ impl BuildEnvironment {
     #[instrument(skip_all)]
     pub fn build_essential_files(&mut self) -> Result<BuildResult<HtmlOutput>> {
         let krate = Crate::crates_io(DUMMY_CRATE_NAME.as_str(), &DUMMY_CRATE_VERSION.to_string());
-        self.release(&krate)
-            .run(|build| Ok(build.build_essential_files().into_inner()?))
+        self.release(&krate).run(|build| {
+            let result = build.build_essential_files();
+            if let Some(log) = result.log() {
+                if result.is_err() {
+                    tracing::error!(build_log = log, "essential-files build failed");
+                } else {
+                    tracing::info!(build_log = log, "essential-files build output");
+                }
+            }
+            Ok(result.into_inner()?)
+        })
     }
 
     pub(crate) fn sandbox_builder(&self, limits: &Limits) -> SandboxBuilder {
