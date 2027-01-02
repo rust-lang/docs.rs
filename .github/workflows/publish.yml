@@ -3,7 +3,6 @@ on:
     tags:
       # if you update these tag-patterns, they also have to be updated in
       # https://github.com/rust-lang/team/blob/main/repos/rust-lang/docs.rs.toml
-      - 'font-awesome-as-a-crate-v*'
       - 'docs_rs_crates_io-v*'
 
 permissions: {}
@@ -20,8 +19,6 @@ jobs:
         include:
           # new crates to be published have to be added to:
           # https://github.com/rust-lang/team/blob/main/repos/rust-lang/docs.rs.toml
-          - package: font-awesome-as-a-crate
-            tag_prefix: font-awesome-as-a-crate-v
           - package: docs_rs_crates_io
             tag_prefix: docs_rs_crates_io-v
     steps:
